@@ -38,19 +38,20 @@ extern "C" void mp_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, mp_display_list::picture_aspect());
 }
 
-// A camera's cull past 4:3. The engine draws a stage's grid cell only where one of its corners lies in a triangle on
-// the ground, seen from above: its apex a little behind the camera, its sides at the camera's yaw plus and minus half
-// its field of view, the vertical one, which is how far a 4:3 picture reaches each side once the apex is moved back. A
-// wider picture showed black where a cell past 4:3 wasn't drawn (Mario Party 3's Cheep Cheep Chase, its walls, floor and
-// water), and a board's coins, gates and characters came and went at 4:3's edges. mp_cull_widen() widens the field of
-// view the draw reads by as much as the picture's half-width widens, from atan(tan(fov/2) * 4/3) to atan(tan(fov/2) *
-// aspect) each side, so the triangle reaches as far past the window's edges as it did past 4:3's; mp_cull_restore()
-// puts it back once the draw is done, as the game writes it once and reads it for other things too. A game's hooks call
-// them at the start and end of its draw of a camera's cells, with the address of the field of view the draw reads.
+// A camera's cull past 4:3. The engine draws a model's grid cell only where one of its corners lies in a triangle on
+// the ground, seen from above: its apex a little behind the camera, along its yaw, its sides at the yaw plus and minus
+// half the field of view, the vertical one, and as long as the camera's record says. That is as far as a 4:3 picture
+// reaches, so a wider picture showed black where a cell past it wasn't drawn: Mario Party 3's Cheep Cheep Chase, its
+// walls, floor and water. A wider picture is the 4:3 one stretched sideways, across the camera's yaw, by aspect / (4/3),
+// and so is the triangle that holds it: each side's angle from atan(tan(fov/2)) to atan(k * tan(fov/2)) and its length
+// L to L * sqrt(cos^2 + k^2 * sin^2) of the old angle, so its far corners reach as far past the window's as they did
+// past 4:3's. mp_cull_widen() writes both into the record the draw reads, and mp_cull_restore() puts them back when the
+// draw is done, as the game writes the record once a frame and reads it for other things too. A game's hooks call them
+// at the start and end of its draw of a model's cells, with the address of the record's field of view, the length after.
 namespace {
-    uint32_t cull_fov_address = 0;
-    uint32_t cull_fov_word = 0;
-    bool cull_fov_saved = false;
+    uint32_t cull_address = 0;
+    uint32_t cull_words[2] = {};
+    bool cull_saved = false;
 
     float word_float(uint32_t word) {
         float value;
@@ -65,30 +66,38 @@ namespace {
     }
 }
 
-// mp_cull_widen(fov): the field of view of a camera's cull at fov (degrees, a float in RDRAM) widened to the picture's.
+// mp_cull_widen(fov): the field of view (degrees) and the length after it, floats in RDRAM, of a camera's cull,
+// widened to the picture's.
 extern "C" void mp_cull_widen(uint8_t* rdram, gpr fov_address) {
     constexpr float ORIGINAL = 4.0f / 3.0f;
-    constexpr float DEGREES = 180.0f / 3.14159265f;
+    constexpr float RADIANS = 3.14159265f / 180.0f;
     constexpr float WIDEST = 170.0f;
     float aspect = mp_display_list::picture_aspect();
-    uint32_t word = MEM_W(0, fov_address);
-    float fov = word_float(word);
+    cull_address = (uint32_t)fov_address;
+    cull_words[0] = MEM_W(0, fov_address);
+    cull_words[1] = MEM_W(4, fov_address);
+    cull_saved = true;
 
-    cull_fov_address = (uint32_t)fov_address;
-    cull_fov_word = word;
-    cull_fov_saved = true;
+    float fov = word_float(cull_words[0]);
+    float length = word_float(cull_words[1]);
     if ((aspect <= ORIGINAL) || !(fov > 0.0f) || (fov >= WIDEST)) {
         return;
     }
-    float half_tan = std::tan(fov / 2.0f / DEGREES);
-    float widened = 2.0f * (std::atan(half_tan * aspect) - std::atan(half_tan * ORIGINAL)) * DEGREES;
-    MEM_W(0, fov_address) = float_word(std::min(fov + widened, WIDEST));
+    float k = aspect / ORIGINAL;
+    float half = fov / 2.0f * RADIANS;
+    float widened = std::min(2.0f * std::atan(k * std::tan(half)) / RADIANS, WIDEST);
+    float c = std::cos(half);
+    float s = std::sin(half);
+    MEM_W(0, fov_address) = float_word(widened);
+    MEM_W(4, fov_address) = float_word(length * std::sqrt(c * c + k * k * s * s));
 }
 
-// mp_cull_restore(): the field of view mp_cull_widen() widened, as the game wrote it.
+// mp_cull_restore(): the field of view and length mp_cull_widen() widened, as the game wrote them.
 extern "C" void mp_cull_restore(uint8_t* rdram) {
-    if (cull_fov_saved) {
-        MEM_W(0, (gpr)(int32_t)cull_fov_address) = cull_fov_word;
-        cull_fov_saved = false;
+    if (cull_saved) {
+        gpr address = (gpr)(int32_t)cull_address;
+        MEM_W(0, address) = cull_words[0];
+        MEM_W(4, address) = cull_words[1];
+        cull_saved = false;
     }
 }

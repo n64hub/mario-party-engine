@@ -99,7 +99,7 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   patch that has to know how far past 4:3 the window shows (Mario Party's board camera, kept where the wider picture
   stays on the map), and for `src/hud.cpp`, whether a scene drawn no wider than an aspect past 4:3 stops short of the
   window's edges. Its `mp_cull_widen()` and `mp_cull_restore()`, which a game's hooks call around its draw of a
-  camera's grid cells, widen the field of view that draw culls the cells with, a triangle on the ground sized for 4:3,
+  camera's grid cells, widen the triangle on the ground that draw culls the cells with (its angle and its length), sized for 4:3,
   as far as the picture is wider, so a stage's walls and floor, and a board's coins and characters, reach the window's
   edges instead of stopping just past 4:3's.
 - `docs/mods.md`: installing and making a mod for the three games' desktop builds, what each game gives a mod, and
