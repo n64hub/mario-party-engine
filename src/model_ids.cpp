@@ -48,8 +48,13 @@
 //   matrix of the frame before nearest it, not by the order the frame drew them in. The parts through one matrix don't
 //   share one ID: RT64 pairs an ID's uses with those of the frame before in the order they come, so where a frame drew
 //   one more part than the one before, the last part drawn went unpaired, drawn at the new frame's matrix, and past the
-//   finish line that was a whole wall, out of place in the frames between. A cell coming into view is still drawn at
-//   the new frame's matrix in the frames between, until the game's next frame. A course's part is never one thing
+//   finish line that was a whole wall, out of place in the frames between. A cell coming into view has an ID the frame
+//   before never drew, and RT64 draws a transform it can't pair at the new frame's matrix in every frame between: a
+//   dark gap where the cell's edge comes. So a course's part new to the frame, drawn right after a part of its camera
+//   through the same sixteen words with nothing between, has its own gSPMatrix (a modelview load, no push) made no-ops:
+//   RT64 makes no transform for it, and it goes between the frames with the part before it, whose matrix it is. Its ID
+//   is then loaded before the next part's tag, in that frame: its group, that matrix again, one vertex and the pop, a
+//   transform that draws nothing, so the frame after pairs the cell as itself. A course's part is never one thing
 //   with another model's part at its place (below): a cell coming into view doesn't draw the course at its own matrix
 //   with it.
 // - mp_model_push just before the part's gSPMatrix, with the list's next command, its place in the queue, its matrix,
