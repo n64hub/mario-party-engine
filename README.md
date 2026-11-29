@@ -107,7 +107,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
   patch that has to know how far past 4:3 the window shows (Mario Party's board camera, kept where the wider picture
   stays on the map), and for `src/hud.cpp`, whether a scene drawn no wider than an aspect past 4:3 stops short of the
-  window's edges.
+  window's edges. Its `mp_picture_widening()`, how many times wider than 4:3 the picture is, is for a game's hook
+  that stretches a reach the game sized for 4:3 (Mario Party 3's Cheep Cheep Chase, its course pieces and props).
 - `docs/mods.md`: installing and making a mod for the three games' desktop builds, what each game gives a mod, and
   an example.
 - `src/board_options.cpp`: the board's two options on the General tab, Board Movement and Map Scrolling, each
