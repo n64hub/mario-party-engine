@@ -144,10 +144,8 @@
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -908,24 +906,6 @@ namespace {
                     }
                     break;
             }
-        }
-        // WIP debug (to be removed): every scaled sprite's strips.
-        static const bool strip_log = getenv("MP_HUD_STRIP_LOG") != nullptr;
-        static uint32_t strip_calls = 0;
-        strip_calls++;
-        if (strip_log && (strips.size() >= 2)) {
-            auto found = scaled.find(sprite_drawn);
-            static const auto t0 = std::chrono::steady_clock::now();
-            long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            fprintf(stderr, "strips #%u %ldms sprite %08X start %08X n=%zu cmds=%d pal=%d:", strip_calls, ms,
-                    (uint32_t)sprite_drawn, (uint32_t)start, strips.size(), count,
-                    (found == scaled.end()) ? -1 : (int)found->second.palette);
-            for (const Strip& s : strips) {
-                fprintf(stderr, " [%d,%d-%d,%d t%d s%d %d/%d tile%d fmt%u siz%u pal%u]", s.xl, s.yl, s.xh, s.yh, s.t,
-                        s.s, s.dsdx, s.dtdy, s.tile, (s.own_tile.w0 >> 21) & 7, (s.own_tile.w0 >> 19) & 3,
-                        (s.own_tile.w1 >> 20) & 0xF);
-            }
-            fprintf(stderr, "\n");
         }
         unpair_rescaled(rdram, start, commands, strips);
 
