@@ -35,3 +35,10 @@ float mp_display_list::picture_aspect() {
 extern "C" void mp_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, mp_display_list::picture_aspect());
 }
+
+// mp_picture_widening(): how many times wider than 4:3 the picture is, 1 at 4:3 or narrower. For a game's hook that
+// stretches a reach the game sized for 4:3 sideways, as Mario Party 3's Cheep Cheep Chase shows its course's pieces
+// and props only once they come within a distance of the camera that ends just past 4:3's sides.
+extern "C" float mp_picture_widening() {
+    return mp_display_list::picture_aspect() / (4.0f / 3.0f);
+}
