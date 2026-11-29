@@ -784,7 +784,7 @@ namespace {
     // down a line (a sprite growing through it) would start each rectangle's rows from the line above.
     int32_t join_height(const Strip& a, const Strip& b) {
         if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
-            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy >= STEP_ONE)) {
+            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > STEP_ONE)) {
             return 0;
         }
         int32_t height = 4 * ((STEP_ONE + a.dtdy / 2) / a.dtdy);
