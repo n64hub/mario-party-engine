@@ -158,6 +158,13 @@
 // them is swept for a frame, as where the camera turned. Where the camera neither turned nor moved, a part's place is
 // still RT64's to choose, so one the game puts somewhere else in a frame is still put there.
 //
+// And a part whose place was interpolated outright in the frame before keeps it so while it moves 5 units or more a
+// frame, though its camera's count tipped under half, unless it jumped (10 times as far as in the frame before, as RT64
+// tells one): with no step of the frame before, RT64 put it at its new place. In Mario Party 1's Mario Bandstand, as the
+// camera moves on the stage, the count tipped back and forth from frame to frame, and in each frame it tipped under,
+// the risers were put at their new place while the floor under them was drawn partway, and the floor showed through a
+// riser's step and ribbon in the first frame between (n64hub/mario-party-recomp#200).
+//
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
@@ -254,7 +261,7 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that.
+    // in before that. And whether its place was interpolated outright in the frame it was last drawn.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -262,6 +269,7 @@ namespace {
         float origin[3];
         int32_t before_frame;
         float before[3];
+        bool outright;
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -305,8 +313,9 @@ namespace {
     constexpr float COPY_NEW = 0.25f;
 
     // The frame's tags so far: where each part's origin is in its camera's view, where its group command is in the
-    // list, whether it is drawn at its own matrix, and whether it turned more than 75 degrees, going on with its turn.
-    // And where the group commands of the part's draws again (mp_model_again) are, which follow its own.
+    // list, whether it is drawn at its own matrix, whether it turned more than 75 degrees, going on with its turn, and
+    // whether its place is interpolated outright as it was in the frame before. And where the group commands of the
+    // part's draws again (mp_model_again) are, which follow its own.
     constexpr int32_t AGAINS = 4;
     struct Placed {
         uint32_t id;
@@ -315,6 +324,7 @@ namespace {
         bool own;
         bool keep;
         bool went_on;
+        bool carried;
         bool course;
         uint8_t agains;
         gpr again[AGAINS];
@@ -331,6 +341,8 @@ namespace {
     bool turning_camera[CAMERAS];
     // How far a part moved in a frame, at least, for RT64 to put it at its new place where it had no step before.
     constexpr float MOVING = 5.0f;
+    // How many times as far as in the frame before a part moved, at least, for RT64 to take it for a jump.
+    constexpr float JUMP = 10.0f;
 
     // Whether two origins are one place: within a hundredth of their distance from the eye.
     bool same_place(const float a[3], const float b[3]) {
@@ -577,11 +589,12 @@ namespace {
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
     // eye or more since the frame before, back to its place of the frame before that. Whether it turned at all since
-    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on, and
-    // whether it moved 5 units or more since the frame before in moved.
+    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
+    // whether it moved 5 units or more since the frame before in moved, and whether its place goes on interpolated
+    // outright from the frame before (the header says when) in carried.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
-                      bool& went_on, bool& moved) {
+                      bool& went_on, bool& moved, bool& carried) {
         if (frame != seen_frame) {
             if (seen.size() > SLOTS * 64) {
                 for (auto it = seen.begin(); it != seen.end();) {
@@ -595,7 +608,8 @@ namespace {
         turned = paired && turning(it->second.pose, now);
         went_on = false;
         moved = false;
-        Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f } };
+        carried = false;
+        Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f }, false };
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
         bool blinked = false;
@@ -610,6 +624,15 @@ namespace {
                 d += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
             }
             moved = d >= (MOVING * MOVING);
+            // Its step of the frame before, where it was drawn in the frame before that: a move 10 times as far is a
+            // jump (100 times the squared step), which RT64 puts at the new place.
+            if (moved && it->second.outright && (it->second.before_frame == frame - 2)) {
+                float step = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    step += (it->second.origin[c] - it->second.before[c]) * (it->second.origin[c] - it->second.before[c]);
+                }
+                carried = d < (JUMP * JUMP * step);
+            }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
             float axis[3];
@@ -872,15 +895,15 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         id |= (uint32_t)copy << COPY_SHIFT;
     }
     uint32_t camera = camera_of(id);
-    bool paired = false;
-    bool turned = false;
-    bool went_on = false;
-    bool moved = false;
-    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved) && !cut[camera];
-
-    // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
-    // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
+    // A new frame: whether each part of the one before had its place interpolated outright, as its group last said.
     if (frame != placed_frame) {
+        for (size_t i = 0; i < placed_count; i++) {
+            const Placed& p = placed[i];
+            auto last = seen.find(p.id);
+            if ((last != seen.end()) && (last->second.frame == placed_frame)) {
+                last->second.outright = p.keep && (p.carried || turning_camera[camera_of(p.id)]);
+            }
+        }
         placed_count = 0;
         placed_frame = frame;
         for (int c = 0; c < CAMERAS; c++) {
@@ -890,6 +913,15 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             turning_camera[c] = false;
         }
     }
+    bool paired = false;
+    bool turned = false;
+    bool went_on = false;
+    bool moved = false;
+    bool carried = false;
+    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, carried) && !cut[camera];
+
+    // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
+    // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
     Placed here;
     here.id = id;
     for (int c = 0; c < 3; c++) {
@@ -898,6 +930,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.agains = 0;
     here.own = (now.sign != 0) && (!keep || !paired);
     here.went_on = went_on && keep;
+    here.carried = carried;
     // A course's part is never one thing with another part at its place (the header says why).
     here.course = is_course(id);
     size_t others = here.course ? 0 : placed_count;
@@ -949,7 +982,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             for (size_t i = 0; i < placed_count; i++) {
                 Placed& other = placed[i];
                 if ((camera_of(other.id) == camera) && other.keep) {
-                    regroup(rdram, other, true, turning_now);
+                    regroup(rdram, other, true, turning_now || other.carried);
                 }
             }
         }
@@ -962,7 +995,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     at += 8;
     here.group = at;
     here.keep = keep;
-    group(rdram, at, id, keep, turning_camera[camera]);
+    group(rdram, at, id, keep, turning_camera[camera] || carried);
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
@@ -1077,7 +1110,7 @@ extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, in
         MEM_W(4, at) = enable.values.word1;
         at += 8;
         p.again[p.agains++] = at;
-        group(rdram, at, id, p.keep, turning_camera[camera_of(p.id)]);
+        group(rdram, at, id, p.keep, turning_camera[camera_of(p.id)] || p.carried);
         at += 16;
         again_pushed = true;
         return at;
