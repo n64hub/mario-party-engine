@@ -138,6 +138,18 @@
 //   puts them, inside 4:3 with the scene, rather than out over the black. In a picture drawn no wider than an aspect
 //   past 4:3, in a window wider still, they go to its edges rather than the window's, aligned from the window's centre.
 //   src/wipe.cpp asks it too (picture_is_4x3, picture_short_half).
+// - recomp_hud_sprite_nudge, from a game's patch that places a sprite at a float x the sprite manager takes only whole
+//   pixels of, with the sprite, how many quarter pixels right of its whole pixel x it is (0 to 4), whether the game
+//   cuts it off at x 0, and whether it jumped since the frame before: mp_hud_sprite_end moves its texture rectangles
+//   that much right (one cut off at x 0 only its right edge, its texcoord there back as far), so a sprite the game
+//   scrolls by a fraction of a pixel a frame moves by as much in each one, and RT64's frames between slide it evenly. A
+//   sprite that jumped takes the other palette from then on, as a rescaled one does (but for 4-bit colour indices,
+//   which read it), so RT64 pairs none of its rectangles with the frame before's and draws it where it now is. Mario
+//   Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as wide as the screen side by side,
+//   by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the game's frames it slid at twice
+//   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
+//   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
+//   forgets it, as does a call with a sprite of 0.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -278,6 +290,18 @@ namespace {
     float sprite_reach_width = 0.0f;
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
+    // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
+    // of its whole-pixel x it is drawn, whether the game cuts it off at x 0 (its x is less than 0), whether it jumped
+    // since it was last drawn, and the palette its tiles take (0 or 1, the other each time it jumps).
+    struct Nudge {
+        int32_t quarters;
+        bool cut;
+        bool fresh;
+        uint32_t palette;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Nudge> nudges;
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
@@ -673,6 +697,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
         forget_items(panel);
     }
     hand_read = -1;
+    nudges.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -977,6 +1002,71 @@ namespace {
         }
         MEM_W(0, gfx) = (int32_t)(start + (gpr)out.size() * 8);
     }
+
+    // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle that many quarter pixels
+    // right, and one cut off at x 0 only its right edge, its texels the same as moved (its texcoord at x 0 back by as
+    // many as the quarter pixels cover). A sprite that jumped has its tiles take the other palette from now on, but for
+    // 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs none of its rectangles with the frame
+    // before's.
+    void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+        auto found = nudges.find(sprite);
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((found == nudges.end()) || (start == 0) || (end <= start)) {
+            return;
+        }
+        Nudge& nudge = found->second;
+        if (nudge.fresh) {
+            nudge.fresh = false;
+            nudge.palette ^= 1;
+        }
+        int count = (end - start) / 8;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if ((op == 0xF5) && (nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
+                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+                continue;
+            }
+            if ((op != 0xE4) || (nudge.quarters == 0) || (i + 2 >= count) ||
+                (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
+                (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
+                continue;
+            }
+            int32_t right = (int32_t)((w0 >> 12) & 0xFFF);
+            int32_t left = (int32_t)((w1 >> 12) & 0xFFF);
+            uint32_t coords = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
+            int32_t s = (int16_t)(coords >> 16);
+            int32_t dsdx = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) >> 16);
+            right = std::min(right + nudge.quarters, 0xFFF);
+            if (nudge.cut && (left == 0)) {
+                // s10.5 by s5.10 a pixel, a quarter of one: 128 times less.
+                s -= nudge.quarters * dsdx / 128;
+                MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
+            } else {
+                left = std::min(left + nudge.quarters, 0xFFF);
+            }
+            MEM_W(i * 8, start) = (int32_t)((w0 & ~(0xFFFu << 12)) | ((uint32_t)right << 12));
+            MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFFFu << 12)) | ((uint32_t)left << 12));
+            i += 2;
+        }
+    }
+}
+
+// recomp_hud_sprite_nudge(sprite, quarters, cut, jumped), a native the patches call: the sprite at sprite is drawn
+// quarters (0 to 4) quarter pixels right of where the game puts it, cut off at x 0 by the game (cut, not 0) or not, and
+// jumped since the last frame (jumped, not 0) or not: see the header. It holds until it is called again; a sprite of 0
+// forgets every sprite's.
+extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
+    gpr sprite = (gpr)(int32_t)ctx->r4;
+    if (sprite == 0) {
+        nudges.clear();
+        return;
+    }
+    Nudge& nudge = nudges[sprite];
+    nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
+    nudge.cut = (int32_t)ctx->r6 != 0;
+    nudge.fresh = nudge.fresh || ((int32_t)ctx->r7 != 0);
 }
 
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
@@ -1288,6 +1378,7 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, sprite_start);
+    nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
