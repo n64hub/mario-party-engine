@@ -39,6 +39,8 @@
 //   sprites (the decompilation's esprite, each a group of the sprite manager) and how many: each is drawn from the
 //   window's edge on the side its x is on, as far in from it as it is from 4:3's, as a panel at its corner. The game
 //   puts them at hardcoded 4:3 places, so in a wider window they sat in its middle, the right ones over the scene.
+//   mp_hud_side_group does the same for one sprite group a minigame made itself, with the x it put it at (Mario
+//   Party 3's Rockin' Raceway, each player's portrait and carrots).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -58,7 +60,10 @@
 //   panel's sprite, RT64's rectangle alignment to the window's edge (gEXSetRectAlign) and every scissor until the end
 //   aligned to the window's edges (gEXSetScissorAlign, then a scissor of the whole screen): the sprite pass's and a
 //   sprite's own scissors stop at 4:3's edges, which would cut off a panel drawn out past them. After the sprite,
-//   both go back to RT64's own and the scissor to the whole screen, the sprite pass's.
+//   both go back to RT64's own and the scissor to the whole screen, the sprite pass's. A sprite the game draws nothing
+//   of (the sprite manager calls the function for hidden ones too) has the commands it opened with taken back instead,
+//   so it adds none: Mario Party 3's Mini-Game Records call it for over 200 such a frame, and their commands ran the
+//   game's display list past its end into its heap, which crashed the game.
 //   For every sprite, mp_hud_sprite_end also joins its strips. The sprite manager draws a frame a few rows at a time,
 //   each strip a texture rectangle of its own rows loaded into TMEM (the whole frame won't fit), and RT64 draws a
 //   magnified one at the window's resolution, filtered: each strip's last row was filtered with only itself, so a
@@ -140,6 +145,21 @@
 //   puts them, inside 4:3 with the scene, rather than out over the black. In a picture drawn no wider than an aspect
 //   past 4:3, in a window wider still, they go to its edges rather than the window's, aligned from the window's centre.
 //   src/wipe.cpp asks it too (picture_is_4x3, picture_short_half).
+// - recomp_hud_sprite_nudge, from a game's patch that places a sprite at a float x the sprite manager takes only whole
+//   pixels of, with the sprite, how many quarter pixels right of its whole pixel x it is (0 to 4), and whether it
+//   jumped since the frame before: mp_hud_sprite_end moves the texels of its texture rectangles that much right, their
+//   texcoords back by as many as the quarter pixels cover, and leaves their edges on the whole pixels the game gave
+//   them. RT64 draws a texture rectangle's edges on whole pixels in the game's own frames, so edges moved by quarter
+//   pixels were put back on them, and the frames between, sliding from there, stood still or stepped back at each game
+//   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
+//   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
+//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on, as a rescaled one does (but for 4-bit colour indices,
+//   which read it), so RT64 pairs none of its rectangles with the frame before's and draws it where it now is. Mario
+//   Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as wide as the screen side by side,
+//   by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the game's frames it slid at twice
+//   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
+//   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
+//   forgets it, as does a call with a sprite of 0.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -280,6 +300,17 @@ namespace {
     float sprite_reach_width = 0.0f;
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
+    // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
+    // of its whole-pixel x its texels are drawn, whether it jumped since it was last drawn, and the palette its tiles
+    // take (0 or 1, the other each time it jumps).
+    struct Nudge {
+        int32_t quarters;
+        bool fresh;
+        uint32_t palette;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Nudge> nudges;
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
@@ -552,6 +583,24 @@ extern "C" void mp_hud_message_group(uint8_t* rdram, gpr group, int32_t members)
     messages_next = (messages_next + 1) % MESSAGES;
 }
 
+// The group drawn at the side of the window x (where the game has put it) is on, left or right of the screen's centre.
+namespace {
+    void side_set(gpr group, int32_t x) {
+        Side* slot = nullptr;
+        for (Side& known : sides) {
+            if (known.group == group) {
+                slot = &known;
+            }
+        }
+        if (slot == nullptr) {
+            slot = &sides[sides_next];
+            sides_next = (sides_next + 1) % SIDES;
+        }
+        slot->group = group;
+        slot->side = (x < HALF) ? -1 : 1;
+    }
+}
+
 // mp_hud_side_sprites(ids, count, basic, groups, members): count of the game's basic sprites, their indexes s16s at
 // ids, in its basic sprites at basic (laid out as BASIC_SIZE says), each a group in the sprite manager's table of
 // groups' addresses at groups, its members' addresses at members bytes into it. Each is drawn at the side of the
@@ -570,21 +619,20 @@ extern "C" void mp_hud_side_sprites(uint8_t* rdram, gpr ids, int32_t count, gpr 
             continue;
         }
         gpr group = (gpr)(int32_t)MEM_W(index * 4, groups);
-        if (group == 0) {
-            continue;
+        if (group != 0) {
+            side_set(group, x);
         }
-        Side* slot = nullptr;
-        for (Side& known : sides) {
-            if (known.group == group) {
-                slot = &known;
-            }
-        }
-        if (slot == nullptr) {
-            slot = &sides[sides_next];
-            sides_next = (sides_next + 1) % SIDES;
-        }
-        slot->group = group;
-        slot->side = (x < HALF) ? -1 : 1;
+    }
+}
+
+// mp_hud_side_group(group, members, x): the group at group, its members' addresses at members bytes into it, is a
+// minigame's corner HUD the game made as a sprite group of its own rather than of basic sprites (Mario Party 3's
+// Rockin' Raceway, a player's portrait and carrots), put at x on the screen: it is drawn at the side of the window x
+// is on, as mp_hud_side_sprites draws one.
+extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, int32_t x) {
+    side_members = members;
+    if (group != 0) {
+        side_set(group, x);
     }
 }
 
@@ -675,6 +723,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
         forget_items(panel);
     }
     hand_read = -1;
+    nudges.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -981,6 +1030,94 @@ namespace {
         }
         MEM_W(0, gfx) = (int32_t)(start + (gpr)out.size() * 8);
     }
+
+    // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
+    // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
+    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
+    // 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs none of its rectangles with the frame
+    // before's.
+    void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+        auto found = nudges.find(sprite);
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((found == nudges.end()) || (start == 0) || (end <= start)) {
+            return;
+        }
+        Nudge& nudge = found->second;
+        if (nudge.fresh) {
+            nudge.fresh = false;
+            nudge.palette ^= 1;
+        }
+        int count = (end - start) / 8;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if ((op == 0xF5) && (nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
+                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+                continue;
+            }
+            if ((op != 0xE4) || (nudge.quarters == 0) || (i + 2 >= count) ||
+                (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
+                (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
+                continue;
+            }
+            uint32_t coords = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
+            int32_t s = (int16_t)(coords >> 16);
+            int32_t dsdx = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) >> 16);
+            // s10.5 by s5.10 a pixel, a quarter of one: 128 times less.
+            s -= nudge.quarters * dsdx / 128;
+            MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
+            i += 2;
+        }
+    }
+}
+
+// recomp_hud_sprite_nudge(sprite, quarters, jumped), a native the patches call: the sprite at sprite has its texels
+// drawn quarters (0 to 4) quarter pixels right of where the game puts it, and jumped since the last frame (jumped, not
+// 0) or not: see the header. It holds until it is called again; a sprite of 0
+// forgets every sprite's.
+extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
+    gpr sprite = (gpr)(int32_t)ctx->r4;
+    if (sprite == 0) {
+        nudges.clear();
+        return;
+    }
+    Nudge& nudge = nudges[sprite];
+    nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
+    nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
+}
+
+namespace {
+    // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
+    // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
+    gpr sprite_open_gfx = 0;
+    gpr sprite_open_at = 0;
+    gpr sprite_open_end = 0;
+    // Whether the sprite being drawn drew nothing after the commands it opened with, from mp_hud_sprite_end.
+    bool sprite_empty = false;
+}
+
+// Writes the commands a sprite opens with, after any it opened with already.
+static void open_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int count) {
+    gpr at = (int32_t)MEM_W(0, gfx);
+    if ((sprite_open_gfx != gfx) || (sprite_open_end != at)) {
+        sprite_open_gfx = gfx;
+        sprite_open_at = at;
+    }
+    emit(rdram, gfx, commands, count);
+    sprite_open_end = (int32_t)MEM_W(0, gfx);
+}
+
+// Writes the commands a sprite closes with, or, for one that drew nothing, takes back those it opened with instead: the
+// sprite manager calls the function that draws one for sprites it then draws nothing of (Mario Party 3's Mini-Game
+// Records, 237 a frame), and each one's 10 commands (a reaching sprite's) ran the game's display list past its end into
+// the game's heap, which crashed the game as the records came up.
+static void close_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int count) {
+    if (sprite_empty) {
+        MEM_W(0, gfx) = (int32_t)sprite_open_at;
+        return;
+    }
+    emit(rdram, gfx, commands, count);
 }
 
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
@@ -992,7 +1129,7 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
     whole_screen(&commands[4]);
-    emit(rdram, gfx, commands, 5);
+    open_emit(rdram, gfx, commands, 5);
 }
 
 // Whether a sprite at x, as wide as width, reaches past 4:3's edges: anywhere from x less its width to x plus it, so
@@ -1003,6 +1140,7 @@ static bool reaches_past_4x3(float x, float width) {
 
 extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_start = (int32_t)MEM_W(0, gfx);
+    sprite_open_gfx = 0;
     sprite_drawn = sprite;
     sprite_reach_pending = false;
     // A picture as wide as the screen: never a panel's, which is a third of it.
@@ -1015,7 +1153,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], picture_4x3 ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_STRETCH);
-        emit(rdram, gfx, commands, 2);
+        open_emit(rdram, gfx, commands, 2);
         return;
     }
 
@@ -1061,7 +1199,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_STRETCH);
         scissor_to_window(&commands[2]);
         whole_screen(&commands[5]);
-        emit(rdram, gfx, commands, 6);
+        open_emit(rdram, gfx, commands, 6);
         return;
     }
 
@@ -1146,7 +1284,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     gEXSetRectAlign(&commands[1], origin, origin, offset, 0, offset, 0);
     scissor_to_window(&commands[3]);
     whole_screen(&commands[6]);
-    emit(rdram, gfx, commands, 7);
+    open_emit(rdram, gfx, commands, 7);
 }
 
 extern "C" float mp_hud_sprite_shift(uint8_t* rdram) {
@@ -1180,7 +1318,7 @@ static void reach_align(uint8_t* rdram, gpr gfx) {
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, offset, 0, offset, 0);
-    emit(rdram, gfx, commands, 3);
+    open_emit(rdram, gfx, commands, 3);
 }
 
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
@@ -1291,7 +1429,10 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
 }
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
+    sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
+    sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start);
+    nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -1312,7 +1453,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
         scissor_own(&commands[2]);
         whole_screen(&commands[5]);
-        emit(rdram, gfx, commands, 6);
+        close_emit(rdram, gfx, commands, 6);
         return;
     }
     if (sprite_picture) {
@@ -1320,7 +1461,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
-        emit(rdram, gfx, commands, 2);
+        close_emit(rdram, gfx, commands, 2);
         return;
     }
     if (sprite_reaching) {
@@ -1342,7 +1483,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         scissor_own(&commands[count]);
         count += 3;
         whole_screen(&commands[count++]);
-        emit(rdram, gfx, commands, count);
+        close_emit(rdram, gfx, commands, count);
         return;
     }
     if (!sprite_aligned) {
@@ -1356,5 +1497,5 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
     scissor_own(&commands[3]);
     whole_screen(&commands[6]);
-    emit(rdram, gfx, commands, 7);
+    close_emit(rdram, gfx, commands, 7);
 }
