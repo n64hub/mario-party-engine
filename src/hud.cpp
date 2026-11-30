@@ -79,13 +79,15 @@
 //   (RT64 has no use for them) and each strip's texture image and tile settings that are the same as those already
 //   set. A sprite whose commands would still not fit in their own place is left as it was.
 //   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
-//   tiles take the other palette (one of colour indices aside, the one format that reads it) until its scale changes
-//   again, so RT64 pairs none of its strips with that frame's. RT64 pairs each strip by itself, a strip drawn at
+//   tiles take the other palette (one of 4-bit colour indices aside, the one texture that reads it) until its scale
+//   changes again, so RT64 pairs none of its strips with that frame's. RT64 pairs each strip by itself, a strip drawn at
 //   another scale with one whose texels at its corners are the same within a texel, and the game puts each strip's
 //   edges on whole pixels, so some of a shrinking sprite's strips were paired and others not: Mario Party 3's title
 //   logo, as it bounces after it lands, was drawn in the frames between with every other strip at its size of the
 //   game frame before and the rest at the new one, big and small at once. It is drawn where the game puts it in each
-//   game frame, as it was already in the most of them, where none of its strips paired.
+//   game frame, as it was already in the most of them, where none of its strips paired. So is a board's title card
+//   as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips of 8 rows), whose frames
+//   between showed a band of its strips wider than those above and below it.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -873,12 +875,14 @@ namespace {
         return (height * dtdy + 64) / 128;
     }
 
-    // gbi.h's G_IM_FMT_CI, the one format whose tile's palette is read.
+    // gbi.h's G_IM_FMT_CI and G_IM_SIZ_4b: 4-bit colour indices, the one texture whose tile's palette is read (an 8-bit
+    // one takes the whole TLUT).
     constexpr uint32_t FMT_CI = 2;
+    constexpr uint32_t SIZ_4B = 0;
 
     // A sprite drawn in more than one strip at another scale than the last time it was drawn has every tile setting of
-    // its commands (those at start, as commands holds them) not of colour indices given the other palette, which such a
-    // texture doesn't read, and keeps it while its scale stays: see the header.
+    // its commands (those at start, as commands holds them) not of 4-bit colour indices given the other palette, which such
+    // a texture doesn't read, and keeps it while its scale stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr start, std::vector<Command>& commands, const std::vector<Strip>& strips) {
         if ((sprite_drawn == 0) || (strips.size() < 2)) {
             return;
@@ -899,7 +903,7 @@ namespace {
         }
         for (size_t i = 0; i < commands.size(); i++) {
             Command& c = commands[i];
-            if (((c.w0 >> 24) != 0xF5) || (((c.w0 >> 21) & 7) == FMT_CI)) {
+            if (((c.w0 >> 24) != 0xF5) || ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B))) {
                 continue;
             }
             c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
