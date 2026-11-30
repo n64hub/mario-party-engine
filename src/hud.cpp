@@ -856,7 +856,7 @@ namespace {
         }
         for (size_t i = 0; i < commands.size(); i++) {
             Command& c = commands[i];
-            if (((c.w0 >> 24) != 0xF5) || (((c.w0 >> 21) & 7) == FMT_CI)) {
+            if (((c.w0 >> 24) != 0xF5) || ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == 0))) {
                 continue;
             }
             c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
