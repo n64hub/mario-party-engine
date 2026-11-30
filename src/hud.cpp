@@ -158,6 +158,22 @@
 //   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
 //   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
 //   forgets it, as does a call with a sprite of 0.
+// - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
+//   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
+//   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
+//   game holds it): while that scale changes from one game frame to the next, the scene's rectangles are unpaired
+//   from the frame before, as a sprite drawn in strips at another scale is, so RT64 draws each where the game put it.
+//   RT64 pairs a texture rectangle with the one of the frame before that drew the same tile at the same place, or
+//   at another scale with the same texels at its corners, and draws it between the two in the frames between the
+//   game's; one it can't pair it draws where the game put it. A scene cut into many rectangles (Mario Party 3's Vine
+//   With Me, its vines, leaves and the checkered band between its halves, zooming in on the winner) has some of its
+//   rectangles paired and some not as it grows, so in the frames between the game's some were drawn between the two
+//   sizes and the rest at the new one: the band broke into pieces with a step between them, and a dark line ran down
+//   from the goal ledge. Every tile a rectangle in the span is drawn with that has no mask (wrap
+//   0) has its mirror bit for s (or t) flipped in turn, game frame by game frame of a new scale: neither RT64 nor the
+//   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
+//   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
+//   frame rate while it zooms, as on the console, and is paired again once the scale holds.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -1494,4 +1510,80 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     scissor_own(&commands[3]);
     whole_screen(&commands[6]);
     close_emit(rdram, gfx, commands, 7);
+}
+
+namespace {
+    // A scene drawn by a game's own function at a scale (mp_hud_rescaled_start and mp_hud_rescaled_end): where its
+    // commands start, the scale it was last drawn at, and which mirror bits its tiles take, 0 or 1.
+    struct Rescaled {
+        gpr start;
+        uint32_t scale;
+        uint32_t mirror;
+        bool seen;
+    };
+
+    // By the caller's key.
+    std::unordered_map<uint32_t, Rescaled> rescaled;
+
+    // The most commands of a scene mp_hud_rescaled_end looks at.
+    constexpr int RESCALED_COMMANDS = 16384;
+    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
+    // masks (bits 4 to 7) and maskt (bits 14 to 17).
+    constexpr uint32_t MIRROR_S = 1u << 8;
+    constexpr uint32_t MIRROR_T = 1u << 18;
+    constexpr uint32_t MASK_S = 0xFu << 4;
+    constexpr uint32_t MASK_T = 0xFu << 14;
+}
+
+extern "C" void mp_hud_rescaled_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    rescaled[key].start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint32_t scale) {
+    auto found = rescaled.find(key);
+    if (found == rescaled.end()) {
+        return;
+    }
+    Rescaled& scene = found->second;
+    gpr start = scene.start;
+    gpr end = (int32_t)MEM_W(0, gfx);
+    scene.start = 0;
+    if (!scene.seen) {
+        scene.seen = true;
+        scene.scale = scale;
+        return;
+    }
+    if (scene.scale != scale) {
+        scene.scale = scale;
+        scene.mirror ^= 1;
+    }
+    if ((scene.mirror == 0) || (start == 0) || (end <= start) || ((end - start) / 8 > RESCALED_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    // The tiles the span's texture rectangles are drawn with (gSPTextureRectangle and its flipped kin).
+    uint32_t drawn = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
+        if ((op == 0xE4) || (op == 0xE5)) {
+            drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+            continue;
+        }
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
+            continue;
+        }
+        if ((w1 & MASK_S) == 0) {
+            w1 ^= MIRROR_S;
+        } else if ((w1 & MASK_T) == 0) {
+            w1 ^= MIRROR_T;
+        } else {
+            continue;
+        }
+        MEM_W(i * 8 + 4, start) = (int32_t)w1;
+    }
 }
