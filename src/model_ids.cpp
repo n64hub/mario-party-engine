@@ -125,7 +125,10 @@
 // jump 11.5 near planes after moving under 0.1, and its opening's camera otherwise moves at most 1.5 and turns at most
 // 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before.
 // A loose part (a minigame's own, queued outside a model's walk) is of the camera last set up, and so drawn at its own
-// matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Mario Party 2's Filet Relay hands
+// matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Where a game's patch sets no camera
+// up (Mario Party 1), it is of the camera whose models were walked last: Mario Party 1 walks a camera's models, has the
+// minigame queue its own parts for that camera, and then draws the camera's queue (func_800247FC), so a part pushed
+// is of the camera walked last. Left without a camera, Mario Party 1's loose parts were left untagged. Mario Party 2's Filet Relay hands
 // the fish on with a cut to the next penguin's camera, and the frame between drew the course swept from one shot to
 // the other in that player's view. On the same run, the three handoffs' frames between scored 2.67, 0.46 and 1.50 for
 // how unlike both their neighbours they were, and 0.37, 0.24 and 0.21 after.
@@ -901,11 +904,14 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
     if (is_loose(queued[place])) {
-        if ((drawing_camera < 0) || (drawing_camera >= CAMERAS)) {
+        // The camera last set up, or where a game's patch sets none up (Mario Party 1), the camera whose models were
+        // walked last: the game walks a camera's models and then draws its queue (the header says why).
+        int32_t camera = (drawing_camera >= 0) ? drawing_camera : (int32_t)walking_camera;
+        if ((camera < 0) || (camera >= CAMERAS)) {
             return at;
         }
         queued[place] = (queued[place] & ~((uint32_t)(CAMERAS - 1) << LOOSE_CAMERA_SHIFT)) |
-                        ((uint32_t)drawing_camera << LOOSE_CAMERA_SHIFT);
+                        ((uint32_t)camera << LOOSE_CAMERA_SHIFT);
     }
     // A course's part takes the number of the matrix it is drawn through (the header says why).
     if (frame != course_frame) {
