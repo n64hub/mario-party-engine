@@ -843,6 +843,24 @@ namespace {
         return {(c.w0 & ~0xFFFu) | (uint32_t)(first * 4), (c.w1 & ~0xFFFu) | (uint32_t)(last * 4)};
     }
 
+    // Whether strip's tile is as wide as the columns its load filled, counted in bits: a texture of 4-bit colour
+    // indices is loaded as one of 8 (gDPLoadTextureTile_4b), two of the tile's texels to each loaded one, the last of
+    // which may hold one past the tile's right edge.
+    bool loaded_columns(const Strip& strip) {
+        int32_t load_bits = 4 << ((strip.load_tile.w0 >> 19) & 3);
+        int32_t own_bits = 4 << ((strip.own_tile.w0 >> 19) & 3);
+        int32_t load_left = (strip.load.w0 >> 12) & 0xFFF;
+        int32_t load_right = (strip.load.w1 >> 12) & 0xFFF;
+        int32_t left = (strip.size.w0 >> 12) & 0xFFF;
+        int32_t right = (strip.size.w1 >> 12) & 0xFFF;
+        if ((load_left % 4 != 0) || (load_right % 4 != 0) || (left % 4 != 0) || (right % 4 != 0)) {
+            return false;
+        }
+        int32_t loaded_to = (load_right / 4 + 1) * load_bits;
+        int32_t to = (right / 4 + 1) * own_bits;
+        return (left / 4 * own_bits == load_left / 4 * load_bits) && (to <= loaded_to) && (loaded_to - to < load_bits);
+    }
+
     // Whether strip is drawn from rows of its texture a LoadTile put in TMEM, its tile those rows and its texture
     // coordinates the texture's, at least four rows, so a join can load four rows in their place.
     bool whole_rows(const Strip& strip) {
@@ -850,7 +868,7 @@ namespace {
         int32_t last = last_row(strip.load);
         return ((strip.load.w0 >> 24) == 0xF4) && (strip.image.w0 != 0) && (strip.load_tile.w0 != 0) &&
                (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + 3) && (first_row(strip.size) == first) &&
-               (last_row(strip.size) == last) && (columns(strip.size) == columns(strip.load)) &&
+               (last_row(strip.size) == last) && loaded_columns(strip) &&
                (strip.t == first * TEXEL);
     }
 
@@ -863,11 +881,11 @@ namespace {
     // down a line (a sprite growing through it) would start each rectangle's rows from the line above.
     int32_t join_height(const Strip& a, const Strip& b) {
         if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
-            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy >= STEP_ONE)) {
+            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > 2 * STEP_ONE)) {
             return 0;
         }
         int32_t height = 4 * ((STEP_ONE + a.dtdy / 2) / a.dtdy);
-        if (((4 * STEP_ONE) % a.dtdy != 0) && (b.yl % 4 != 0)) {
+        if ((((4 * STEP_ONE) % a.dtdy != 0) || (a.dtdy > STEP_ONE)) && (b.yl % 4 != 0)) {
             return 0;
         }
         // How far a's texture coordinate goes down it, in s5.10 by quarter pixels: in s10.5, 128 times less.
