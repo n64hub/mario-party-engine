@@ -109,8 +109,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
   picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
   texture, its tile and the batch's vertices from the commands the model builder writes for each batch of triangles,
-  through hooks a game puts at the builder's start and end (`mp_model_tiles_start`, `mp_model_tiles_end`), and
-  rewrites the tile's size and the vertices' coordinates in place, adding nothing to the display list.
+  through hooks a game puts at the builder's start and end (`mp_model_tiles_start`, and `mp_model_tiles_end` with the
+  vertex buffer the batch's segment-1 addresses are in), and rewrites the tile's size and the
+  vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a

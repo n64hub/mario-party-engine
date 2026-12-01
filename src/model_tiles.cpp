@@ -6,13 +6,16 @@
 // another, a triangle's coordinates on one of them, the rows past a picture's bottom another picture's. At a quad's
 // bottom edge the bilinear filter mixes in the next picture's top row, and drawn above the console's resolution that
 // row shows as a thin line along the edge of what is drawn: Mario Party 3's castle on the Mode Select screen has a
-// dashed grey line under its windows. Players don't see it on the console.
+// dashed grey line under its windows. Players don't see it on the console. Mario Party 3's builder loads a picture
+// alone (a LoadTile of its part of the sheet), but its tile runs a texel past the picture's last row and column (a
+// 64-row picture's tile ends at row 64), the next picture's first.
 //
 // So where the batches drawn with a texture reach no further than an edge between two texels inside it (or an eighth
 // of a texel short of one), its tile is clamped at that edge (its SetTileSize command rewritten in place), and the
 // filter mixes in nothing past it. A batch whose coordinates end further between two texels' edges keeps the
 // texture's own tile, and so does one that runs to the texture's edge. Only a tile's right and bottom are clamped: its
-// top and left are where the texture's memory starts.
+// top and left are where the texture's memory starts. A tile that starts inside its sheet (its SetTileSize's first
+// texel not 0) is clamped the same way, its triangles' coordinates the sheet's.
 //
 // A sheet's pictures may also share a batch, so its tile can't be clamped under one of them. So a triangle whose
 // coordinates end in a line of its texture that is clear across it (alpha 0), the line past it seen, has its vertices
@@ -26,8 +29,11 @@
 // A game calls mp_model_tiles_start at the builder's start with the address of its display list's next-command
 // pointer and the texture the builder last loaded (its global that the builder compares a batch's texture with, so
 // a batch drawn with it again loads nothing), and mp_model_tiles_end once the batch is written. Everything else is
-// read from the batch's own commands (F3DEX2): its SetTImg, LoadBlock, SetTile and SetTileSize, its G_VTX and its
-// triangles.
+// read from the batch's own commands (F3DEX2): its SetTImg, LoadBlock or LoadTile, SetTile and SetTileSize, its G_VTX
+// and its triangles. A G_VTX's address is RDRAM's (segment 0) or segment 1's, the vertex buffer the builder writes
+// into, which mp_model_tiles_end is passed, 0 if none (Mario Party 3's builder builds a part once, when its model
+// loads, and a G_VTX's segment-1 address is where the batch's first vertex is in that buffer).
+// clear_edges reads a texture's texels only where it was loaded as one block from its first texel.
 
 #include <algorithm>
 #include <climits>
@@ -60,13 +66,15 @@ namespace {
     constexpr int32_t PAST_EDGE = 2;
 
     gpr batch_start = 0;        // the display list's next command when the batch started
+    gpr segment_1 = 0;          // the address segment 1 holds while the builder writes, 0 if none
 
     // The tile the part's stream draws with now: its SetTileSize command, 0 if none to clamp.
     struct Tile {
         gpr size = 0;
         gpr id = 0;                         // the game's texture global when it was loaded
         gpr texels = 0;                     // the address its texels were loaded from, 0 if not known
-        int32_t last_s = 0, last_t = 0;     // its own last texel, the texture's
+        int32_t first_s = 0, first_t = 0;   // its own first texel and last, the texture's (a sheet's part
+        int32_t last_s = 0, last_t = 0;     // loaded alone starts past the sheet's own first texel)
         bool clamp_s = false, clamp_t = false;
         int32_t reach_s = 0, reach_t = 0;   // the furthest its batches' coordinates go (10.5)
         bool any = false;
@@ -78,9 +86,14 @@ namespace {
     int32_t palette_colours = 0;    // and how many colours of it
     bool palette_rgba16 = false;    // the TLUT's format the stream draws with
 
-    // An address a command holds, in RDRAM, or 0 if it is a segment's (only segment 0, the RDRAM's own, is known).
+    // An address a command holds, in RDRAM, or 0 if it is a segment's not known (segment 0 is the RDRAM's own,
+    // segment 1 the one the game's hook passes).
     gpr rdram_address(uint32_t a) {
-        if ((a & 0x0F000000u) != 0) {
+        uint32_t segment = (a >> 24) & 0x0F;
+        if (segment == 1 && segment_1 != 0) {
+            return segment_1 + (gpr)(int32_t)(a & 0x00FFFFFFu);
+        }
+        if (segment != 0) {
             return 0;
         }
         return (gpr)(int32_t)(0x80000000u | (a & 0x00FFFFFFu));
@@ -93,12 +106,12 @@ namespace {
     }
 
     // The last texel to clamp an axis at: the edge the batches reach, or the tile's own last texel.
-    int32_t clamped_last(bool clamp, int32_t reach, int32_t last) {
+    int32_t clamped_last(bool clamp, int32_t reach, int32_t first, int32_t last) {
         if (!clamp) {
             return last;
         }
         int32_t edge = (reach + 16) >> 5;
-        if (edge < 1 || edge - 1 >= last || reach - edge * 32 > PAST_EDGE || edge * 32 - reach > SHORT_OF_EDGE) {
+        if (edge - 1 < first || edge < 1 || edge - 1 >= last || reach - edge * 32 > PAST_EDGE || edge * 32 - reach > SHORT_OF_EDGE) {
             return last;
         }
         return edge - 1;
@@ -277,13 +290,15 @@ extern "C" void mp_model_tiles_start(uint8_t* rdram, gpr head, gpr texture) {
 
 // At its end, the batch written: a texture it loaded is tracked, and the tile it draws with clamped to the edges its
 // batches reach.
-extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture) {
+extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr vertex_buffer) {
     gpr end = (gpr)(int32_t)MEM_W(0, head);
+    segment_1 = in_rdram(vertex_buffer, 16) ? vertex_buffer : 0;
     if (batch_start == 0 || end < batch_start || end - batch_start > 0x10000) {
         batch_start = 0;
         return;
     }
     gpr settile = 0, settilesize = 0, load = 0, image = 0, texels = 0;
+    bool block = false;     // the texels loaded as one block (a LoadBlock), their rows the tile's own
     for (gpr cmd = batch_start; cmd < end; cmd += 8) {
         uint32_t w0 = (uint32_t)MEM_W(0, cmd), w1 = (uint32_t)MEM_W(4, cmd);
         uint32_t op = w0 >> 24;
@@ -291,6 +306,7 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture) {
             image = rdram_address(w1);
         } else if (op == G_LOADBLOCK || op == G_LOADTILE) {
             texels = image;
+            block = op == G_LOADBLOCK;
         } else if (op == G_LOADTLUT) {
             palette = image;
             palette_colours = std::min((int32_t)((w1 >> 14) & 0x3FF) + 1, 256);
@@ -309,11 +325,14 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture) {
     if (settilesize != 0) {
         tile = Tile();
         uint32_t w0 = (uint32_t)MEM_W(0, settilesize), w1 = (uint32_t)MEM_W(4, settilesize);
-        if (settile != 0 && settile < settilesize && (w0 & 0x00FFFFFF) == 0) {
+        if (settile != 0 && settile < settilesize) {
             uint32_t t1 = (uint32_t)MEM_W(4, settile);
             tile.size = settilesize;
             tile.id = texture;
-            tile.texels = texels;
+            tile.first_s = ((w0 >> 12) & 0xFFF) >> 2;
+            tile.first_t = (w0 & 0xFFF) >> 2;
+            // Its texels are read (clear_edges) only where they are the tile's own rows from its first texel.
+            tile.texels = (block && (w0 & 0x00FFFFFF) == 0) ? texels : 0;
             tile.last_s = ((w1 >> 12) & 0xFFF) >> 2;
             tile.last_t = (w1 & 0xFFF) >> 2;
             // cms, shifts and cmt, shiftt: a shift scales the coordinates, which then aren't the texture's texels.
@@ -348,8 +367,8 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture) {
         tile.any = true;
     }
 
-    int32_t last_s = clamped_last(tile.clamp_s, tile.reach_s, tile.last_s);
-    int32_t last_t = clamped_last(tile.clamp_t, tile.reach_t, tile.last_t);
+    int32_t last_s = clamped_last(tile.clamp_s, tile.reach_s, tile.first_s, tile.last_s);
+    int32_t last_t = clamped_last(tile.clamp_t, tile.reach_t, tile.first_t, tile.last_t);
     uint32_t w1 = (uint32_t)MEM_W(4, tile.size);
     MEM_W(4, tile.size) = (int32_t)((w1 & 0xFF000000) | ((uint32_t)(last_s << 2) << 12) | (uint32_t)(last_t << 2));
 }
