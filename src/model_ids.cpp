@@ -1365,8 +1365,89 @@ namespace {
     }
 }
 
+// Mario Party 3's Millennium Star has two pupils, each a quad over his body with a 16x16 texture: a black disc with a
+// grey rim, a white crescent of highlight and a see-through border (CI4, its palette's entries with alpha 0 white and
+// light grey). It is drawn in the render mode for cut-out textures, G_RM_AA_ZB_TEX_EDGE: its texture's alpha is its
+// coverage (ALPHA_CVG_SEL, CVG_X_ALPHA), and the N64 blends only the pixels it covers in part, by that coverage, with
+// what is under them, so the disc's edge fades into his body. RT64 draws such a mode unblended: every pixel whose
+// alpha is an eighth or more is drawn whole. At a high resolution the filtered edge, where the disc's colours mix with
+// the border's white and light grey, is drawn solid: a jagged outline and grey streaks around the highlight
+// (n64hub/mario-party-3-recomp#171: his eyes blurry on the board maps, round and sharp on an emulator). So his pupils
+// are drawn blended by their alpha (FORCE_BL in their render mode), which RT64 draws as the N64's edge: the disc
+// whole, its edge faded into his body, the border gone. His body is drawn before them, so what they blend with is it.
+// A pupil is told by its texture: a part's commands call a list that loads it (its gDPSetTextureImage of a CI texture,
+// at a KSEG0 address, whose 128 bytes are the pupil's) and then the list of its material and quad, whose render mode
+// (at PUPIL_RENDER_MODE) is TEX_EDGE. The word is set in place, as the model's data in RDRAM is drawn again each frame.
+namespace {
+    constexpr uint32_t FORCE_BL = 0x4000;
+    // G_RM_AA_ZB_TEX_EDGE | G_RM_AA_ZB_TEX_EDGE2, as a gDPSetRenderMode's word1.
+    constexpr uint32_t TEX_EDGE = 0x00553078;
+    constexpr uint32_t SET_RENDER_MODE = 0xE200001C;
+    constexpr uint32_t PUPIL_RENDER_MODE = 0x38;
+    // gDPSetTextureImage of a CI texture loaded as 16-bit texels (a CI4 texture's gDPLoadBlock).
+    constexpr uint32_t SET_CI_TEXTURE = 0xFD500000;
+    // How far into a list its texture's gDPSetTextureImage is looked for.
+    constexpr uint32_t PUPIL_LOAD_BYTES = 16 * 8;
+    constexpr uint32_t PUPIL_TEXTURE[] = {
+        0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000123u, 0x32100000u, 0x00001456u, 0x65410000u,
+        0x00014666u, 0x66641000u, 0x00025566u, 0x66652000u, 0x00078756u, 0x66667000u, 0x009A7BA6u, 0x6666A900u,
+        0x009ABC76u, 0x6666A900u, 0x00047DB5u, 0x56664000u, 0x00028BDAu, 0x86682000u, 0x000138EBu, 0xEA831000u,
+        0x0000138Au, 0xA8310000u, 0x00000123u, 0x32100000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    };
+
+    bool loads_pupil(uint8_t* rdram, uint32_t list) {
+        for (uint32_t at = list; at < list + PUPIL_LOAD_BYTES; at += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)at);
+            if ((word0 >> 24) == 0xDF) {
+                return false;
+            }
+            if (word0 != SET_CI_TEXTURE) {
+                continue;
+            }
+            uint32_t texture = (uint32_t)MEM_W(4, (gpr)(int32_t)at);
+            if (!kseg0(texture, sizeof(PUPIL_TEXTURE))) {
+                return false;
+            }
+            for (size_t i = 0; i < sizeof(PUPIL_TEXTURE) / sizeof(PUPIL_TEXTURE[0]); i++) {
+                if ((uint32_t)MEM_W((int32_t)(i * 4), (gpr)(int32_t)texture) != PUPIL_TEXTURE[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void pupils_blend(uint8_t* rdram, gpr from, gpr to) {
+        uint32_t start = (uint32_t)from, end = (uint32_t)to;
+        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES)) {
+            return;
+        }
+        bool pupil = false;
+        for (uint32_t at = start; at < end; at += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)at), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)at);
+            if (((word0 >> 24) != 0xDE) || !kseg0(word1, PUPIL_LOAD_BYTES)) {
+                continue;
+            }
+            if (loads_pupil(rdram, word1)) {
+                pupil = true;
+                continue;
+            }
+            if (!pupil) {
+                continue;
+            }
+            pupil = false;
+            gpr mode = (gpr)(int32_t)(word1 + PUPIL_RENDER_MODE);
+            if (((uint32_t)MEM_W(0, mode) == SET_RENDER_MODE) && (((uint32_t)MEM_W(4, mode) & ~FORCE_BL) == TEX_EDGE)) {
+                MEM_W(4, mode) = (int32_t)(TEX_EDGE | FORCE_BL);
+            }
+        }
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
+    pupils_blend(rdram, part_start, MEM_W(0, gfx));
     part_start = 0;
     // A part drawn through the last course part's load: its own gSPMatrix taken out, and loaded with its ID at the next
     // part's push (load_unloaded), or the part left to RT64 where the game's command isn't that load.
