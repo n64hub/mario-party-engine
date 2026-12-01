@@ -128,16 +128,18 @@
 // matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Where a game's patch sets no camera
 // up (Mario Party 1), it is of the camera whose models were walked last: Mario Party 1 walks a camera's models, has the
 // minigame queue its own parts for that camera, and then draws the camera's queue (func_800247FC), so a part pushed
-// is of the camera walked last. Left without a camera, Mario Party 1's loose parts were left untagged. Mario Party 2's Filet Relay hands
-// the fish on with a cut to the next penguin's camera, and the frame between drew the course swept from one shot to
-// the other in that player's view. On the same run, the three handoffs' frames between scored 2.67, 0.46 and 1.50 for
-// how unlike both their neighbours they were, and 0.37, 0.24 and 0.21 after.
+// is of the camera walked last (left without one, Mario Party 1's loose parts were left untagged). Mario Party 2's
+// Filet Relay hands the fish on with a cut to the next penguin's camera, and the frame between drew the course swept
+// from one shot to the other in that player's view. On the same run, the three handoffs' frames between scored 2.67,
+// 0.46 and 1.50 for how unlike both their neighbours they were, and 0.37, 0.24 and 0.21 after.
 // Its copies are numbered as a walked part's are (above), each its own ID. In a group of its camera and model alone,
 // RT64 paired a loose part among that group's draws by its own guess, and that went wrong: Mario Party 1's Handcar
 // Havoc draws each camera's track as a row of segments, each at its own matrix, and as the nearest went out behind
 // the handcar, a frame between paired each far segment with the next nearer one's matrix of the frame before, and
 // drew it partway down the track towards it, the brick pier under the track showing where it had stood
-// (n64hub/mario-party-recomp#208).
+// (n64hub/mario-party-recomp#208). On the same run of the race (16:9, 640x360), 106 of its track's draws were paired
+// with one of the frame before that stood elsewhere while a draw of the same texture had stood where it is, and 0
+// after; 122 draws paired with one of another texture, and 0 after.
 // A part left untagged (one past its 32 copies, or of another model queued in a walk) is drawn at its own matrix where
 // its camera cut, in a group of no ID, and otherwise in a group of its camera and its model, an ID with RT64's own
 // order (G_EX_ORDER_AUTO), which RT64 pairs as it pairs untagged draws but among that group's draws alone. Left with
