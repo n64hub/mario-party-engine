@@ -186,8 +186,20 @@
 // into the mushroom they stand on (Yoshi's shoes went from 140-210 of a 1280x720 dump's pixels to 7-37 for 2 or 3
 // frames between, four times in the camera's first second, at 144 Hz). Where most of its parts move that far without
 // it (the characters running), their places are interpolated outright too, so one the game puts somewhere else among
-// them is swept for a frame, as where the camera turned. Where the camera neither turned nor moved, a part's place is
-// still RT64's to choose, so one the game puts somewhere else in a frame is still put there.
+// them is swept for a frame, as where the camera turned.
+//
+// Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
+// INTERPOLATE, its rotation and scale still RT64's), by RT64's own rule on the part's own steps: put at its new place
+// where it moved 5 units or more and, divided by the cosine of its turn from its step of the frame before, 10 times as
+// far as that step; drawn partway otherwise. RT64's AUTO divided by the cosine before it looked at the 5 units, so a
+// part that eased to a stop and turned back read as a jump however little it moved, and a step it never kept (a place
+// interpolated outright, above) read as from rest. Mario Party 3's Frigid Bridges lays its bridges as rows of ice
+// blocks, each at its own matrix, and as a player's camera eased along, blocks of a row moved a third of a unit back
+// and forth: some were put at their new place and their neighbours drawn partway, and the frame between showed a dark
+// hairline across the bridge at the join (n64hub/mario-party-3-recomp#135). On the same plan (2340x1234, MSAA 2X, 60
+// Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a dark line of 40 pixels or
+// more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge where a block meets the
+// bridge. A minigame's effects (below) keep RT64's AUTO.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
