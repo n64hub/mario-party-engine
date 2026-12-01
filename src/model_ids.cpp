@@ -67,7 +67,9 @@
 //   dump), the three frames between where a wall's cell went out of view at the top left (8,639, 5,292 and 8,602
 //   dark-gap pixels: luma under 90 and 48 under both frames either side) had under 25 at the same race time, the
 //   frames of 1,000 or more went from 6 to 4 and all dark-gap pixels from 153,482 to 129,183, over 9,687 frames kept
-//   where the dump before kept 8,475 (frames of 200 or more: 149 and 155). A course's part is never one thing with another model's part at
+//   where the dump before kept 8,475 (frames of 200 or more: 149 and 155). A second pair, whose races (they differ
+//   run to run) had no cell go out between two frames, came out even: 127,682 and 127,923, 3 and 3 of 1,000 or more,
+//   145 and 146 of 200 or more. A course's part is never one thing with another model's part at
 //   its place (below): a cell coming into view doesn't draw the course at its own matrix with it.
 // - mp_model_push just before the part's gSPMatrix, with the list's next command, its place in the queue, its matrix,
 //   the frame's number and the list's start and size: the tag (a gEXEnable and the group, pushed, G_EX_PUSH) at the
