@@ -287,6 +287,7 @@ namespace {
     CourseCell course_left[COURSE_CELLS];
     int32_t course_left_count = 0;
     bool course_queuing_left = false;
+    bool course_full = false;
     // Each model a loose part was queued of, numbered.
     std::unordered_map<gpr, uint32_t> loose_models;
     // The matrices each camera drew a course's parts through in the frame and in the frame before (their sixteen words
@@ -771,6 +772,7 @@ extern "C" void mp_model_course(uint8_t*, int32_t camera) {
     course_mtx = 0;
     course_left_count = 0;
     course_queuing_left = false;
+    course_full = false;
 }
 
 extern "C" void mp_model_course_end(uint8_t*) {
@@ -788,6 +790,8 @@ extern "C" void mp_model_course_cell(uint8_t*, gpr model, int32_t part, gpr mtx,
     course_mtx = mtx;
     if (course_now.count < COURSE_CELLS) {
         course_now.cells[course_now.count++] = CourseCell{ model, part, (int32_t)(sort - sp) };
+    } else {
+        course_full = true; // its cells past these unknown, a cell of the frame before may still be drawn: none again
     }
 }
 
@@ -813,7 +817,7 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
             return 0;
         }
         CourseDraw& before = course_draws[camera][draw];
-        if ((before.frame == (frame - 1)) && (course_mtx != 0)) {
+        if ((before.frame == (frame - 1)) && (course_mtx != 0) && !course_full) {
             for (int32_t i = 0; i < before.count; i++) {
                 const CourseCell& c = before.cells[i];
                 bool now = false;
