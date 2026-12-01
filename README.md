@@ -67,6 +67,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   sides (Mario Party 3's Picking Panic, whose stripe between its teams stays on the last two lines for its winners, and
   Awful Tower, whose rightmost quarter shows another picture in the last two columns).
   `src/display_list.h` is what it and `src/hud.cpp` write into a game's display list with.
+- `src/model_textures.cpp`: a 3D model's texture loaded no further than its own last column and row. For a part that
+  draws a piece of a big texture, the engine loads the texels its vertices reach, and a vertex on the texture's edge
+  reached one row past it: RT64 filtered the edge with the heap's bytes there, and Mario Party 3's RESULTS showed a
+  row of specks of every colour under each rank box's bevel (`mp_model_tile_bounds`). Its 1st to 4th boxes are also
+  kept off that row by the game's own patch on their models (`patches/rank_uv_fix.c`); the WON! box is this file's alone.
 - `src/model_ids.cpp`: a 3D model's parts paired with their own between the game's frames, each part's matrix tagged
   with an ID of its model and its part (gEXMatrixGroup), through hooks in the model walk and the draw of its queue,
   whose code is the decompilations' asm. RT64 otherwise guesses the pairs among draws that look alike, and paired a
@@ -137,7 +142,7 @@ Anything else the games share comes here when a change needs it in more than one
 
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
-  `src/launcher_background.cpp` and `src/crash_trace.cpp` into the game,
+  `src/model_textures.cpp`, `src/launcher_background.cpp` and `src/crash_trace.cpp` into the game,
   with RT64's `include/` on its path. The game's `src/game/config.cpp` adds the board's options to its General tab
   (`mp_board_options::add`), and its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind
   the menu (`mp_launcher_background::set`).
@@ -177,7 +182,8 @@ Anything else the games share comes here when a change needs it in more than one
   of a sprite), its board's panels, its message module's letters, a minigame's corner HUD and Bobsled Run's bar for `src/hud.cpp`, and
   the wipe module and the end of a frame's last display list for `src/wipe.cpp` (their headers say which functions),
   and where a walk and the map's view take their pace, for `src/board_options.cpp`, and the model walk, its queue and
-  the queue's draw for `src/model_ids.cpp` (its header says where), and a minigame's table of effects where it
+  the queue's draw for `src/model_ids.cpp` (its header says where), where the model engine finds the texels a
+  textured part loads for `src/model_textures.cpp`, and a minigame's table of effects where it
   draws one (Mario Party 1's Coin Block Bash), and where a minigame draws parts again (Crane Game's claw shadow).
 
 ## Changing it
