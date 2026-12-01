@@ -79,8 +79,11 @@
 //   (RT64 has no use for them) and each strip's texture image and tile settings that are the same as those already
 //   set. A sprite whose commands would still not fit in their own place is left as it was.
 //   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
-//   tiles take the other palette (one of 4-bit colour indices aside, the one texture that reads it) until its scale
-//   changes again, so RT64 pairs none of its strips with that frame's. RT64 pairs each strip by itself, a strip drawn at
+//   tiles take the other palette until its scale changes again, so RT64 pairs none of its strips with that frame's. A
+//   tile of 4-bit colour indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped
+//   instead, as a scene's are (mp_hud_rescaled_start below): Mario Party 3's speech bubble as it grows open in Chance
+//   Time, a sprite of 4-bit colour indices in 5 strips, kept its palette, and in the frames between two of its strips
+//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs each strip by itself, a strip drawn at
 //   another scale with one whose texels at its corners are the same within a texel, and the game puts each strip's
 //   edges on whole pixels, so some of a shrinking sprite's strips were paired and others not: Mario Party 3's title
 //   logo, as it bounces after it lands, was drawn in the frames between with every other strip at its size of the
@@ -880,9 +883,31 @@ namespace {
     constexpr uint32_t FMT_CI = 2;
     constexpr uint32_t SIZ_4B = 0;
 
+    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
+    // masks (bits 4 to 7) and maskt (bits 14 to 17).
+    constexpr uint32_t MIRROR_S = 1u << 8;
+    constexpr uint32_t MIRROR_T = 1u << 18;
+    constexpr uint32_t MASK_S = 0xFu << 4;
+    constexpr uint32_t MASK_T = 0xFu << 14;
+
+    // A tile setting's second word (w1) with its mirror bit for s flipped where it has no mask for s, else for t where
+    // it has none for t: the console and RT64 read a mirror bit only with a mask, so it draws the same, and RT64 pairs a
+    // rectangle only with one of the same tile settings. False for a tile with masks on both its axes.
+    bool flip_mirror(uint32_t& w1) {
+        if ((w1 & MASK_S) == 0) {
+            w1 ^= MIRROR_S;
+        } else if ((w1 & MASK_T) == 0) {
+            w1 ^= MIRROR_T;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     // A sprite drawn in more than one strip at another scale than the last time it was drawn has every tile setting of
-    // its commands (those at start, as commands holds them) not of 4-bit colour indices given the other palette, which such
-    // a texture doesn't read, and keeps it while its scale stays: see the header.
+    // its commands (those at start, as commands holds them) given the other palette, or, for one of 4-bit colour
+    // indices, which reads its palette, a mirror bit it doesn't read flipped (flip_mirror), and keeps it while its
+    // scale stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr start, std::vector<Command>& commands, const std::vector<Strip>& strips) {
         if ((sprite_drawn == 0) || (strips.size() < 2)) {
             return;
@@ -903,10 +928,16 @@ namespace {
         }
         for (size_t i = 0; i < commands.size(); i++) {
             Command& c = commands[i];
-            if (((c.w0 >> 24) != 0xF5) || ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B))) {
+            if ((c.w0 >> 24) != 0xF5) {
                 continue;
             }
-            c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
+            if ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)) {
+                if (!flip_mirror(c.w1)) {
+                    continue;
+                }
+            } else {
+                c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
+            }
             MEM_W(i * 8 + 4, start) = (int32_t)c.w1;
         }
     }
@@ -1531,12 +1562,6 @@ namespace {
 
     // The most commands of a scene mp_hud_rescaled_end looks at.
     constexpr int RESCALED_COMMANDS = 16384;
-    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
-    // masks (bits 4 to 7) and maskt (bits 14 to 17).
-    constexpr uint32_t MIRROR_S = 1u << 8;
-    constexpr uint32_t MIRROR_T = 1u << 18;
-    constexpr uint32_t MASK_S = 0xFu << 4;
-    constexpr uint32_t MASK_T = 0xFu << 14;
 }
 
 extern "C" void mp_hud_rescaled_start(uint8_t* rdram, gpr gfx, uint32_t key) {
@@ -1581,11 +1606,7 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
             continue;
         }
-        if ((w1 & MASK_S) == 0) {
-            w1 ^= MIRROR_S;
-        } else if ((w1 & MASK_T) == 0) {
-            w1 ^= MIRROR_T;
-        } else {
+        if (!flip_mirror(w1)) {
             continue;
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
