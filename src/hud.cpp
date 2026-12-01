@@ -66,31 +66,38 @@
 //   game's display list past its end into its heap, which crashed the game.
 //   For every sprite, mp_hud_sprite_end also joins its strips. The sprite manager draws a frame a few rows at a time,
 //   each strip a texture rectangle of its own rows loaded into TMEM (the whole frame won't fit), and RT64 draws a
-//   magnified one at the window's resolution, filtered: each strip's last row was filtered with only itself, so a
-//   hard line ran across the picture at each join (Mario Party's sky behind a minigame's rules, 160 by 120 drawn at
-//   twice its size, 12 rows at a time: a line every 24 of the screen's 240). Where a strip goes on from the one above
-//   it (the next rows of the same texture, as wide and as magnified), the one above stops a texel short, the next
-//   starts a texel later, and between them the two rows each side of the join are loaded and drawn over those two
-//   texels, filtered as one texture. A texel drawn a height not whole lines (Cast Aways' sky, 13/6 times as tall:
-//   26 lines a strip, lines at 26 and 52 over its clouds) is taken as the nearest whole number of lines, its texture
-//   coordinates moved as far, to within 1/32 of a texel: a texture rectangle covers whole lines, and its texture
-//   coordinates start at the line its top is in, so a join edged part way down a line drew its rows a line ahead and
-//   past the last one it loaded, with a step at each of its edges. To make room, its commands drop their syncs
-//   (RT64 has no use for them) and each strip's texture image and tile settings that are the same as those already
-//   set. A sprite whose commands would still not fit in their own place is left as it was.
+//   magnified one at the window's resolution, filtered: each strip's last row was filtered with only itself, so a hard
+//   line ran across the picture at each join (Mario Party's sky behind a minigame's rules, 160 by 120 drawn at twice
+//   its size, 12 rows at a time: a line every 24 of the screen's 240). Where a strip goes on from the one above it (the
+//   next rows of the same texture, as wide and at the same scale, from twice its size down to half), the one above
+//   stops a texel short, the next starts a texel later, and between them the two rows each side of the join are loaded
+//   and drawn over those two texels, filtered as one texture. A texel drawn a height not whole lines (Cast Aways' sky,
+//   13/6 times as tall: 26 lines a strip, lines at 26 and 52 over its clouds) is taken as the nearest whole number of
+//   lines, its texture coordinates moved as far, to within 1/32 of a texel: a texture rectangle covers whole lines, and
+//   its texture coordinates start at the line its top is in, so a join edged part way down a line drew its rows a line
+//   ahead and past the last one it loaded, with a step at each of its edges. Strips are loaded a few rows at a time
+//   with a LoadTile, a 4-bit texture as 8-bit texels half as wide (its edge part way into one), or with a LoadBlock
+//   from an image set at each strip's first row, whose join loads its rows as far into the strip above's image (Mario
+//   Party 3's speech bubble in Chance Time: its outline, 192 texels of 4-bit colour indices in strips of 21 rows, had a
+//   line across it at each join). As the bubble grows open, the game rounds each strip's height to whole lines, so a
+//   strip's texture coordinates at its bottom edge miss the next one's first row by up to a texel, and the outline was
+//   cut, thinner or thicker, at each join: there, the join starts where the strip above's coordinates go and steps to
+//   the next one's at its bottom edge. To make room, its commands drop their syncs (RT64 has no use for them) and each
+//   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
+//   not fit in their own place is left as it was.
 //   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
 //   tiles take the other palette until its scale changes again, so RT64 pairs none of its strips with that frame's. A
 //   tile of 4-bit colour indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped
 //   instead, as a scene's are (mp_hud_rescaled_start below): Mario Party 3's speech bubble as it grows open in Chance
 //   Time, a sprite of 4-bit colour indices in 5 strips, kept its palette, and in the frames between two of its strips
-//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs each strip by itself, a strip drawn at
-//   another scale with one whose texels at its corners are the same within a texel, and the game puts each strip's
-//   edges on whole pixels, so some of a shrinking sprite's strips were paired and others not: Mario Party 3's title
-//   logo, as it bounces after it lands, was drawn in the frames between with every other strip at its size of the
-//   game frame before and the rest at the new one, big and small at once. It is drawn where the game puts it in each
-//   game frame, as it was already in the most of them, where none of its strips paired. So is a board's title card
-//   as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips of 8 rows), whose frames
-//   between showed a band of its strips wider than those above and below it.
+//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs
+//   each strip by itself, a strip drawn at another scale with one whose texels at its corners are the same within a
+//   texel, and the game puts each strip's edges on whole pixels, so some of a shrinking sprite's strips were paired and
+//   others not: Mario Party 3's title logo, as it bounces after it lands, was drawn in the frames between with every
+//   other strip at its size of the game frame before and the rest at the new one, big and small at once. It is drawn
+//   where the game puts it in each game frame, as it was already in the most of them, where none of its strips paired.
+//   So is a board's title card as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips
+//   of 8 rows), whose frames between showed a band of its strips wider than those above and below it.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -931,13 +938,6 @@ namespace {
                ((rows + 2) * per_row <= 0x1000);
     }
 
-    // Where strip b goes on from strip a (the next rows of the same texture, drawn right under it as wide and as
-    // magnified), how tall one texel is drawn in quarter pixels, as the nearest whole number of lines (so the join and
-    // the strips beside it are edged on lines' tops where the join is; see the header): 0 where it doesn't. A texel's
-    // height needn't be whole lines (Mario Party's Cast Aways draws its sky 13/6 times as tall, 2.17 of them, so 2):
-    // b goes on from a where a's step, which the game rounds to an s5.10, takes it to b's first row within as far as
-    // that rounding can over a's height. At such a magnification only a join on a line's top is drawn: one part way
-    // down a line (a sprite growing through it) would start each rectangle's rows from the line above.
     // How far a strip's texture coordinate goes in height quarter pixels at its step dtdy, in s10.5, the nearest: one
     // texel (TEXEL) where height is one texel's exactly (a sprite drawn 1, 2 or 4 times as tall).
     int32_t texels_down(int32_t height, int32_t dtdy) {
@@ -972,6 +972,14 @@ namespace {
         return ((bottom - join_top(a, b, height)) * 128 + height) / (2 * height);
     }
 
+    // Where strip b goes on from strip a (the next rows of the same texture, drawn right under it as wide and at the
+    // same scale, from twice its size down to half), how tall one texel is drawn in quarter pixels, as the nearest
+    // whole number of lines, at least one (so the join and the strips beside it are edged on lines' tops where the join
+    // is; see the header): 0 where it doesn't. A texel's height needn't be whole lines (Mario Party's Cast Aways draws
+    // its sky 13/6 times as tall, 2.17 of them, so 2). b goes on from a where a's coordinates at its bottom edge are
+    // within a texel of b's first row (join_miss), and the join starts in the texture no more than two rows above it,
+    // so the four rows it loads cover it. At a scale not whole lines a texel, only a join on a line's top is drawn: one
+    // part way down a line (a sprite growing through it) would start each rectangle's rows from the line above.
     int32_t join_height(const Strip& a, const Strip& b) {
         if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
             (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > 2 * STEP_ONE)) {
@@ -981,11 +989,11 @@ namespace {
         if ((((4 * STEP_ONE) % a.dtdy != 0) || (a.dtdy > STEP_ONE)) && (b.yl % 4 != 0)) {
             return 0;
         }
-        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) || (std::abs(join_miss(a, b)) > TEXEL * 128) ||
-            !same(a.load_tile, b.load_tile) || !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
+        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
+            (std::abs(join_miss(a, b)) > TEXEL * 128) || !same(a.load_tile, b.load_tile) ||
+            !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
             return 0;
         }
-        // A join that bridges a miss starts from the rows b loads it two above b's first, and goes down.
         int32_t top = join_top(a, b, height);
         if ((top < b.t - 2 * TEXEL) || (top >= b.t)) {
             return 0;
@@ -1163,7 +1171,8 @@ namespace {
                 continue;
             }
             // A strip, a texel short at a join above it and one below. Then its join with the next: the two rows each
-            // side of it loaded into its tile, drawn a texel up and down from it.
+            // side of it loaded into its tile, drawn a texel up and down from it, from where the strip above leaves off
+            // to where the next one starts (join_top, join_step).
             const Strip& strip = strips[next];
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
