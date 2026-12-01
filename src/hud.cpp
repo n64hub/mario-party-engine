@@ -105,6 +105,16 @@
 //   (G_EX_ASPECT_ADJUST): RT64 by itself would stretch the rectangles of one that covers the scissor's whole width,
 //   only its middle showing between the black at the window's sides and what stands on it no longer on it (Mario
 //   Party 2's Bumper Balloon Cars' sand under the cars).
+// - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
+//   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
+//   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
+//   0x38 to 0x3E). One from the screen's side to its middle is a split screen's half's picture, behind that half's
+//   scene, and drawn as one as wide as the screen is: stretched over the window, so each half's over its half widened
+//   to the window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to 160 and 160 to
+//   320, x 0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their
+//   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
+//   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
+//   mp_hud_sprite_reach never moves it.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -127,9 +137,10 @@
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
 //   start with the address of the list's pointer, and one where its gSPEndDisplayList is written with that command's
 //   address and the list's size. The list is moved two commands on to make room for the aspect's at its start, with
-//   AUTO put back before its end, only while it still fits. Mario Party's Desert Dash draws each player's sky as
+//   AUTO put back before its end, only while it still fits. Mario Party's Desert Dash draws each player's sun as
 //   rectangles in such a list (func_800FB750_DesertDash): each half of the screen widened to the window's sides
-//   (patches/camera_view.c's split screen), its sky stayed in the 4:3 middle, the 3D on beside it.
+//   (patches/camera_view.c's split screen), its sun stayed in the 4:3 middle, over the sky stretched beside it
+//   (mp_hud_sprite_box).
 // - mp_hud_message_group where the game's message module makes the sprite group of a message's letters (Mario Party's
 //   GMesFontCreate), with the group and its members' offset in it: in a picture wider than 4:3 its letters are drawn
 //   out to the window's edges, under a scissor aligned to them (as a panel's), in the 4:3 middle still. The game
@@ -356,6 +367,11 @@ namespace {
     // Where the next sprite is on the screen, from mp_hud_sprite_at, and whether a game's hook said.
     float sprite_x = 0.0f, sprite_y = 0.0f;
     bool sprite_at = false;
+    // The box the next sprite is drawn in, from mp_hud_sprite_box, whether a game's hook said, and whether the one being
+    // drawn is drawn in one (so mp_hud_sprite_reach doesn't move it).
+    float box_left = 0.0f, box_right = 0.0f;
+    bool sprite_box = false;
+    bool sprite_boxed = false;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -779,6 +795,12 @@ extern "C" void mp_hud_sprite_at(uint8_t* rdram, float x, float y) {
     sprite_at = true;
 }
 
+extern "C" void mp_hud_sprite_box(uint8_t* rdram, float left, float right) {
+    box_left = left;
+    box_right = right;
+    sprite_box = true;
+}
+
 namespace {
     // Where the sprite being drawn starts in the display list, from mp_hud_sprite_start, for join_strips: 0 for none.
     gpr sprite_start = 0;
@@ -1174,7 +1196,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_width = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
-    sprite_picture = (width >= SCREEN_W);
+    // A sprite drawn in a box: one from the screen's side to its middle is a split screen's half's picture (Desert
+    // Dash's sky), and any other's reach is from its box.
+    sprite_boxed = sprite_box;
+    sprite_box = false;
+    bool half_picture = sprite_boxed && (box_right - box_left == HALF) && ((box_left == 0.0f) || (box_left == HALF));
+    sprite_picture = (width >= SCREEN_W) || half_picture;
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -1275,7 +1302,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // edges: one inside them is drawn the same either way. Where it is: from mp_hud_sprite_at, or the x
         // mp_hud_sprite_reach is given (a game whose hook doesn't say how wide has every one reach).
         if (!picture_4x3 && (panel < 0) && (with_bar == OnBar::Off)) {
-            if (width <= 0.0f) {
+            if (sprite_boxed) {
+                if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
+                    reach_start(rdram, gfx);
+                }
+            } else if (width <= 0.0f) {
                 reach_start(rdram, gfx);
             } else if (at) {
                 if (reaches_past_4x3(sprite_x, width)) {
@@ -1317,9 +1348,10 @@ extern "C" float mp_hud_sprite_shift(uint8_t* rdram) {
     return sprite_aligned ? sprite_shift : 0.0f;
 }
 
-// Whether mp_hud_sprite_reach moves the sprite being drawn: one reaching past 4:3, drawn as texture rectangles.
+// Whether mp_hud_sprite_reach moves the sprite being drawn: one reaching past 4:3, drawn as texture rectangles not in a
+// box (whose rectangles don't follow its x).
 static bool reach_moves(int32_t rects) {
-    return sprite_reaching && (sprite_reach != 0) && (rects != 0);
+    return sprite_reaching && (sprite_reach != 0) && (rects != 0) && !sprite_boxed;
 }
 
 // A sprite whose reach waited on its x (x, in the screen's pixels): it reaches if it reaches past 4:3's edges, or isn't
@@ -1534,6 +1566,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
+    sprite_boxed = false;
     if (sprite_bar) {
         sprite_bar = false;
         if (bar_moved != 0) {
