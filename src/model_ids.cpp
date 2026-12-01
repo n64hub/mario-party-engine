@@ -63,9 +63,12 @@
 //   ends queues again, through the game's own queue, each cell the same draw (a camera's draws told apart by their
 //   order) queued in the frame before and left out now, of a model it still queued a cell of (mp_model_course_left):
 //   drawn in the game's own state, at this frame's matrix, with its ID of the frame before, it moves with the course
-//   between the frames, for that one frame. A course's part is never one thing
-//   with another model's part at its place (below): a cell coming into view doesn't draw the course at its own matrix
-//   with it.
+//   between the frames, for that one frame. At 1280x720 and 120 Hz, over a Bobsled Run race (47.8 to 130 s of a
+//   dump), the three frames between where a wall's cell went out of view at the top left (8,639, 5,292 and 8,602
+//   dark-gap pixels: luma under 90 and 48 under both frames either side) had under 25 at the same race time, the
+//   frames of 1,000 or more went from 6 to 4 and all dark-gap pixels from 153,482 to 129,183, over 9,687 frames kept
+//   where the dump before kept 8,475 (frames of 200 or more: 149 and 155). A course's part is never one thing with another model's part at
+//   its place (below): a cell coming into view doesn't draw the course at its own matrix with it.
 // - mp_model_push just before the part's gSPMatrix, with the list's next command, its place in the queue, its matrix,
 //   the frame's number and the list's start and size: the tag (a gEXEnable and the group, pushed, G_EX_PUSH) at the
 //   list's next command, which it returns after itself. RT64 reads extended commands only after a gEXEnable, and
