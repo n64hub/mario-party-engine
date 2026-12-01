@@ -93,7 +93,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   every part where most of a camera's parts moved 5 units or more in a frame, as where the camera moves: RT64 keeps no
   step for a part moved partway outright, so in a frame where the turned count tipped under half mid-move, the parts
   were put at their new place again (Mario Party 1's Mushroom Mix-Up, its characters' feet in the mushroom they stand
-  on as its opening's camera moved).
+  on as its opening's camera moved). Where the camera neither turned nor moved, the engine chooses each part's
+  place by RT64's own rule on the part's own steps, but a part has to move 5 units before its turn counts: RT64
+  divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
+  at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
+  the bridge at a join between its ice blocks).
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
