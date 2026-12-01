@@ -55,9 +55,22 @@
 //   through the same sixteen words with nothing between, has its own gSPMatrix (a modelview load, no push) made no-ops:
 //   RT64 makes no transform for it, and it goes between the frames with the part before it, whose matrix it is. Its ID
 //   is then loaded before the next part's tag, in that frame: its group, that matrix again, one vertex and the pop, a
-//   transform that draws nothing, so the frame after pairs the cell as itself. A course's part is never one thing
-//   with another model's part at its place (below): a cell coming into view doesn't draw the course at its own matrix
-//   with it.
+//   transform that draws nothing, so the frame after pairs the cell as itself. And a cell going out of view went out of
+//   the frames between too: the draw leaves out a cell its camera no longer sees, and RT64 draws nothing of an ID the
+//   new frame doesn't draw, while the frames between still look from partway back, where the cell showed, so the sky
+//   showed where it stood until the game's next frame. So a game's hook tells each cell its course's draw queues
+//   (mp_model_course_cell, with its model, its part, its matrix and the one its queue sorts it by), and as the draw
+//   ends queues again, through the game's own queue, each cell the same draw (a camera's draws told apart by their
+//   order) queued in the frame before and left out now, of a model it still queued a cell of (mp_model_course_left):
+//   drawn in the game's own state, at this frame's matrix, with its ID of the frame before, it moves with the course
+//   between the frames, for that one frame. At 1280x720 and 120 Hz, over a Bobsled Run race (47.8 to 130 s of a
+//   dump), the three frames between where a wall's cell went out of view at the top left (8,639, 5,292 and 8,602
+//   dark-gap pixels: luma under 90 and 48 under both frames either side) had under 25 at the same race time, the
+//   frames of 1,000 or more went from 6 to 4 and all dark-gap pixels from 153,482 to 129,183, over 9,687 frames kept
+//   where the dump before kept 8,475 (frames of 200 or more: 149 and 155). A second pair, whose races (they differ
+//   run to run) had no cell go out between two frames, came out even: 127,682 and 127,923, 3 and 3 of 1,000 or more,
+//   145 and 146 of 200 or more. A course's part is never one thing with another model's part at
+//   its place (below): a cell coming into view doesn't draw the course at its own matrix with it.
 // - mp_model_push just before the part's gSPMatrix, with the list's next command, its place in the queue, its matrix,
 //   the frame's number and the list's start and size: the tag (a gEXEnable and the group, pushed, G_EX_PUSH) at the
 //   list's next command, which it returns after itself. RT64 reads extended commands only after a gEXEnable, and
@@ -251,6 +264,30 @@ namespace {
     // The camera of the course being drawn, or -1, and each model a course's draw queued, numbered.
     int32_t course_camera = -1;
     std::unordered_map<gpr, uint32_t> course_models;
+    // The cells each camera's course draws queued in a frame, each draw's own (the header says why): a cell's model and
+    // part, and where its sort's matrix lies from the draw's stack. A camera's draws are told apart by their order in
+    // the frame. And the draw going on: its cells, its matrix and its cells left out, to be queued again.
+    struct CourseCell {
+        gpr model;
+        int32_t part;
+        int32_t sort;
+    };
+    constexpr int32_t COURSE_CELLS = 512;
+    constexpr int32_t COURSE_DRAWS = 8;
+    struct CourseDraw {
+        int32_t frame;
+        int32_t count;
+        CourseCell cells[COURSE_CELLS];
+    };
+    CourseDraw course_draws[CAMERAS][COURSE_DRAWS];
+    int32_t course_draw_frame[CAMERAS];
+    int32_t course_draw_index[CAMERAS];
+    CourseDraw course_now;
+    gpr course_mtx = 0;
+    CourseCell course_left[COURSE_CELLS];
+    int32_t course_left_count = 0;
+    bool course_queuing_left = false;
+    bool course_full = false;
     // Each model a loose part was queued of, numbered.
     std::unordered_map<gpr, uint32_t> loose_models;
     // The matrices each camera drew a course's parts through in the frame and in the frame before (their sixteen words
@@ -731,10 +768,86 @@ extern "C" void mp_model_slot_end(uint8_t*) {
 
 extern "C" void mp_model_course(uint8_t*, int32_t camera) {
     course_camera = ((camera >= 0) && (camera < CAMERAS)) ? camera : -1;
+    course_now.count = 0;
+    course_mtx = 0;
+    course_left_count = 0;
+    course_queuing_left = false;
+    course_full = false;
 }
 
 extern "C" void mp_model_course_end(uint8_t*) {
     course_camera = -1;
+    course_queuing_left = false;
+}
+
+// mp_model_course_cell(model, part, mtx, sort, sp), a native a game's hook calls as its course's draw queues a cell,
+// with the cell's model and part, the matrix it is drawn at, the one its queue sorts it by and the draw's stack: the
+// cell kept as the draw's own, but for one queued again (mp_model_course_left).
+extern "C" void mp_model_course_cell(uint8_t*, gpr model, int32_t part, gpr mtx, gpr sort, gpr sp) {
+    if ((course_camera < 0) || course_queuing_left) {
+        return;
+    }
+    course_mtx = mtx;
+    if (course_now.count < COURSE_CELLS) {
+        course_now.cells[course_now.count++] = CourseCell{ model, part, (int32_t)(sort - sp) };
+    } else {
+        course_full = true; // its cells past these unknown, a cell of the frame before may still be drawn: none again
+    }
+}
+
+// mp_model_course_left(index, frame, cell), a native a game's hook calls as its course's draw ends, with the frame's
+// number, for index 0 up until it returns 0: the cell the same draw queued in the frame before and this one didn't, of
+// a model it queued a cell of (so one still there), each as the game's queue takes it: its model, its part, this draw's
+// matrix and, at cell[3], where the matrix it is sorted by lies from the draw's stack pointer (the draw's own, which
+// it fills again each frame). The hook queues it again (the header says why): drawn as the cell it was, its ID that of
+// the frame before, it moves with the course between the frames. Kept for one frame: a cell queued again isn't the
+// draw's own.
+extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t frame, gpr* cell) {
+    if (course_camera < 0) {
+        return 0;
+    }
+    if ((index == 0) && !course_queuing_left) {
+        course_queuing_left = true;
+        course_left_count = 0;
+        int32_t camera = course_camera;
+        int32_t draw = (course_draw_frame[camera] == frame) ? (course_draw_index[camera] + 1) : 0;
+        course_draw_frame[camera] = frame;
+        course_draw_index[camera] = draw;
+        if (draw >= COURSE_DRAWS) {
+            return 0;
+        }
+        CourseDraw& before = course_draws[camera][draw];
+        if ((before.frame == (frame - 1)) && (course_mtx != 0) && !course_full) {
+            for (int32_t i = 0; i < before.count; i++) {
+                const CourseCell& c = before.cells[i];
+                bool now = false;
+                bool model = false;
+                for (int32_t k = 0; !now && (k < course_now.count); k++) {
+                    const CourseCell& n = course_now.cells[k];
+                    model = model || (n.model == c.model);
+                    now = (n.model == c.model) && (n.part == c.part);
+                }
+                for (int32_t k = 0; !now && (k < course_left_count); k++) {
+                    now = (course_left[k].model == c.model) && (course_left[k].part == c.part);
+                }
+                if (!now && model) {
+                    course_left[course_left_count++] = c;
+                }
+            }
+        }
+        before.frame = frame;
+        before.count = course_now.count;
+        std::memcpy(before.cells, course_now.cells, sizeof(CourseCell) * (size_t)course_now.count);
+    }
+    if ((index < 0) || (index >= course_left_count)) {
+        return 0;
+    }
+    const CourseCell& c = course_left[index];
+    cell[0] = c.model;
+    cell[1] = (gpr)c.part;
+    cell[2] = course_mtx;
+    cell[3] = (gpr)c.sort;
+    return 1;
 }
 
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
