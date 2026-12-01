@@ -55,7 +55,15 @@
 //   through the same sixteen words with nothing between, has its own gSPMatrix (a modelview load, no push) made no-ops:
 //   RT64 makes no transform for it, and it goes between the frames with the part before it, whose matrix it is. Its ID
 //   is then loaded before the next part's tag, in that frame: its group, that matrix again, one vertex and the pop, a
-//   transform that draws nothing, so the frame after pairs the cell as itself. A course's part is never one thing
+//   transform that draws nothing, so the frame after pairs the cell as itself. And a cell going out of view went out of
+//   the frames between too: the draw leaves out a cell its camera no longer sees, and RT64 draws nothing of an ID the
+//   new frame doesn't draw, while the frames between still look from partway back, where the cell showed, so the sky
+//   showed where it stood until the game's next frame. So a game's hook tells each cell its course's draw queues
+//   (mp_model_course_cell, with its model, its part, its matrix and the one its queue sorts it by), and as the draw
+//   ends queues again, through the game's own queue, each cell the same draw (a camera's draws told apart by their
+//   order) queued in the frame before and left out now, of a model it still queued a cell of (mp_model_course_left):
+//   drawn in the game's own state, at this frame's matrix, with its ID of the frame before, it moves with the course
+//   between the frames, for that one frame. A course's part is never one thing
 //   with another model's part at its place (below): a cell coming into view doesn't draw the course at its own matrix
 //   with it.
 // - mp_model_push just before the part's gSPMatrix, with the list's next command, its place in the queue, its matrix,
@@ -780,10 +788,11 @@ extern "C" void mp_model_course_cell(uint8_t*, gpr model, int32_t part, gpr mtx,
 
 // mp_model_course_left(index, frame, cell), a native a game's hook calls as its course's draw ends, with the frame's
 // number, for index 0 up until it returns 0: the cell the same draw queued in the frame before and this one didn't, of
-// a model it queued a cell of (so one still there), each as the game's queue takes it (its model, its part, the matrix
-// it is drawn at and the one it is sorted by, from the draw's stack at cell[3]), for the hook to queue again (the header
-// says why). It is drawn as the cell it was, its ID that of the frame before, and moves with the course between the
-// frames. Kept for one frame: a cell queued again isn't the draw's own.
+// a model it queued a cell of (so one still there), each as the game's queue takes it: its model, its part, this draw's
+// matrix and, at cell[3], where the matrix it is sorted by lies from the draw's stack pointer (the draw's own, which
+// it fills again each frame). The hook queues it again (the header says why): drawn as the cell it was, its ID that of
+// the frame before, it moves with the course between the frames. Kept for one frame: a cell queued again isn't the
+// draw's own.
 extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t frame, gpr* cell) {
     if (course_camera < 0) {
         return 0;
