@@ -118,10 +118,10 @@
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
-//   0x38 to 0x3E). One from the screen's side to its middle is a split screen's half's picture, behind that half's
-//   scene, and drawn as one as wide as the screen is: stretched over the window, so each half's over its half widened
-//   to the window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to 160 and 160 to
-//   320, x 0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their
+//   0x38 to 0x3E). One from the screen's side (or past it) to its middle is a split screen's half's picture, behind
+//   that half's scene, and drawn as one as wide as the screen is: stretched over the window, so each half's over its
+//   half widened to the window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to
+//   160 and 160 to 321, x 0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their
 //   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
 //   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
 //   mp_hud_sprite_reach never moves it.
@@ -1526,11 +1526,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_width = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
-    // A sprite drawn in a box: one from the screen's side to its middle is a split screen's half's picture (Desert
-    // Dash's sky), and any other's reach is from its box.
+    // A sprite drawn in a box: one from the screen's side (or past it: Desert Dash's right sky's box ends at 321) to
+    // its middle is a split screen's half's picture, and any other's reach is from its box.
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool half_picture = sprite_boxed && (box_right - box_left == HALF) && ((box_left == 0.0f) || (box_left == HALF));
+    bool half_picture = sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
+                                         ((box_left == HALF) && (box_right >= SCREEN_W)));
     sprite_picture = (width >= SCREEN_W) || half_picture;
     if (sprite_picture) {
         GfxCommand commands[2];
