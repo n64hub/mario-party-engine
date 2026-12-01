@@ -179,6 +179,15 @@
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
 //   frame rate while it zooms, as on the console, and is paired again once the scale holds.
+// - mp_hud_loaded_start and mp_hud_loaded_end, from a game's hooks at the start and the return of a function that
+//   draws a picture in strips in its own code, with the address of the display list's pointer it draws through (at
+//   the start): every tile in the span sized (SetTileSize) past the texels the LoadTile before it loaded, in the same
+//   texel size, is cut to them. A game that sizes a strip's tile a row taller than the rows it loaded draws the same on
+//   the console, its texture rectangle never reaching that row at a texel a pixel, but RT64 draws a rectangle between
+//   the game's frames at a fraction of a line where it moves, and filters its last line with the row under it, which
+//   holds whatever TMEM had there: Mario Party 3's Chance Time machine, 172 pixels wide in strips of 4 rows of 8-bit
+//   colour indices, each tile 5 rows tall, had a magenta line across it at every strip's bottom as it dropped in. Cut
+//   to its rows, the tile clamps there (a tile with no mask is clamped), so that line is filtered with its own row.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -1610,5 +1619,71 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
             continue;
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
+    }
+}
+
+namespace {
+    // A picture the game draws in strips in its own code (mp_hud_loaded_start and mp_hud_loaded_end): the address of
+    // the display list's pointer it draws through, and where its commands start, 0 for none.
+    gpr loaded_gfx = 0;
+    gpr loaded_start = 0;
+
+    // The most commands of a picture mp_hud_loaded_end looks at.
+    constexpr int LOADED_COMMANDS = 16384;
+}
+
+extern "C" void mp_hud_loaded_start(uint8_t* rdram, gpr gfx) {
+    loaded_gfx = gfx;
+    loaded_start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_loaded_end(uint8_t* rdram) {
+    gpr start = loaded_start;
+    gpr end = (loaded_gfx != 0) ? (gpr)(int32_t)MEM_W(0, loaded_gfx) : 0;
+    loaded_gfx = 0;
+    loaded_start = 0;
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > LOADED_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and columns, in the tile's texel size it was
+    // loaded through: none after a LoadBlock or a LoadTLUT, whose extent isn't a rectangle of texels.
+    uint32_t siz[8] = {};
+    bool load_set = false;
+    uint32_t load_siz = 0, load_w = 0, load_h = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        switch (w0 >> 24) {
+            case 0xF5:
+                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+                break;
+            case 0xF4: {
+                uint32_t uls = (w0 >> 12) & 0xFFF, ult = w0 & 0xFFF, lrs = (w1 >> 12) & 0xFFF, lrt = w1 & 0xFFF;
+                load_set = (lrs >= uls) && (lrt >= ult);
+                load_siz = siz[(w1 >> 24) & 7];
+                load_w = lrs - uls;
+                load_h = lrt - ult;
+                break;
+            }
+            case 0xF3:
+            case 0xF0:
+                load_set = false;
+                break;
+            case 0xF2: {
+                // A tile drawn from what the last LoadTile loaded, in the same texel size, reaching a texel past it.
+                uint32_t tile = (w1 >> 24) & 7;
+                if (!load_set || (siz[tile] != load_siz)) {
+                    break;
+                }
+                uint32_t uls = (w0 >> 12) & 0xFFF, ult = w0 & 0xFFF, lrs = (w1 >> 12) & 0xFFF, lrt = w1 & 0xFFF;
+                uint32_t trimmed_lrs = ((lrs >= uls) && (lrs - uls > load_w)) ? (uls + load_w) : lrs;
+                uint32_t trimmed_lrt = ((lrt >= ult) && (lrt - ult > load_h)) ? (ult + load_h) : lrt;
+                if ((trimmed_lrs != lrs) || (trimmed_lrt != lrt)) {
+                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & 0xFF000000u) | (trimmed_lrs << 12) | trimmed_lrt);
+                }
+                break;
+            }
+        }
     }
 }
