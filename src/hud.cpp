@@ -176,6 +176,17 @@
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
 //   frame rate while it zooms, as on the console, and is paired again once the scale holds.
+// - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
+//   sprites that look alike flying in together: the sprite about to be drawn is unpaired from the frame before each
+//   time its texture rectangles are drawn anywhere else or at another size than the last time it was drawn (by a
+//   hash of them), the same way mp_hud_rescaled_end unpairs a scene, its tiles' mirror bits for s and for t taken in
+//   turn, one each time it moves, so it never pairs with what it or another moving sprite drew the frame before. Mario
+//   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
+//   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come:
+//   RT64 paired many of those rectangles with a look-alike beside them, so in the frames between the game's a menu's
+//   border stood apart from it, a column of its stars out of line and a white line through it. Each sprite steps at
+//   the game's frame rate while it moves, as on the console, and is paired again once it holds still. mp_hud_reset
+//   forgets every sprite's.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -327,6 +338,20 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Nudge> nudges;
+    // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
+    // one being drawn, for mp_hud_sprite_end.
+    bool sprite_unpair_moved = false;
+    bool sprite_unpairing = false;
+    // A sprite mp_hud_sprite_unpair_moved marked, as unpair_moved last saw it: a hash of its texture rectangles (where
+    // each is drawn and its steps), and the mirror bits its tiles take: none (0) until it first moves, then the one
+    // (1) and the other (2) in turn each time it moves.
+    struct Moved {
+        uint64_t hash;
+        uint32_t tag;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Moved> moved_sprites;
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
@@ -740,6 +765,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     }
     hand_read = -1;
     nudges.clear();
+    moved_sprites.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -879,6 +905,13 @@ namespace {
     // one takes the whole TLUT).
     constexpr uint32_t FMT_CI = 2;
     constexpr uint32_t SIZ_4B = 0;
+
+    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
+    // masks (bits 4 to 7) and maskt (bits 14 to 17).
+    constexpr uint32_t MIRROR_S = 1u << 8;
+    constexpr uint32_t MIRROR_T = 1u << 18;
+    constexpr uint32_t MASK_S = 0xFu << 4;
+    constexpr uint32_t MASK_T = 0xFu << 14;
 
     // A sprite drawn in more than one strip at another scale than the last time it was drawn has every tile setting of
     // its commands (those at start, as commands holds them) not of 4-bit colour indices given the other palette, which such
@@ -1086,6 +1119,80 @@ namespace {
             i += 2;
         }
     }
+
+    // The most commands of a sprite unpair_moved looks at.
+    constexpr int MOVED_COMMANDS = 4096;
+
+    // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: when its texture
+    // rectangles were drawn anywhere else or at another size than the last time it was drawn, its tiles take the other
+    // mirror bits from then on, so RT64 pairs none of them with the frame before's. See the header.
+    void unpair_moved(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        int count = (int)((end - start) / 8);
+        // FNV-1a of each texture rectangle's words (gSPTextureRectangle and its flipped kin) and of the two commands
+        // after it, its texcoords and its steps; and the tiles they are drawn with.
+        uint64_t hash = 0xCBF29CE484222325ull;
+        auto mix = [&hash](uint32_t word) {
+            for (int b = 0; b < 4; b++) {
+                hash = (hash ^ ((word >> (b * 8)) & 0xFF)) * 0x100000001B3ull;
+            }
+        };
+        uint32_t drawn = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
+            if ((op != 0xE4) && (op != 0xE5)) {
+                continue;
+            }
+            drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
+            for (int j = i; (j < i + 3) && (j < count); j++) {
+                mix((uint32_t)MEM_W(j * 8, start));
+                mix((uint32_t)MEM_W(j * 8 + 4, start));
+            }
+        }
+        if (drawn == 0) {
+            return;
+        }
+        auto found = moved_sprites.find(sprite);
+        if (found == moved_sprites.end()) {
+            moved_sprites[sprite] = {hash, 0};
+            return;
+        }
+        Moved& moved = found->second;
+        if (moved.hash != hash) {
+            moved.hash = hash;
+            moved.tag = (moved.tag == 1) ? 2 : 1;
+        }
+        if (moved.tag == 0) {
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
+                continue;
+            }
+            // The one: s's mirror bit, or t's where s has a mask; the other: t's, or s's where t has a mask.
+            bool free_s = (w1 & MASK_S) == 0;
+            bool free_t = (w1 & MASK_T) == 0;
+            if (moved.tag == 1) {
+                w1 ^= free_s ? MIRROR_S : (free_t ? MIRROR_T : 0);
+            } else {
+                w1 ^= free_t ? MIRROR_T : (free_s ? MIRROR_S : 0);
+            }
+            MEM_W(i * 8 + 4, start) = (int32_t)w1;
+        }
+    }
+}
+
+// mp_hud_sprite_unpair_moved, from a game's hook just before mp_hud_sprite_start: the sprite about to be drawn is
+// unpaired from the frame before each time it moves (see the header).
+extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
+    sprite_unpair_moved = true;
 }
 
 // recomp_hud_sprite_nudge(sprite, quarters, jumped), a native the patches call: the sprite at sprite has its texels
@@ -1158,6 +1265,8 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
+    sprite_unpairing = sprite_unpair_moved;
+    sprite_unpair_moved = false;
     sprite_reach_pending = false;
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
@@ -1449,6 +1558,10 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    if (sprite_unpairing) {
+        sprite_unpairing = false;
+        unpair_moved(rdram, gfx, sprite_start, sprite_drawn);
+    }
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -1531,12 +1644,6 @@ namespace {
 
     // The most commands of a scene mp_hud_rescaled_end looks at.
     constexpr int RESCALED_COMMANDS = 16384;
-    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
-    // masks (bits 4 to 7) and maskt (bits 14 to 17).
-    constexpr uint32_t MIRROR_S = 1u << 8;
-    constexpr uint32_t MIRROR_T = 1u << 18;
-    constexpr uint32_t MASK_S = 0xFu << 4;
-    constexpr uint32_t MASK_T = 0xFu << 14;
 }
 
 extern "C" void mp_hud_rescaled_start(uint8_t* rdram, gpr gfx, uint32_t key) {
