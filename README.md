@@ -114,6 +114,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   as that part, in an ID of its own that is interpolated as the part is: Mario Party 1's Crane Game draws the claw's
   shadow on what lies under it as those parts again, a decal, and untagged, a frame between drew a part's shadow off
   the part, so the decal drew nothing there and the shadow on a character under the claw was gone for that frame.
+- `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
+  mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
+  picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
+  texture, its tile and the batch's vertices from the commands the model builder writes for each batch of triangles,
+  through hooks a game puts at the builder's start and end (`mp_model_tiles_start`, and `mp_model_tiles_end` with the
+  vertex buffer the batch's segment-1 addresses are in), and rewrites the tile's size and the
+  vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
