@@ -37,7 +37,8 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
 // widened; one that doesn't keeps the piece at 4:3, as camera_view_scissor does.
 s32 camera_view_split(s32 left, s32 right);
 #define CAMERA_VIEW_SPLIT 2
-// The camera's scissor, a piece of a split screen (camera_view_split) widened to the window's side; any other as
+// The camera's scissor, a piece of a split screen (camera_view_split) widened to the window's side, in a pass of its
+// own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
 
