@@ -42,10 +42,15 @@
 //   scissors of all it draws in it, together, are as wide for their height as the screen, and some frames it starts a
 //   pass at a half's camera: Desert Dash's right half, in a pass of its own, kept its 3D squeezed to 4:3 but its
 //   scissor the console's, to the window's right edge, and what the game draws past the screen's edge to be cut there
-//   (the ground and a tree beyond the half's right side) showed over the black at the window's right. A half's or a
-//   quarter's camera draws a triangle of no area under the whole screen's scissor first, so its pass is the screen's
-//   width (split_whole), under a projection of its own, so the half's own projection isn't widened for it. A rectangle
-//   there instead, cut by the scissor, had RT64 texture the half's 3D with what was drawn before it. A scene whose 3D
+//   (the ground and a tree beyond the half's right side) showed over the black at the window's right. A half or a
+//   quarter the game's own scissor cuts (camera_view_scissor) draws a triangle of no area under the whole screen's
+//   scissor first, so its pass is the screen's width (split_whole), under a projection of its own, so the half's own
+//   projection isn't widened for it. A rectangle there instead, cut by the scissor, had RT64 texture the half's 3D with
+//   what was drawn before it. A piece camera_view_split_scissor widens, whose scissor and viewport are the window's own
+//   (gEXSetScissor, gEXViewport), is drawn in a pass of its own instead (new_pass), which RT64 widens with that scissor:
+//   after the triangle, three of Mario Party 2's Shell Shocked's four quarters, and its winner's view, drew their floors
+//   black with coloured dashes in place of the checks, at 4:3 as wider, only the first quarter's right. Its scissor's
+//   edges are origins (split_edge), which such a pass, not fitted to 4:3, draws where a fitted one does. A scene whose 3D
 //   in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
 //   (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing there: Mario Party's
 //   Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on down through the
@@ -98,6 +103,9 @@
 // Half the width of a split screen's piece's viewport (camera_view_projection), in quarter pixels: 640 pixels to each
 // side of the window's centre, past the edges of any window up to 32:9 and more.
 #define SPLIT_VIEW (640 * 4)
+// The depth image every Mario Party draws its 3D with (Mario Party's gameman.c, Mario Party 2's and 3's
+// func_8001BF90).
+#define DEPTH_IMAGE 0x003D0800
 // The cameras whose last viewport is kept, to tell a cut from a pan.
 #define CAMERAS 16
 // A viewport moved further than this between two frames, in its quarter pixels, is a cut.
@@ -255,6 +263,14 @@ static void split_whole(Gfx** gfx) {
     gEXPopScissor((*gfx)++);
 }
 
+// The pass RT64 draws in ended, and a new one started at the next thing drawn: RT64 starts one where the depth image
+// changes, as it does where the game clears the depth buffer. The depth image, set away and back, is the same.
+static void new_pass(Gfx** gfx) {
+    gDPPipeSync((*gfx)++);
+    gDPSetDepthImage((*gfx)++, 0);
+    gDPSetDepthImage((*gfx)++, DEPTH_IMAGE);
+}
+
 void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     u16 left_origin = G_EX_ORIGIN_LEFT;
     u16 right_origin = G_EX_ORIGIN_RIGHT;
@@ -344,36 +360,40 @@ static f32 split_times(void) {
     return times;
 }
 
-// An edge of a split screen's piece as gEXSetScissor takes it, its origin and its x from there (in pixels of a 4:3
-// picture of the window's height): from the window's centre, as far from the screen's middle as across the console's
-// screen, times how much wider than 4:3 the pieces are drawn; or, at the screen's side while they are as wide as the
-// window, the window's edge itself, which a rounded x from its centre stopped a few of its pixels short of.
-static s32 split_edge(s32 x, f32 times, u16* origin) {
-    x = right_edge(x);
-    if ((times >= mp_aspect_ratio() / WIDEST_4X3) && ((x == 0) || (x == SCREEN_W))) {
-        *origin = (x == 0) ? G_EX_ORIGIN_LEFT : G_EX_ORIGIN_RIGHT;
-        return 0;
-    }
-    *origin = G_EX_ORIGIN_CENTER;
-    return (s32)((x - SCREEN_W / 2) * times);
+// An edge of a split screen's piece as gEXSetScissor takes it: the origin as far across the window (its x from there
+// 0) as the edge is from the window's centre, as far from the screen's middle as across the console's screen, times how
+// much wider than 4:3 the pieces are drawn; at the screen's side, while they are as wide as the window, the window's
+// edge. An x from an origin is drawn as wide as a 4:3 picture's pixels only in a pass RT64 fits to 4:3 (as wide for its
+// height as the screen, with all it draws in it), and as the console's screen stretched to the window's in any other:
+// in its pass of its own (new_pass), a half's scissor, 0.67 as wide as high, had its edge at the screen's middle stay
+// there, and Handcar Havoc's, 16 short of it, which at 16:9 is 21 of a 4:3 picture's pixels short of the window's
+// centre, stopped 28 short. An origin is the same in either, while the HUD placement is the window's (Expand, or 16:9
+// in a 16:9 window); under a narrower one RT64 draws origins nearer the centre, and an edge from one, off the screen's
+// middle, is still where it should be in a pass not fitted to 4:3 (a half's), but not in a fitted one (a quarter's).
+static u16 split_edge(s32 x, f32 times) {
+    f32 across = 0.5f + (right_edge(x) - SCREEN_W / 2) * times / (SCREEN_H * mp_aspect_ratio());
+    s32 origin = (s32)(across * G_EX_ORIGIN_RIGHT + 0.5f);
+
+    return (u16)((origin < G_EX_ORIGIN_LEFT) ? G_EX_ORIGIN_LEFT :
+                 (origin > G_EX_ORIGIN_RIGHT) ? G_EX_ORIGIN_RIGHT : origin);
 }
 
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     f32 times;
     u16 left_origin, right_origin;
-    s32 left_x, right_x;
 
     if (!camera_view_split(left, right)) {
         camera_view_scissor(gfx, left, top, right, bottom);
         return;
     }
     times = split_times();
-    left_x = split_edge(left, times, &left_origin);
-    right_x = split_edge(right, times, &right_origin);
+    left_origin = split_edge(left, times);
+    right_origin = split_edge(right, times);
     spanning = FALSE;
-    split_whole(gfx);
-    gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, top, right_x, bottom);
-    keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
+    new_pass(gfx);
+    gEXEnable((*gfx)++);
+    gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, 0, top, 0, bottom);
+    keep_wipe(left, top, right, bottom, left_origin, 0, right_origin, 0, top, bottom);
 }
 
 void camera_view_span(Gfx** gfx) {
