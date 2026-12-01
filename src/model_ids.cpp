@@ -18,9 +18,10 @@
 //   the new model's parts aren't paired with the old one's. The camera is in the ID too, as each camera draws the same
 //   parts at a matrix of its own.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
-//   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own) isn't,
-//   nor one of another model queued in its walk (a model held at one of its parts, or a part taken from another
-//   model), whose part number is that model's, except in a course's draw (below).
+//   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
+//   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
+//   a course's draw (below). One of another model queued in a walk (a model held at one of its parts, or a part taken
+//   from another model), whose part number is that model's, isn't.
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -62,7 +63,8 @@
 //   list's next command, which it returns after itself. RT64 reads extended commands only after a gEXEnable, and
 //   forgets it at each gDPFullSync, which the draw sends between its layers when it splits them into tasks of their
 //   own, so each tag sends one. mp_model_pop after the part's display list, with the list's next-command pointer: the
-//   tag popped. An untagged part gets a group of its camera and model (below), or nothing where its camera isn't known,
+//   tag popped. An untagged part gets a group of its camera and model (below), or nothing where its camera isn't known
+//   (a loose part's too),
 //   and nothing is pushed near the end of the list (below), or for a course's part whose ID was already drawn in the
 //   frame (a part queued twice): it would read as new and its first as gone.
 // - mp_model_again just before a gSPMatrix that draws a part again at its matrix of the queue, after it was drawn there
@@ -122,20 +124,26 @@
 // game's own (RT64_SKIP_CAMERA_CUTS, which can't see this one: the projection holds no view). Mario Party 2's two cuts
 // jump 11.5 near planes after moving under 0.1, and its opening's camera otherwise moves at most 1.5 and turns at most
 // 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before.
-// An untagged part of the camera last set up (a minigame's course, queued outside a model's walk) is drawn at its own
-// matrix where that camera cut too, in a group of no ID, as RT64 would otherwise pair it by itself across the cut.
-// Mario Party 2's Filet Relay hands the fish on with a cut to the next penguin's camera, and the frame between drew
-// the course swept from one shot to the other in that player's view. On the same run, the three handoffs' frames
-// between scored 2.67, 0.46 and 1.50 for how unlike both their neighbours they were, and 0.37, 0.24 and 0.21 after.
-// Where its camera didn't cut, such a part (or a part past its 32 copies) is drawn in a group of its camera and its
-// model, an ID with RT64's own order (G_EX_ORDER_AUTO), which RT64 pairs as it pairs untagged draws (those alike, the
-// nearest first) but among that group's draws alone. Left with no group, RT64 paired untagged draws across cameras:
+// A loose part (a minigame's own, queued outside a model's walk) is of the camera last set up, and so drawn at its own
+// matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Mario Party 2's Filet Relay hands
+// the fish on with a cut to the next penguin's camera, and the frame between drew the course swept from one shot to
+// the other in that player's view. On the same run, the three handoffs' frames between scored 2.67, 0.46 and 1.50 for
+// how unlike both their neighbours they were, and 0.37, 0.24 and 0.21 after.
+// Its copies are numbered as a walked part's are (above), each its own ID. In a group of its camera and model alone,
+// RT64 paired a loose part among that group's draws by its own guess, and that went wrong: Mario Party 1's Handcar
+// Havoc draws each camera's track as a row of segments, each at its own matrix, and as the nearest went out behind
+// the handcar, a frame between paired each far segment with the next nearer one's matrix of the frame before, and
+// drew it partway down the track towards it, the brick pier under the track showing where it had stood
+// (n64hub/mario-party-recomp#208).
+// A part left untagged (one past its 32 copies, or of another model queued in a walk) is drawn at its own matrix where
+// its camera cut, in a group of no ID, and otherwise in a group of its camera and its model, an ID with RT64's own
+// order (G_EX_ORDER_AUTO), which RT64 pairs as it pairs untagged draws but among that group's draws alone. Left with
+// no group, RT64 paired untagged draws across cameras (loose parts too, before they were tagged):
 // Mario Party 2's Handcar Havoc draws one course in each half of the screen, its segments (one model's parts, all at
 // their camera's view) queued outside a model's walk, 13 to 18 of them a camera, and the same segment's mesh in both
 // halves drew alike. A segment of one half paired with the other's was drawn between the two views, and the frame
-// between showed a wall across the track, or the track gone below a line (n64hub/mario-party-2-recomp#113). Its
-// camera's segments all share one matrix, so a pairing among them is right whichever segment it takes. On the same
-// run of the race (1280x720 at 60 Hz), its frames between that were unlike both their neighbours had 482 blocks
+// between showed a wall across the track, or the track gone below a line (n64hub/mario-party-2-recomp#113). On the
+// same run of the race (1280x720 at 60 Hz), its frames between that were unlike both their neighbours had 482 blocks
 // between them, and 338 after: the three worst (124, 21 and 15 blocks) were gone, and the rest were the same frames.
 // A course whose draw a game marks (mp_model_course) has its parts tagged instead (above); Handcar Havoc's isn't.
 // And where a camera turned, every part of it has its place interpolated outright. RT64 otherwise chooses
