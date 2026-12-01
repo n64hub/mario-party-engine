@@ -66,28 +66,38 @@
 //   game's display list past its end into its heap, which crashed the game.
 //   For every sprite, mp_hud_sprite_end also joins its strips. The sprite manager draws a frame a few rows at a time,
 //   each strip a texture rectangle of its own rows loaded into TMEM (the whole frame won't fit), and RT64 draws a
-//   magnified one at the window's resolution, filtered: each strip's last row was filtered with only itself, so a
-//   hard line ran across the picture at each join (Mario Party's sky behind a minigame's rules, 160 by 120 drawn at
-//   twice its size, 12 rows at a time: a line every 24 of the screen's 240). Where a strip goes on from the one above
-//   it (the next rows of the same texture, as wide and as magnified), the one above stops a texel short, the next
-//   starts a texel later, and between them the two rows each side of the join are loaded and drawn over those two
-//   texels, filtered as one texture. A texel drawn a height not whole lines (Cast Aways' sky, 13/6 times as tall:
-//   26 lines a strip, lines at 26 and 52 over its clouds) is taken as the nearest whole number of lines, its texture
-//   coordinates moved as far, to within 1/32 of a texel: a texture rectangle covers whole lines, and its texture
-//   coordinates start at the line its top is in, so a join edged part way down a line drew its rows a line ahead and
-//   past the last one it loaded, with a step at each of its edges. To make room, its commands drop their syncs
-//   (RT64 has no use for them) and each strip's texture image and tile settings that are the same as those already
-//   set. A sprite whose commands would still not fit in their own place is left as it was.
+//   magnified one at the window's resolution, filtered: each strip's last row was filtered with only itself, so a hard
+//   line ran across the picture at each join (Mario Party's sky behind a minigame's rules, 160 by 120 drawn at twice
+//   its size, 12 rows at a time: a line every 24 of the screen's 240). Where a strip goes on from the one above it (the
+//   next rows of the same texture, as wide and at the same scale, from twice its size down to half), the one above
+//   stops a texel short, the next starts a texel later, and between them the two rows each side of the join are loaded
+//   and drawn over those two texels, filtered as one texture. A texel drawn a height not whole lines (Cast Aways' sky,
+//   13/6 times as tall: 26 lines a strip, lines at 26 and 52 over its clouds) is taken as the nearest whole number of
+//   lines, its texture coordinates moved as far, to within 1/32 of a texel: a texture rectangle covers whole lines, and
+//   its texture coordinates start at the line its top is in, so a join edged part way down a line drew its rows a line
+//   ahead and past the last one it loaded, with a step at each of its edges. Strips are loaded a few rows at a time
+//   with a LoadTile, a 4-bit texture as 8-bit texels half as wide (its edge part way into one), or with a LoadBlock
+//   from an image set at each strip's first row, whose join loads its rows as far into the strip above's image (Mario
+//   Party 3's speech bubble in Chance Time: its outline, 192 texels of 4-bit colour indices in strips of 21 rows, had a
+//   line across it at each join). As the bubble grows open, the game rounds each strip's height to whole lines, so a
+//   strip's texture coordinates at its bottom edge miss the next one's first row by up to a texel, and the outline was
+//   cut, thinner or thicker, at each join: there, the join starts where the strip above's coordinates go and steps to
+//   the next one's at its bottom edge. To make room, its commands drop their syncs (RT64 has no use for them) and each
+//   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
+//   not fit in their own place is left as it was.
 //   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
-//   tiles take the other palette (one of 4-bit colour indices aside, the one texture that reads it) until its scale
-//   changes again, so RT64 pairs none of its strips with that frame's. RT64 pairs each strip by itself, a strip drawn at
-//   another scale with one whose texels at its corners are the same within a texel, and the game puts each strip's
-//   edges on whole pixels, so some of a shrinking sprite's strips were paired and others not: Mario Party 3's title
-//   logo, as it bounces after it lands, was drawn in the frames between with every other strip at its size of the
-//   game frame before and the rest at the new one, big and small at once. It is drawn where the game puts it in each
-//   game frame, as it was already in the most of them, where none of its strips paired. So is a board's title card
-//   as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips of 8 rows), whose frames
-//   between showed a band of its strips wider than those above and below it.
+//   tiles take the other palette until its scale changes again, so RT64 pairs none of its strips with that frame's. A
+//   tile of 4-bit colour indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped
+//   instead, as a scene's are (mp_hud_rescaled_start below): Mario Party 3's speech bubble as it grows open in Chance
+//   Time, a sprite of 4-bit colour indices in 5 strips, kept its palette, and in the frames between two of its strips
+//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs
+//   each strip by itself, a strip drawn at another scale with one whose texels at its corners are the same within a
+//   texel, and the game puts each strip's edges on whole pixels, so some of a shrinking sprite's strips were paired and
+//   others not: Mario Party 3's title logo, as it bounces after it lands, was drawn in the frames between with every
+//   other strip at its size of the game frame before and the rest at the new one, big and small at once. It is drawn
+//   where the game puts it in each game frame, as it was already in the most of them, where none of its strips paired.
+//   So is a board's title card as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips
+//   of 8 rows), whose frames between showed a band of its strips wider than those above and below it.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -186,6 +196,15 @@
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
 //   frame rate while it zooms, as on the console, and is paired again once the scale holds.
+// - mp_hud_loaded_start and mp_hud_loaded_end, from a game's hooks at the start and the return of a function that
+//   draws a picture in strips in its own code, with the address of the display list's pointer it draws through (at
+//   the start): every tile in the span sized (SetTileSize) past the texels the LoadTile before it loaded, in the same
+//   texel size, is cut to them. A game that sizes a strip's tile a row taller than the rows it loaded draws the same on
+//   the console, its texture rectangle never reaching that row at a texel a pixel, but RT64 draws a rectangle between
+//   the game's frames at a fraction of a line where it moves, and filters its last line with the row under it, which
+//   holds whatever TMEM had there: Mario Party 3's Chance Time machine, 172 pixels wide in strips of 4 rows of 8-bit
+//   colour indices, each tile 5 rows tall, had a magenta line across it at every strip's bottom as it dropped in. Cut
+//   to its rows, the tile clamps there (a tile with no mask is clamped), so that line is filtered with its own row.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -841,6 +860,25 @@ namespace {
         return {(c.w0 & ~0xFFFu) | (uint32_t)(first * 4), (c.w1 & ~0xFFFu) | (uint32_t)(last * 4)};
     }
 
+    // Whether strip's tile is as wide as the columns its load filled, counted in bits: a texture of 4 bits a texel is
+    // loaded as one of 8 (gDPLoadTextureTile_4b), two of the tile's texels to each loaded one, the last of which may
+    // hold one past the tile's right edge. A load's right edge part way into a texel loads that texel (Mario Party 3's
+    // speech bubble, 180 texels of 4 bits, loads 89.5 of 8 bits).
+    bool loaded_columns(const Strip& strip) {
+        int32_t load_bits = 4 << ((strip.load_tile.w0 >> 19) & 3);
+        int32_t own_bits = 4 << ((strip.own_tile.w0 >> 19) & 3);
+        int32_t load_left = (strip.load.w0 >> 12) & 0xFFF;
+        int32_t load_right = (strip.load.w1 >> 12) & 0xFFF;
+        int32_t left = (strip.size.w0 >> 12) & 0xFFF;
+        int32_t right = (strip.size.w1 >> 12) & 0xFFF;
+        if ((load_left % 4 != 0) || (left % 4 != 0) || (right % 4 != 0)) {
+            return false;
+        }
+        int32_t loaded_to = (load_right / 4 + 1) * load_bits;
+        int32_t to = (right / 4 + 1) * own_bits;
+        return (left / 4 * own_bits == load_left / 4 * load_bits) && (to <= loaded_to) && (loaded_to - to < load_bits);
+    }
+
     // Whether strip is drawn from rows of its texture a LoadTile put in TMEM, its tile those rows and its texture
     // coordinates the texture's, at least four rows, so a join can load four rows in their place.
     bool whole_rows(const Strip& strip) {
@@ -848,35 +886,66 @@ namespace {
         int32_t last = last_row(strip.load);
         return ((strip.load.w0 >> 24) == 0xF4) && (strip.image.w0 != 0) && (strip.load_tile.w0 != 0) &&
                (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + 3) && (first_row(strip.size) == first) &&
-               (last_row(strip.size) == last) && (columns(strip.size) == columns(strip.load)) &&
+               (last_row(strip.size) == last) && loaded_columns(strip) &&
                (strip.t == first * TEXEL);
     }
 
-    // Where strip b goes on from strip a (the next rows of the same texture, drawn right under it as wide and as
-    // magnified), how tall one texel is drawn in quarter pixels, as the nearest whole number of lines (so the join and
-    // the strips beside it are edged on lines' tops where the join is; see the header): 0 where it doesn't. A texel's
-    // height needn't be whole lines (Mario Party's Cast Aways draws its sky 13/6 times as tall, 2.17 of them, so 2):
-    // b goes on from a where a's step, which the game rounds to an s5.10, takes it to b's first row within as far as
-    // that rounding can over a's height. At such a magnification only a join on a line's top is drawn: one part way
-    // down a line (a sprite growing through it) would start each rectangle's rows from the line above.
-    int32_t join_height(const Strip& a, const Strip& b) {
-        if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
-            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy >= STEP_ONE)) {
-            return 0;
+    // The bits of one texel of a tile setting's (a SetTile's) and the bytes one of its rows takes in TMEM (its line, in
+    // 64-bit words).
+    int32_t texel_bits(const Command& tile) {
+        return 4 << ((tile.w0 >> 19) & 3);
+    }
+
+    int32_t row_bytes(const Command& tile) {
+        return (int32_t)((tile.w0 >> 9) & 0x1FF) * 8;
+    }
+
+    // Whether strip is drawn from whole rows of its texture a LoadBlock put in TMEM from the start of its texture image
+    // (the image set at each strip's first row: Mario Party 3's speech bubble, 192 texels of 4-bit colour indices in
+    // strips of 21 rows), its tile those rows and its texture coordinates the texture's, at least four rows.
+    bool block_rows(const Strip& strip) {
+        int32_t first = first_row(strip.size);
+        int32_t last = last_row(strip.size);
+        int32_t bytes = row_bytes(strip.own_tile);
+        int32_t right = (strip.size.w1 >> 12) & 0xFFF;
+        int32_t loaded = ((strip.load.w1 >> 12) & 0xFFF) + 1;
+        return ((strip.load.w0 >> 24) == 0xF3) && ((strip.load.w0 & 0xFFFFFF) == 0) && (strip.image.w0 != 0) &&
+               (strip.load_tile.w0 != 0) && (strip.own_tile.w0 != 0) &&
+               ((strip.load_tile.w0 & 0x1FF) == (strip.own_tile.w0 & 0x1FF)) && (first >= 0) && (last >= first + 3) &&
+               (bytes > 0) && (((strip.size.w0 >> 12) & 0xFFF) == 0) && (right % 4 == 0) &&
+               ((right / 4 + 1) * texel_bits(strip.own_tile) <= bytes * 8) &&
+               (loaded * texel_bits(strip.load_tile) == (last - first + 1) * bytes * 8) && (strip.t == first * TEXEL);
+    }
+
+    // The load of the four rows each side of the join of strip a with the next, from row - 2 to row + 1 (row the next
+    // strip's first): a's LoadTile for those rows, or, for a LoadBlock, one that starts that far into a's texture image,
+    // which is still set when the join is drawn, so the join sets no image of its own.
+    Command join_load(const Strip& a, int32_t row) {
+        if ((a.load.w0 >> 24) == 0xF4) {
+            return with_rows(a.load, row - 2, row + 1);
         }
-        int32_t height = 4 * ((STEP_ONE + a.dtdy / 2) / a.dtdy);
-        if (((4 * STEP_ONE) % a.dtdy != 0) && (b.yl % 4 != 0)) {
-            return 0;
+        int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
+        uint32_t first = (uint32_t)((row - 2 - first_row(a.size)) * per_row);
+        uint32_t last = first + 4 * (uint32_t)per_row - 1;
+        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (last << 12)};
+    }
+
+    // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
+    // LoadBlock from an image set at each one's first row, a's image as many rows on as a has, and whether a join of
+    // the two can load the four rows each side of it.
+    bool next_rows(const Strip& a, const Strip& b) {
+        if (whole_rows(a) && whole_rows(b)) {
+            return same(a.image, b.image) && (columns(a.load) == columns(b.load)) &&
+                   (last_row(a.load) + 1 == first_row(b.load));
         }
-        // How far a's texture coordinate goes down it, in s5.10 by quarter pixels: in s10.5, 128 times less.
-        int32_t drawn = (a.yh - a.yl) * a.dtdy;
-        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
-            (std::abs(a.t * 128 + drawn - b.t * 128) > (a.yh - a.yl)) || !same(a.image, b.image) ||
-            !same(a.load_tile, b.load_tile) || !same(a.own_tile, b.own_tile) || (columns(a.load) != columns(b.load)) ||
-            !whole_rows(a) || !whole_rows(b) || (last_row(a.load) + 1 != first_row(b.load))) {
-            return 0;
+        if (!block_rows(a) || !block_rows(b)) {
+            return false;
         }
-        return height;
+        int32_t rows = last_row(a.size) - first_row(a.size) + 1;
+        int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
+        return (a.image.w0 == b.image.w0) && (b.image.w1 == a.image.w1 + (uint32_t)(rows * row_bytes(a.own_tile))) &&
+               ((a.load.w1 & 0xFFF) == (b.load.w1 & 0xFFF)) && (last_row(a.size) + 1 == first_row(b.size)) &&
+               ((rows + 2) * per_row <= 0x1000);
     }
 
     // How far a strip's texture coordinate goes in height quarter pixels at its step dtdy, in s10.5, the nearest: one
@@ -885,14 +954,93 @@ namespace {
         return (height * dtdy + 64) / 128;
     }
 
+    // How far a's texture coordinate at its bottom edge is past b's first row (b's at its top edge), in s10.5 by 128:
+    // within a's height in quarter pixels where a's step, rounded to an s5.10, takes it there, and up to a texel either
+    // way where the game rounded each strip's height to whole lines (Mario Party 3's speech bubble, strips of 21 rows,
+    // drawn 16 lines tall at 1307/1024 texels a line, ends 0.58 of a texel short of the next).
+    int32_t join_miss(const Strip& a, const Strip& b) {
+        return a.t * 128 + (a.yh - a.yl) * a.dtdy - b.t * 128;
+    }
+
+    // Where the join of a and b, height quarter pixels each side of their edge, starts in the texture (s10.5): as b's
+    // coordinates go, a texel's height up from b's first row, where a's go on to it; else where a's go, so it bridges
+    // a's miss down to b's coordinates at its bottom edge (join_step).
+    int32_t join_top(const Strip& a, const Strip& b, int32_t height) {
+        if (std::abs(join_miss(a, b)) <= (a.yh - a.yl)) {
+            return b.t - texels_down(height, a.dtdy);
+        }
+        return a.t + ((b.yl - height - a.yl) * a.dtdy + 64) / 128;
+    }
+
+    // The join's step (s5.10): from its top (join_top) to b's coordinates at its bottom edge over its two heights; a's
+    // own where a's coordinates go on to b's.
+    int32_t join_step(const Strip& a, const Strip& b, int32_t height) {
+        if (std::abs(join_miss(a, b)) <= (a.yh - a.yl)) {
+            return a.dtdy;
+        }
+        int32_t bottom = b.t + texels_down(height, a.dtdy);
+        return ((bottom - join_top(a, b, height)) * 128 + height) / (2 * height);
+    }
+
+    // Where strip b goes on from strip a (the next rows of the same texture, drawn right under it as wide and at the
+    // same scale, from twice its size down to half), how tall one texel is drawn in quarter pixels, as the nearest
+    // whole number of lines, at least one (so the join and the strips beside it are edged on lines' tops where the join
+    // is; see the header): 0 where it doesn't. A texel's height needn't be whole lines (Mario Party's Cast Aways draws
+    // its sky 13/6 times as tall, 2.17 of them, so 2). b goes on from a where a's coordinates at its bottom edge are
+    // within a texel of b's first row (join_miss), and the join starts in the texture no more than two rows above it,
+    // so the four rows it loads cover it. At a scale not whole lines a texel, only a join on a line's top is drawn: one
+    // part way down a line (a sprite growing through it) would start each rectangle's rows from the line above.
+    int32_t join_height(const Strip& a, const Strip& b) {
+        if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
+            (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > 2 * STEP_ONE)) {
+            return 0;
+        }
+        int32_t height = 4 * ((STEP_ONE + a.dtdy / 2) / a.dtdy);
+        if ((((4 * STEP_ONE) % a.dtdy != 0) || (a.dtdy > STEP_ONE)) && (b.yl % 4 != 0)) {
+            return 0;
+        }
+        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
+            (std::abs(join_miss(a, b)) > TEXEL * 128) || !same(a.load_tile, b.load_tile) ||
+            !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
+            return 0;
+        }
+        int32_t top = join_top(a, b, height);
+        if ((top < b.t - 2 * TEXEL) || (top >= b.t)) {
+            return 0;
+        }
+        return height;
+    }
+
     // gbi.h's G_IM_FMT_CI and G_IM_SIZ_4b: 4-bit colour indices, the one texture whose tile's palette is read (an 8-bit
     // one takes the whole TLUT).
     constexpr uint32_t FMT_CI = 2;
     constexpr uint32_t SIZ_4B = 0;
 
+    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
+    // masks (bits 4 to 7) and maskt (bits 14 to 17).
+    constexpr uint32_t MIRROR_S = 1u << 8;
+    constexpr uint32_t MIRROR_T = 1u << 18;
+    constexpr uint32_t MASK_S = 0xFu << 4;
+    constexpr uint32_t MASK_T = 0xFu << 14;
+
+    // A tile setting's second word (w1) with its mirror bit for s flipped where it has no mask for s, else for t where
+    // it has none for t: the console and RT64 read a mirror bit only with a mask, so it draws the same, and RT64 pairs a
+    // rectangle only with one of the same tile settings. False for a tile with masks on both its axes.
+    bool flip_mirror(uint32_t& w1) {
+        if ((w1 & MASK_S) == 0) {
+            w1 ^= MIRROR_S;
+        } else if ((w1 & MASK_T) == 0) {
+            w1 ^= MIRROR_T;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     // A sprite drawn in more than one strip at another scale than the last time it was drawn has every tile setting of
-    // its commands (those at start, as commands holds them) not of 4-bit colour indices given the other palette, which such
-    // a texture doesn't read, and keeps it while its scale stays: see the header.
+    // its commands (those at start, as commands holds them) given the other palette, or, for one of 4-bit colour
+    // indices, which reads its palette, a mirror bit it doesn't read flipped (flip_mirror), and keeps it while its
+    // scale stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr start, std::vector<Command>& commands, const std::vector<Strip>& strips) {
         if ((sprite_drawn == 0) || (strips.size() < 2)) {
             return;
@@ -913,10 +1061,16 @@ namespace {
         }
         for (size_t i = 0; i < commands.size(); i++) {
             Command& c = commands[i];
-            if (((c.w0 >> 24) != 0xF5) || ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B))) {
+            if ((c.w0 >> 24) != 0xF5) {
                 continue;
             }
-            c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
+            if ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)) {
+                if (!flip_mirror(c.w1)) {
+                    continue;
+                }
+            } else {
+                c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
+            }
             MEM_W(i * 8 + 4, start) = (int32_t)c.w1;
         }
     }
@@ -951,9 +1105,9 @@ namespace {
                     sizes[(c.w1 >> 24) & 7] = c;
                     break;
                 case 0xF4:
+                case 0xF3:
                     load = c;
                     break;
-                case 0xF3:
                 case 0xF0:
                     load = {};
                     break;
@@ -1027,7 +1181,8 @@ namespace {
                 continue;
             }
             // A strip, a texel short at a join above it and one below. Then its join with the next: the two rows each
-            // side of it loaded into its tile, drawn a texel up and down from it.
+            // side of it loaded into its tile, drawn a texel up and down from it, from where the strip above leaves off
+            // to where the next one starts (join_top, join_step).
             const Strip& strip = strips[next];
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
@@ -1038,11 +1193,12 @@ namespace {
             if (below != 0) {
                 const Strip& under = strips[next + 1];
                 int32_t row = under.t / TEXEL;
-                out.push_back(with_rows(strip.load, row - 2, row + 1));
+                out.push_back(join_load(strip, row));
                 out.push_back(with_rows(strip.size, row - 2, row + 1));
                 out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(under.yl + below), (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
-                out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(under.t - texels_down(below, strip.dtdy))});
-                out.push_back(commands[i + 2]);
+                out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)join_top(strip, under, below)});
+                const Command& steps = commands[i + 2];
+                out.push_back({steps.w0, (steps.w1 & 0xFFFF0000u) | (uint16_t)join_step(strip, under, below)});
             }
             i += 2;
             next++;
@@ -1613,12 +1769,6 @@ namespace {
 
     // The most commands of a scene mp_hud_rescaled_end looks at.
     constexpr int RESCALED_COMMANDS = 16384;
-    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
-    // masks (bits 4 to 7) and maskt (bits 14 to 17).
-    constexpr uint32_t MIRROR_S = 1u << 8;
-    constexpr uint32_t MIRROR_T = 1u << 18;
-    constexpr uint32_t MASK_S = 0xFu << 4;
-    constexpr uint32_t MASK_T = 0xFu << 14;
 }
 
 extern "C" void mp_hud_rescaled_start(uint8_t* rdram, gpr gfx, uint32_t key) {
@@ -1663,13 +1813,75 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
             continue;
         }
-        if ((w1 & MASK_S) == 0) {
-            w1 ^= MIRROR_S;
-        } else if ((w1 & MASK_T) == 0) {
-            w1 ^= MIRROR_T;
-        } else {
+        if (!flip_mirror(w1)) {
             continue;
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
+    }
+}
+
+namespace {
+    // A picture the game draws in strips in its own code (mp_hud_loaded_start and mp_hud_loaded_end): the address of
+    // the display list's pointer it draws through, and where its commands start, 0 for none.
+    gpr loaded_gfx = 0;
+    gpr loaded_start = 0;
+
+    // The most commands of a picture mp_hud_loaded_end looks at.
+    constexpr int LOADED_COMMANDS = 16384;
+}
+
+extern "C" void mp_hud_loaded_start(uint8_t* rdram, gpr gfx) {
+    loaded_gfx = gfx;
+    loaded_start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_loaded_end(uint8_t* rdram) {
+    gpr start = loaded_start;
+    gpr end = (loaded_gfx != 0) ? (gpr)(int32_t)MEM_W(0, loaded_gfx) : 0;
+    loaded_gfx = 0;
+    loaded_start = 0;
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > LOADED_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and columns, in the tile's texel size it was
+    // loaded through: none after a LoadBlock or a LoadTLUT, whose extent isn't a rectangle of texels.
+    uint32_t siz[8] = {};
+    bool load_set = false;
+    uint32_t load_siz = 0, load_w = 0, load_h = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        switch (w0 >> 24) {
+            case 0xF5:
+                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+                break;
+            case 0xF4: {
+                uint32_t uls = (w0 >> 12) & 0xFFF, ult = w0 & 0xFFF, lrs = (w1 >> 12) & 0xFFF, lrt = w1 & 0xFFF;
+                load_set = (lrs >= uls) && (lrt >= ult);
+                load_siz = siz[(w1 >> 24) & 7];
+                load_w = lrs - uls;
+                load_h = lrt - ult;
+                break;
+            }
+            case 0xF3:
+            case 0xF0:
+                load_set = false;
+                break;
+            case 0xF2: {
+                // A tile drawn from what the last LoadTile loaded, in the same texel size, reaching a texel past it.
+                uint32_t tile = (w1 >> 24) & 7;
+                if (!load_set || (siz[tile] != load_siz)) {
+                    break;
+                }
+                uint32_t uls = (w0 >> 12) & 0xFFF, ult = w0 & 0xFFF, lrs = (w1 >> 12) & 0xFFF, lrt = w1 & 0xFFF;
+                uint32_t trimmed_lrs = ((lrs >= uls) && (lrs - uls > load_w)) ? (uls + load_w) : lrs;
+                uint32_t trimmed_lrt = ((lrt >= ult) && (lrt - ult > load_h)) ? (ult + load_h) : lrt;
+                if ((trimmed_lrs != lrs) || (trimmed_lrt != lrt)) {
+                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & 0xFF000000u) | (trimmed_lrs << 12) | trimmed_lrt);
+                }
+                break;
+            }
+        }
     }
 }
