@@ -843,9 +843,10 @@ namespace {
         return {(c.w0 & ~0xFFFu) | (uint32_t)(first * 4), (c.w1 & ~0xFFFu) | (uint32_t)(last * 4)};
     }
 
-    // Whether strip's tile is as wide as the columns its load filled, counted in bits: a texture of 4-bit colour
-    // indices is loaded as one of 8 (gDPLoadTextureTile_4b), two of the tile's texels to each loaded one, the last of
-    // which may hold one past the tile's right edge.
+    // Whether strip's tile is as wide as the columns its load filled, counted in bits: a texture of 4 bits a texel is
+    // loaded as one of 8 (gDPLoadTextureTile_4b), two of the tile's texels to each loaded one, the last of which may
+    // hold one past the tile's right edge. A load's right edge part way into a texel loads that texel (Mario Party 3's
+    // speech bubble, 180 texels of 4 bits, loads 89.5 of 8 bits).
     bool loaded_columns(const Strip& strip) {
         int32_t load_bits = 4 << ((strip.load_tile.w0 >> 19) & 3);
         int32_t own_bits = 4 << ((strip.own_tile.w0 >> 19) & 3);
@@ -853,7 +854,7 @@ namespace {
         int32_t load_right = (strip.load.w1 >> 12) & 0xFFF;
         int32_t left = (strip.size.w0 >> 12) & 0xFFF;
         int32_t right = (strip.size.w1 >> 12) & 0xFFF;
-        if ((load_left % 4 != 0) || (load_right % 4 != 0) || (left % 4 != 0) || (right % 4 != 0)) {
+        if ((load_left % 4 != 0) || (left % 4 != 0) || (right % 4 != 0)) {
             return false;
         }
         int32_t loaded_to = (load_right / 4 + 1) * load_bits;
@@ -870,6 +871,64 @@ namespace {
                (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + 3) && (first_row(strip.size) == first) &&
                (last_row(strip.size) == last) && loaded_columns(strip) &&
                (strip.t == first * TEXEL);
+    }
+
+    // The bits of one texel of a tile setting's (a SetTile's) and the bytes one of its rows takes in TMEM (its line, in
+    // 64-bit words).
+    int32_t texel_bits(const Command& tile) {
+        return 4 << ((tile.w0 >> 19) & 3);
+    }
+
+    int32_t row_bytes(const Command& tile) {
+        return (int32_t)((tile.w0 >> 9) & 0x1FF) * 8;
+    }
+
+    // Whether strip is drawn from whole rows of its texture a LoadBlock put in TMEM from the start of its texture image
+    // (the image set at each strip's first row: Mario Party 3's speech bubble, 192 texels of 4-bit colour indices in
+    // strips of 21 rows), its tile those rows and its texture coordinates the texture's, at least four rows.
+    bool block_rows(const Strip& strip) {
+        int32_t first = first_row(strip.size);
+        int32_t last = last_row(strip.size);
+        int32_t bytes = row_bytes(strip.own_tile);
+        int32_t right = (strip.size.w1 >> 12) & 0xFFF;
+        int32_t loaded = ((strip.load.w1 >> 12) & 0xFFF) + 1;
+        return ((strip.load.w0 >> 24) == 0xF3) && ((strip.load.w0 & 0xFFFFFF) == 0) && (strip.image.w0 != 0) &&
+               (strip.load_tile.w0 != 0) && (strip.own_tile.w0 != 0) &&
+               ((strip.load_tile.w0 & 0x1FF) == (strip.own_tile.w0 & 0x1FF)) && (first >= 0) && (last >= first + 3) &&
+               (bytes > 0) && (((strip.size.w0 >> 12) & 0xFFF) == 0) && (right % 4 == 0) &&
+               ((right / 4 + 1) * texel_bits(strip.own_tile) <= bytes * 8) &&
+               (loaded * texel_bits(strip.load_tile) == (last - first + 1) * bytes * 8) && (strip.t == first * TEXEL);
+    }
+
+    // The load of the four rows each side of the join of strip a with the next, from row - 2 to row + 1 (row the next
+    // strip's first): a's LoadTile for those rows, or, for a LoadBlock, one that starts that far into a's texture image,
+    // which is still set when the join is drawn, so the join sets no image of its own.
+    Command join_load(const Strip& a, int32_t row) {
+        if ((a.load.w0 >> 24) == 0xF4) {
+            return with_rows(a.load, row - 2, row + 1);
+        }
+        int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
+        uint32_t first = (uint32_t)((row - 2 - first_row(a.size)) * per_row);
+        uint32_t last = first + 4 * (uint32_t)per_row - 1;
+        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (last << 12)};
+    }
+
+    // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
+    // LoadBlock from an image set at each one's first row, a's image as many rows on as a has, and whether a join of
+    // the two can load the four rows each side of it.
+    bool next_rows(const Strip& a, const Strip& b) {
+        if (whole_rows(a) && whole_rows(b)) {
+            return same(a.image, b.image) && (columns(a.load) == columns(b.load)) &&
+                   (last_row(a.load) + 1 == first_row(b.load));
+        }
+        if (!block_rows(a) || !block_rows(b)) {
+            return false;
+        }
+        int32_t rows = last_row(a.size) - first_row(a.size) + 1;
+        int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
+        return (a.image.w0 == b.image.w0) && (b.image.w1 == a.image.w1 + (uint32_t)(rows * row_bytes(a.own_tile))) &&
+               ((a.load.w1 & 0xFFF) == (b.load.w1 & 0xFFF)) && (last_row(a.size) + 1 == first_row(b.size)) &&
+               ((rows + 2) * per_row <= 0x1000);
     }
 
     // Where strip b goes on from strip a (the next rows of the same texture, drawn right under it as wide and as
@@ -891,9 +950,8 @@ namespace {
         // How far a's texture coordinate goes down it, in s5.10 by quarter pixels: in s10.5, 128 times less.
         int32_t drawn = (a.yh - a.yl) * a.dtdy;
         if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
-            (std::abs(a.t * 128 + drawn - b.t * 128) > (a.yh - a.yl)) || !same(a.image, b.image) ||
-            !same(a.load_tile, b.load_tile) || !same(a.own_tile, b.own_tile) || (columns(a.load) != columns(b.load)) ||
-            !whole_rows(a) || !whole_rows(b) || (last_row(a.load) + 1 != first_row(b.load))) {
+            (std::abs(a.t * 128 + drawn - b.t * 128) > (a.yh - a.yl)) || !same(a.load_tile, b.load_tile) ||
+            !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
             return 0;
         }
         return height;
@@ -999,9 +1057,9 @@ namespace {
                     sizes[(c.w1 >> 24) & 7] = c;
                     break;
                 case 0xF4:
+                case 0xF3:
                     load = c;
                     break;
-                case 0xF3:
                 case 0xF0:
                     load = {};
                     break;
@@ -1086,7 +1144,7 @@ namespace {
             if (below != 0) {
                 const Strip& under = strips[next + 1];
                 int32_t row = under.t / TEXEL;
-                out.push_back(with_rows(strip.load, row - 2, row + 1));
+                out.push_back(join_load(strip, row));
                 out.push_back(with_rows(strip.size, row - 2, row + 1));
                 out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(under.yl + below), (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
                 out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(under.t - texels_down(below, strip.dtdy))});
