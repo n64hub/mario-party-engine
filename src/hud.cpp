@@ -112,6 +112,16 @@
 //   rectangles a few rows each, each covering the scissor's whole width: RT64 by itself stretched them over the
 //   window, the gauges a third wider than the 4:3 middle the scene's 3D (their needles) is drawn in, the needles off
 //   them.
+//   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
+//   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
+//   left and top edges in its own code, with the picture's corners as the function will put them and how far into
+//   what it writes its gDPSetScissor is: one that reaches past those edges is drawn whole, the viewport moved right and
+//   down by as far as it reaches past them and its rectangles aligned as far back (gEXSetRectAlign), and the viewport
+//   and that scissor put back at the end. Cut, each strip started on another texel in every game frame as the picture
+//   moved or grew, and RT64 paired none of them with the frame before's: Mario Party 3's Bobbing Bow-loons' brick wall
+//   (func_8004BCE4_main), as the minigame's opening zooms out over it, stepped once a game frame while the towers in
+//   front of it moved on every frame. One that would reach past 1023 moved, which a corner's 12 bits can't hold, stays
+//   cut.
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
@@ -1400,6 +1410,78 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
         emit(rdram, gfx, commands, 2);
     }
+}
+
+namespace {
+    // The viewport mp_hud_view_picture_start moved (its four floats' address, 0 for none), its words as they were, how
+    // far right and down it was moved, and where the scissor the picture's code writes from it is.
+    gpr view_moved = 0;
+    uint32_t view_words[4] = {};
+    int32_t view_right = 0;
+    int32_t view_down = 0;
+    gpr view_scissor = 0;
+}
+
+extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
+                                          float bottom, int32_t scissor) {
+    view_moved = 0;
+    int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
+    int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
+    if ((moved_right == 0) && (moved_down == 0)) {
+        return;
+    }
+    uint32_t words[4];
+    for (int i = 0; i < 4; i++) {
+        words[i] = (uint32_t)MEM_W(i * 4, viewport);
+    }
+    // A rectangle's corner and a scissor's are 12 bits of quarter pixels: one moved past 1023 would wrap.
+    float far_right = std::fmax(right, word_float(words[2]));
+    float far_bottom = std::fmax(bottom, word_float(words[3]));
+    if ((word_float(words[0]) < 0.0f) || (word_float(words[1]) < 0.0f) || ((far_right + moved_right) > 1023.0f) ||
+        ((far_bottom + moved_down) > 1023.0f)) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        view_words[i] = words[i];
+        float moved = (float)(((i % 2) == 0) ? moved_right : moved_down);
+        MEM_W(i * 4, viewport) = (int32_t)float_word(word_float(words[i]) + moved);
+    }
+    view_moved = viewport;
+    view_right = moved_right;
+    view_down = moved_down;
+    GfxCommand commands[3];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -moved_right * 4, -moved_down * 4,
+                    -moved_right * 4, -moved_down * 4);
+    emit(rdram, gfx, commands, 3);
+    view_scissor = (int32_t)MEM_W(0, gfx) + scissor;
+}
+
+extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
+    if (view_moved == 0) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        MEM_W(i * 4, view_moved) = (int32_t)view_words[i];
+    }
+    view_moved = 0;
+    // The scissor the picture's code wrote from the moved viewport (gDPSetScissor: x and y of each corner, 12 bits of
+    // quarter pixels each), back where the viewport is: gEXSetRectAlign moves rectangles, not scissors.
+    uint32_t word0 = (uint32_t)MEM_W(0, view_scissor);
+    uint32_t word1 = (uint32_t)MEM_W(4, view_scissor);
+    if ((word0 >> 24) == 0xED) {
+        uint32_t x = 4 * (uint32_t)view_right;
+        uint32_t y = 4 * (uint32_t)view_down;
+        word0 = (word0 & 0xFF000000u) | ((((word0 >> 12) & 0xFFF) - x) << 12) | ((word0 & 0xFFF) - y);
+        word1 = (word1 & 0xFF000000u) | ((((word1 >> 12) & 0xFFF) - x) << 12) | ((word1 & 0xFFF) - y);
+        MEM_W(0, view_scissor) = (int32_t)word0;
+        MEM_W(4, view_scissor) = (int32_t)word1;
+    }
+    view_scissor = 0;
+    GfxCommand commands[3];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    emit(rdram, gfx, commands, 3);
 }
 
 namespace {
