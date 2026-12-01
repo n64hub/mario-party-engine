@@ -206,8 +206,18 @@ namespace {
     constexpr uint32_t UNTAGGED_ID_BASE = 0x10000000;
     constexpr int UNTAGGED_CAMERA_SHIFT = 24;
     constexpr uint32_t UNTAGGED_MODELS = (1u << 24) - 1;
+    // A loose part's (queued outside a model's walk, the header says why): bit 27, its camera at bit 24, its model's
+    // number (each model numbered as it first comes) at MODEL_SHIFT, the copy at COPY_SHIFT and the part, clear of the
+    // ranges above and of G_EX_ID_IGNORE. Its draw again's (AGAIN_ID set) is clear of theirs too.
+    constexpr uint32_t LOOSE_ID_BASE = 0x08000000;
+    constexpr int LOOSE_CAMERA_SHIFT = 24;
+    constexpr uint32_t LOOSE_MODELS = 1 << (LOOSE_CAMERA_SHIFT - MODEL_SHIFT);
+    bool is_loose(uint32_t id) {
+        return (id >> 27) == (LOOSE_ID_BASE >> 27);
+    }
     uint32_t camera_of(uint32_t id) {
-        return (id >> (is_course(id) ? COURSE_CAMERA_SHIFT : CAMERA_SHIFT)) & (CAMERAS - 1);
+        int shift = is_course(id) ? COURSE_CAMERA_SHIFT : (is_loose(id) ? LOOSE_CAMERA_SHIFT : CAMERA_SHIFT);
+        return (id >> shift) & (CAMERAS - 1);
     }
     // Commands a tag takes: a gEXEnable, the group (two) and its pop.
     constexpr int32_t TAG_BYTES = 4 * 8;
@@ -228,6 +238,8 @@ namespace {
     // The camera of the course being drawn, or -1, and each model a course's draw queued, numbered.
     int32_t course_camera = -1;
     std::unordered_map<gpr, uint32_t> course_models;
+    // Each model a loose part was queued of, numbered.
+    std::unordered_map<gpr, uint32_t> loose_models;
     // The matrices each camera drew a course's parts through in the frame and in the frame before (their sixteen words
     // and elements) and each one's number in its parts' IDs, below 15 (two frames' matrices); 15 is a part's past them.
     constexpr int32_t COURSE_MATRICES = 7;
@@ -728,6 +740,18 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = COURSE_ID_BASE | ((uint32_t)course_camera << COURSE_CAMERA_SHIFT) | (it->second << 12) | (uint32_t)part;
         return;
     }
+    // A loose part (the header says why): its camera goes in as it is pushed, as the camera last set up.
+    if ((walking < 0) && (model != 0) && (part >= 0) && (part < PARTS)) {
+        auto it = loose_models.find(model);
+        if (it == loose_models.end()) {
+            if (loose_models.size() >= LOOSE_MODELS) {
+                loose_models.clear();
+            }
+            it = loose_models.emplace(model, (uint32_t)loose_models.size()).first;
+        }
+        queued[place] = LOOSE_ID_BASE | (it->second << MODEL_SHIFT) | (uint32_t)part;
+        return;
+    }
     if ((walking < 0) || (model != walking_data) || (part < 0) || (part >= PARTS)) {
         queued[place] = 0;
         return;
@@ -868,6 +892,13 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (queued[place] == 0) {
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
+    if (is_loose(queued[place])) {
+        if ((drawing_camera < 0) || (drawing_camera >= CAMERAS)) {
+            return at;
+        }
+        queued[place] = (queued[place] & ~((uint32_t)(CAMERAS - 1) << LOOSE_CAMERA_SHIFT)) |
+                        ((uint32_t)drawing_camera << LOOSE_CAMERA_SHIFT);
+    }
     // A course's part takes the number of the matrix it is drawn through (the header says why).
     if (frame != course_frame) {
         for (int c = 0; c < CAMERAS; c++) {
@@ -981,6 +1012,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     if (!is_course(id)) {
         int32_t copy = copy_number(id, origin, frame);
+        if (is_loose(id)) {
+            // Kept as long as a walked part's copies, which have their walk's number.
+            copies[id].walk = walk_number;
+        }
         if (copy < 0) {
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
         }
