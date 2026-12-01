@@ -938,6 +938,40 @@ namespace {
     // b goes on from a where a's step, which the game rounds to an s5.10, takes it to b's first row within as far as
     // that rounding can over a's height. At such a magnification only a join on a line's top is drawn: one part way
     // down a line (a sprite growing through it) would start each rectangle's rows from the line above.
+    // How far a strip's texture coordinate goes in height quarter pixels at its step dtdy, in s10.5, the nearest: one
+    // texel (TEXEL) where height is one texel's exactly (a sprite drawn 1, 2 or 4 times as tall).
+    int32_t texels_down(int32_t height, int32_t dtdy) {
+        return (height * dtdy + 64) / 128;
+    }
+
+    // How far a's texture coordinate at its bottom edge is past b's first row (b's at its top edge), in s10.5 by 128:
+    // within a's height in quarter pixels where a's step, rounded to an s5.10, takes it there, and up to a texel either
+    // way where the game rounded each strip's height to whole lines (Mario Party 3's speech bubble, strips of 21 rows,
+    // drawn 16 lines tall at 1307/1024 texels a line, ends 0.58 of a texel short of the next).
+    int32_t join_miss(const Strip& a, const Strip& b) {
+        return a.t * 128 + (a.yh - a.yl) * a.dtdy - b.t * 128;
+    }
+
+    // Where the join of a and b, height quarter pixels each side of their edge, starts in the texture (s10.5): as b's
+    // coordinates go, a texel's height up from b's first row, where a's go on to it; else where a's go, so it bridges
+    // a's miss down to b's coordinates at its bottom edge (join_step).
+    int32_t join_top(const Strip& a, const Strip& b, int32_t height) {
+        if (std::abs(join_miss(a, b)) <= (a.yh - a.yl)) {
+            return b.t - texels_down(height, a.dtdy);
+        }
+        return a.t + ((b.yl - height - a.yl) * a.dtdy + 64) / 128;
+    }
+
+    // The join's step (s5.10): from its top (join_top) to b's coordinates at its bottom edge over its two heights; a's
+    // own where a's coordinates go on to b's.
+    int32_t join_step(const Strip& a, const Strip& b, int32_t height) {
+        if (std::abs(join_miss(a, b)) <= (a.yh - a.yl)) {
+            return a.dtdy;
+        }
+        int32_t bottom = b.t + texels_down(height, a.dtdy);
+        return ((bottom - join_top(a, b, height)) * 128 + height) / (2 * height);
+    }
+
     int32_t join_height(const Strip& a, const Strip& b) {
         if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
             (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > 2 * STEP_ONE)) {
@@ -947,20 +981,16 @@ namespace {
         if ((((4 * STEP_ONE) % a.dtdy != 0) || (a.dtdy > STEP_ONE)) && (b.yl % 4 != 0)) {
             return 0;
         }
-        // How far a's texture coordinate goes down it, in s5.10 by quarter pixels: in s10.5, 128 times less.
-        int32_t drawn = (a.yh - a.yl) * a.dtdy;
-        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
-            (std::abs(a.t * 128 + drawn - b.t * 128) > (a.yh - a.yl)) || !same(a.load_tile, b.load_tile) ||
-            !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
+        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) || (std::abs(join_miss(a, b)) > TEXEL * 128) ||
+            !same(a.load_tile, b.load_tile) || !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
+            return 0;
+        }
+        // A join that bridges a miss starts from the rows b loads it two above b's first, and goes down.
+        int32_t top = join_top(a, b, height);
+        if ((top < b.t - 2 * TEXEL) || (top >= b.t)) {
             return 0;
         }
         return height;
-    }
-
-    // How far a strip's texture coordinate goes in height quarter pixels at its step dtdy, in s10.5, the nearest: one
-    // texel (TEXEL) where height is one texel's exactly (a sprite drawn 1, 2 or 4 times as tall).
-    int32_t texels_down(int32_t height, int32_t dtdy) {
-        return (height * dtdy + 64) / 128;
     }
 
     // gbi.h's G_IM_FMT_CI and G_IM_SIZ_4b: 4-bit colour indices, the one texture whose tile's palette is read (an 8-bit
@@ -1147,8 +1177,9 @@ namespace {
                 out.push_back(join_load(strip, row));
                 out.push_back(with_rows(strip.size, row - 2, row + 1));
                 out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(under.yl + below), (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
-                out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(under.t - texels_down(below, strip.dtdy))});
-                out.push_back(commands[i + 2]);
+                out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)join_top(strip, under, below)});
+                const Command& steps = commands[i + 2];
+                out.push_back({steps.w0, (steps.w1 & 0xFFFF0000u) | (uint16_t)join_step(strip, under, below)});
             }
             i += 2;
             next++;
