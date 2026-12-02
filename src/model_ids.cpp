@@ -34,8 +34,14 @@
 //   where that one's step goes on to, or within a quarter of it of where one first drawn the frame before was (the
 //   blocks fly in from the eye at the start, a tenth of their distance a frame), so a copy that comes into the walk
 //   ahead of one at rest, a block's length away, gets a number of its own, and isn't interpolated. A part drawn once,
-//   as it was the frame before, keeps its one number unless it moved a tenth of its distance from the eye (a block
-//   that lands, or breaks and is put away far below). Past 32 copies, a part is left untagged.
+//   as it was the frame before, keeps its one number unless it moved a tenth of its distance from the eye both from
+//   where it was and from where its step of the frame before goes on to (a block that breaks and is put away far
+//   below). Not from where it was alone: its origin is where it is in its camera's view, so a camera that flies moves
+//   every part, and a near one a tenth of its distance a frame and more. From v0.2.30 to v0.2.45 Mario Party 1's
+//   camera flying out of a house in Mushroom Village gave up to 28% of the triangles of a second of the flight new
+//   numbers, a frame here and there, and each such part was drawn at the new frame's place in the frames between,
+//   the near ground stepping at the game's 30 frames a second on a 120 Hz screen (n64hub/mario-party-recomp#272).
+//   Past 32 copies, a part is left untagged.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -643,10 +649,20 @@ namespace {
         }
         int32_t best = -1;
         bool matched = false;
+        // The copy of the frame before its step is taken from, or -1 for none (a step of 0, not stepped).
+        int32_t from = -1;
         if ((c.walked <= 1) && ((c.had & ~1u) == 0)) {
             // A part drawn once, as it was the frame before: its one number, unless it moved a tenth of its distance
-            // from the eye or more (a block that flies in, or that breaks and is put away), so it isn't drawn between.
-            matched = ((c.had & 1u) != 0) && !(c.taken & 1u) && !blink_far(c.before[0].origin, origin);
+            // from the eye or more both from where it was and from where its step of the frame before goes on to (a
+            // block that breaks and is put away), so it isn't drawn between. A camera that flies moves it steadily.
+            float to[3];
+            for (int k = 0; k < 3; k++) {
+                to[k] = c.before[0].origin[k] + (((c.had_stepped & 1u) != 0) ? c.before[0].step[k] : 0.0f);
+            }
+            // Its step is taken from its one copy either way: it is that part, and a near part that got a number of its
+            // own as the camera set off would otherwise go on getting one every frame of the flight.
+            from = (((c.had & 1u) != 0) && !(c.taken & 1u)) ? 0 : -1;
+            matched = (from == 0) && (!blink_far(c.before[0].origin, origin) || !blink_far(to, origin));
             best = matched ? 0 : -1;
         }
         else {
@@ -673,6 +689,7 @@ namespace {
                 }
             }
             matched = best >= 0;
+            from = best;
         }
         // One no copy had the frame before, so a copy still to come can have its own, or else any left.
         for (int i = 0; (best < 0) && (i < COPIES); i++) {
@@ -688,10 +705,10 @@ namespace {
         if (best >= 0) {
             c.taken |= 1u << best;
             for (int k = 0; k < 3; k++) {
-                c.now[best].step[k] = matched ? (origin[k] - c.before[best].origin[k]) : 0.0f;
+                c.now[best].step[k] = (from >= 0) ? (origin[k] - c.before[from].origin[k]) : 0.0f;
                 c.now[best].origin[k] = origin[k];
             }
-            c.stepped |= matched ? (1u << best) : 0u;
+            c.stepped |= (from >= 0) ? (1u << best) : 0u;
         }
         return best;
     }
