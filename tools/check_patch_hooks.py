@@ -11,6 +11,11 @@ with the option at High Detail. Such a hook goes into the patch itself, or the p
 It reads the game's us.toml (every *.toml at its root with a [patches] table), the game's patches/*.c and this
 engine's patches/*.c, the engine's names resolved by the game's patches/*.h #defines (engine_names.h), and exits 1
 naming each function both hooked and replaced. Each game's CI runs it in its build job, after the submodules.
+
+From N64Recomp-browser v0.295.0 the build catches it too: N64Recomp's game run and patches' run each define
+recomp_hooked_function_replaced_by_a_patch_<name>, so such a function is a duplicate symbol and the link fails. That
+link needs the game's recompiled code, so the ROM, and CI never links. This stays so that a pull request fails, not the
+next build from the ROM after it has merged.
 """
 import re
 import sys
