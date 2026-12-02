@@ -378,6 +378,18 @@ static u16 split_edge(s32 x, f32 times) {
                  (origin > G_EX_ORIGIN_RIGHT) ? G_EX_ORIGIN_RIGHT : origin);
 }
 
+// Whether a scissor between two origins is as wide for its height as the screen, within the tenth RT64 allows, so that
+// the pass it alone is drawn in is fitted to 4:3: a quarter's, not a half's.
+static s32 screen_shaped(u16 left_origin, u16 right_origin, s32 top, s32 bottom) {
+    f32 off;
+
+    if (bottom <= top) {
+        return FALSE;
+    }
+    off = (f32)SCREEN_W * (right_origin - left_origin) / G_EX_ORIGIN_RIGHT / (bottom - top) / WIDEST_4X3 - 1.0f;
+    return (off < 0.1f) && (off > -0.1f);
+}
+
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     f32 times;
     u16 left_origin, right_origin;
@@ -391,6 +403,9 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     right_origin = split_edge(right, times);
     spanning = FALSE;
     new_pass(gfx);
+    if (!screen_shaped(left_origin, right_origin, top, bottom)) {
+        split_whole(gfx);
+    }
     gEXEnable((*gfx)++);
     gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, 0, top, 0, bottom);
     keep_wipe(left, top, right, bottom, left_origin, 0, right_origin, 0, top, bottom);
