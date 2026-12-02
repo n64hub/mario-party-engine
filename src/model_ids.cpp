@@ -1445,6 +1445,71 @@ namespace {
     }
 }
 
+// Mario Party 1's Crane Game draws the claw's shadow on the green pipe under the claw as the pipe again (mp_model_again
+// below), a decal with the shadow's texture projected on it from straight above, through a list of its own: the pipe's
+// mesh, each command in place. The stem below the pipe's rim is narrower than the rim (141 units from its axis to the
+// rim's 182), so no shadow from above reaches its sides, but the list draws them too, and where one of those faces
+// lies in the shadow's texture it is darkened. The stem's left front face is seen almost edge on, and at a high
+// resolution it is a dark line a few pixels wide down the pipe's stem (n64hub/mario-party-recomp#109, at 3840x2160);
+// at the N64's resolution it is under half a pixel. So the shadow's list draws the stem's sides no more: their
+// triangles are made G_NOOPs, in place, wherever the claw's shadow calls the list. The list is told by its commands
+// below: its vertex loads, its end, and the stem's triangles, as the game made them or as they are made here. The bore,
+// rim and bottom are drawn as before, the shadow in the pipe's mouth with them.
+namespace {
+    struct Words {
+        uint32_t offset;
+        uint32_t word0;
+        uint32_t word1;
+    };
+    constexpr Words PIPE_SHADOW[] = {
+        { 0x000, 0x0101E03C, 0x01000000 }, { 0x058, 0x0101D03A, 0x010001E0 }, { 0x0E0, 0x0101E03C, 0x010003B0 },
+        { 0x140, 0x01008010, 0x01000590 }, { 0x160, 0xDF000000, 0x00000000 },
+    };
+    constexpr Words PIPE_STEM[] = {
+        { 0x038, 0x07242628, 0x0024282A }, { 0x040, 0x072A282C, 0x002A2C2E }, { 0x048, 0x07303234, 0x00303436 },
+        { 0x050, 0x07363438, 0x0036383A }, { 0x070, 0x070C0E10, 0x000C1012 }, { 0x080, 0x071C1E20, 0x001C2022 },
+        { 0x100, 0x0716181A, 0x00161A1C }, { 0x108, 0x071E2022, 0x001E2224 },
+    };
+    constexpr uint32_t PIPE_SHADOW_BYTES = 0x168;
+    // Where the claw's shadow's draw of a part starts in the list (after mp_model_again's tag), for no_stem_shadow.
+    gpr again_from = 0;
+
+    bool pipe_shadow(uint8_t* rdram, uint32_t list) {
+        for (const Words& command : PIPE_SHADOW) {
+            gpr at = (gpr)(int32_t)(list + command.offset);
+            if (((uint32_t)MEM_W(0, at) != command.word0) || ((uint32_t)MEM_W(4, at) != command.word1)) {
+                return false;
+            }
+        }
+        for (const Words& command : PIPE_STEM) {
+            gpr at = (gpr)(int32_t)(list + command.offset);
+            uint32_t word0 = (uint32_t)MEM_W(0, at), word1 = (uint32_t)MEM_W(4, at);
+            if (((word0 != command.word0) || (word1 != command.word1)) && ((word0 != NOOP) || (word1 != NOOP))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void no_stem_shadow(uint8_t* rdram, gpr from, gpr to) {
+        uint32_t start = (uint32_t)from, end = (uint32_t)to;
+        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES)) {
+            return;
+        }
+        for (uint32_t at = start; at < end; at += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)at), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)at);
+            if (((word0 >> 24) != 0xDE) || !kseg0(word1, PIPE_SHADOW_BYTES) || !pipe_shadow(rdram, word1)) {
+                continue;
+            }
+            for (const Words& command : PIPE_STEM) {
+                gpr triangles = (gpr)(int32_t)(word1 + command.offset);
+                MEM_W(0, triangles) = NOOP;
+                MEM_W(4, triangles) = NOOP;
+            }
+        }
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
@@ -1482,45 +1547,55 @@ extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     course_load.end = (int32_t)MEM_W(0, gfx);
 }
 
-extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
-                               int32_t list_bytes) {
-    again_pushed = false;
-    course_load.valid = false;
-    if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame)) {
-        return at;
-    }
-    if ((at < list) || (((int32_t)(list + list_bytes - at) - TAG_BYTES) < (list_bytes / 4))) {
-        return at;
-    }
-    float origin[3];
-    for (int c = 0; c < 3; c++) {
-        origin[c] = element(rdram, mtx, 12 + c);
-    }
-    for (size_t i = 0; i < placed_count; i++) {
-        Placed& p = placed[i];
-        if (((p.id & ~COPY_BITS) != queued[place]) || (p.origin[0] != origin[0]) || (p.origin[1] != origin[1]) ||
-            (p.origin[2] != origin[2])) {
-            continue;
-        }
-        uint32_t id = p.id | AGAIN_ID;
-        if ((p.agains >= AGAINS) || (id == G_EX_ID_AUTO)) {
+namespace {
+    gpr again_tag(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list, int32_t list_bytes) {
+        again_pushed = false;
+        course_load.valid = false;
+        if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame)) {
             return at;
         }
-        GfxCommand enable;
-        gEXEnable(&enable);
-        MEM_W(0, at) = enable.values.word0;
-        MEM_W(4, at) = enable.values.word1;
-        at += 8;
-        p.again[p.agains++] = at;
-        group(rdram, at, id, p.keep, position_of(p.keep, turning_camera[camera_of(p.id)], p.jumped));
-        at += 16;
-        again_pushed = true;
+        if ((at < list) || (((int32_t)(list + list_bytes - at) - TAG_BYTES) < (list_bytes / 4))) {
+            return at;
+        }
+        float origin[3];
+        for (int c = 0; c < 3; c++) {
+            origin[c] = element(rdram, mtx, 12 + c);
+        }
+        for (size_t i = 0; i < placed_count; i++) {
+            Placed& p = placed[i];
+            if (((p.id & ~COPY_BITS) != queued[place]) || (p.origin[0] != origin[0]) || (p.origin[1] != origin[1]) ||
+                (p.origin[2] != origin[2])) {
+                continue;
+            }
+            uint32_t id = p.id | AGAIN_ID;
+            if ((p.agains >= AGAINS) || (id == G_EX_ID_AUTO)) {
+                return at;
+            }
+            GfxCommand enable;
+            gEXEnable(&enable);
+            MEM_W(0, at) = enable.values.word0;
+            MEM_W(4, at) = enable.values.word1;
+            at += 8;
+            p.again[p.agains++] = at;
+            group(rdram, at, id, p.keep, position_of(p.keep, turning_camera[camera_of(p.id)], p.jumped));
+            at += 16;
+            again_pushed = true;
+            return at;
+        }
         return at;
     }
+}
+
+extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
+                               int32_t list_bytes) {
+    at = again_tag(rdram, at, place, mtx, frame, list, list_bytes);
+    again_from = at;
     return at;
 }
 
 extern "C" gpr mp_model_again_pop(uint8_t* rdram, gpr at) {
+    no_stem_shadow(rdram, again_from, at);
+    again_from = 0;
     if (!again_pushed) {
         return at;
     }
