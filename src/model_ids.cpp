@@ -87,7 +87,8 @@
 //   Crane Game draws the claw's shadow on what lies under it as each of those parts again, a decal (drawn only where it
 //   lies on what was drawn there, at its depth), with the shadow's texture on it. Untagged, RT64 paired those draws by
 //   itself, and a frame between drew a part's shadow at another matrix than the part's, off it, so the decal drew
-//   nothing there: the shadow on a character under the claw was gone for a frame now and then.
+//   nothing there: the shadow on a character under the claw was gone for a frame now and then. The green pipe's is
+//   drawn as a test of depth instead of a decal (shadow_tested, below).
 //
 // The part is interpolated as RT64 interpolates a matrix it pairs by itself (decomposed, each component its own
 // choice), except where its matrix collapses what it draws (a zero determinant: a game hides a part by scaling it to 0)
@@ -1445,6 +1446,144 @@ namespace {
     }
 }
 
+// Mario Party 1's Crane Game draws the claw's shadow on what lies under the claw as each of those parts again
+// (mp_model_again below), a decal with the shadow's texture projected on it from straight above: the green pipe through
+// a list of its own, its mesh. RT64 draws a decal where its depth is within a tolerance of what was drawn there: the
+// depth it changes across one of the N64's pixels, which is large on a face seen almost edge on. So the pipe's inner
+// walls and stem, under its rim and inside the stem 11 units under its face, drew the shadow through the faces in
+// front of them, in strips a fraction of the N64's pixel wide: dark lines down the pipe at a high resolution
+// (n64hub/mario-party-recomp#109, at 3840x2160), and nothing at the N64's own. The pipe's draw again is a test of
+// depth instead (the decal's render mode with Z_CMP's ZMODE_XLU, which RT64 draws where it is nearer than what was
+// drawn there), at a projection that puts it SHADOW_NEARER nearer: the game's own, but for its depth's column, so it
+// covers the pixels the pipe covers and lies just in front of the pipe's faces, and behind whatever is in front of
+// them. The projection's floats go in the display list, which branches past them; the projection is pushed, loaded
+// (gEXMatrixFloat), popped, and the render mode set back, after the pipe's list. The pipe's list is told by its
+// commands below, and its draw again by the render mode and projection it is drawn at, the last set before it.
+namespace {
+    struct Words {
+        uint32_t offset;
+        uint32_t word0;
+        uint32_t word1;
+    };
+    // Its vertex loads, its end and its stem's triangles.
+    constexpr Words PIPE_SHADOW[] = {
+        { 0x000, 0x0101E03C, 0x01000000 }, { 0x038, 0x07242628, 0x0024282A }, { 0x040, 0x072A282C, 0x002A2C2E },
+        { 0x048, 0x07303234, 0x00303436 }, { 0x050, 0x07363438, 0x0036383A }, { 0x058, 0x0101D03A, 0x010001E0 },
+        { 0x070, 0x070C0E10, 0x000C1012 }, { 0x080, 0x071C1E20, 0x001C2022 }, { 0x0E0, 0x0101E03C, 0x010003B0 },
+        { 0x100, 0x0716181A, 0x00161A1C }, { 0x108, 0x071E2022, 0x001E2224 }, { 0x140, 0x01008010, 0x01000590 },
+        { 0x160, 0xDF000000, 0x00000000 },
+    };
+    constexpr uint32_t PIPE_SHADOW_BYTES = 0x168;
+    // gbi.h's (F3DEX2's) commands, and render mode bits, the draw is made of.
+    constexpr uint32_t G_DL = 0xDE000000;
+    constexpr uint32_t G_DL_BRANCH = 0xDE010000;
+    constexpr uint32_t SET_RENDER_MODE_WORD = 0xE200001C;
+    constexpr uint32_t G_MTX_PROJECTION_LOAD = 0xDA380007;
+    constexpr uint32_t ZMODE_MASK = 0x0C00;
+    constexpr uint32_t ZMODE_XLU = 0x0800;
+    constexpr uint32_t ZMODE_DEC = 0x0C00;
+    constexpr uint32_t Z_CMP = 0x0010;
+    // gEXMatrixFloat's parameters: as gSPMatrix's, G_MTX_PROJECTION | G_MTX_LOAD, with G_MTX_PUSH's bit turned.
+    constexpr uint8_t PROJECTION_LOAD = 0x07;
+    // How much nearer the draw is put, in the projection's depth (-1 to 1): about a unit of the Crane Game's at the
+    // pipe from its overview camera, 2,000 away, where a unit is 4.4e-5, and a tenth of one at 600; hundreds of a
+    // float's steps there, and a tenth of the pipe's wall or less.
+    constexpr float SHADOW_NEARER = 1.0f / 32768.0f;
+    // How far back from the draw the render mode and projection are looked for: the shadow's pass sets its render mode
+    // 14 commands before its first part (the pipe), its projection 7.
+    constexpr int SHADOW_REACH = 32;
+    // Commands the draw takes: gEXEnable, the render mode, the branch, the projection (8), its push, its load (2), the
+    // list, the pop and the render mode set back.
+    constexpr int SHADOW_COMMANDS = 17;
+    // The draw again's start (after mp_model_again's tag), and the display list's, for shadow_tested.
+    gpr again_from = 0;
+    gpr again_list = 0;
+    int32_t again_list_bytes = 0;
+
+    bool pipe_shadow(uint8_t* rdram, uint32_t list) {
+        for (const Words& command : PIPE_SHADOW) {
+            gpr at = (gpr)(int32_t)(list + command.offset);
+            if (((uint32_t)MEM_W(0, at) != command.word0) || ((uint32_t)MEM_W(4, at) != command.word1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The pipe's draw again, from `from` to `at`, drawn as above after `at`: where it moves the list's next command to.
+    gpr shadow_tested(uint8_t* rdram, gpr from, gpr at, gpr list, int32_t list_bytes) {
+        uint32_t start = (uint32_t)from, end = (uint32_t)at;
+        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES) || ((uint32_t)list > start) ||
+            (((int32_t)(list + list_bytes - at) - SHADOW_COMMANDS * 8) < (list_bytes / 4))) {
+            return at;
+        }
+        gpr call = 0;
+        for (uint32_t c = start; c < end; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 == G_DL) && kseg0(word1, PIPE_SHADOW_BYTES) && pipe_shadow(rdram, word1)) {
+                call = (gpr)(int32_t)c;
+                break;
+            }
+        }
+        if (call == 0) {
+            return at;
+        }
+        uint32_t mode = 0, projection = 0;
+        bool moded = false;
+        for (int i = 1; (i <= SHADOW_REACH) && ((start - 8 * i) >= (uint32_t)list) && (!moded || (projection == 0)); i++) {
+            gpr c = (gpr)(int32_t)(start - 8 * i);
+            uint32_t word0 = (uint32_t)MEM_W(0, c), word1 = (uint32_t)MEM_W(4, c);
+            if ((word0 == SET_RENDER_MODE_WORD) && !moded) {
+                mode = word1;
+                moded = true;
+            }
+            else if ((word0 == G_MTX_PROJECTION_LOAD) && (projection == 0)) {
+                projection = word1;
+            }
+        }
+        // The projection's address a physical one (segment 0), as RT64 reads it (24 bits).
+        if (!moded || ((mode & ZMODE_MASK) != ZMODE_DEC) || ((mode & Z_CMP) == 0) || (projection == 0) ||
+            (projection >= 0x01000000u) || ((projection & 7) != 0)) {
+            return at;
+        }
+        gpr matrix = (gpr)(int32_t)(0x80000000u | projection);
+        float elements[16];
+        for (int i = 0; i < 16; i++) {
+            elements[i] = element(rdram, matrix, i);
+        }
+        // A point v goes to v P (a row vector): its depth, z / w, made z / w - SHADOW_NEARER.
+        for (int r = 0; r < 4; r++) {
+            elements[r * 4 + 2] -= SHADOW_NEARER * elements[r * 4 + 3];
+        }
+        GfxCommand commands[SHADOW_COMMANDS];
+        gEXEnable(&commands[0]);
+        commands[1].values.word0 = SET_RENDER_MODE_WORD;
+        commands[1].values.word1 = (mode & ~ZMODE_MASK) | ZMODE_XLU;
+        uint32_t floats = end + 3 * 8;
+        commands[2].values.word0 = G_DL_BRANCH;
+        commands[2].values.word1 = floats + 8 * 8;
+        for (int i = 0; i < 8; i++) {
+            std::memcpy(&commands[3 + i].values.word0, &elements[i * 2], 4);
+            std::memcpy(&commands[3 + i].values.word1, &elements[i * 2 + 1], 4);
+        }
+        gEXPushProjectionMatrix(&commands[11]);
+        gEXMatrixFloat(&commands[12], floats, PROJECTION_LOAD);
+        commands[14].values.word0 = G_DL;
+        commands[14].values.word1 = (uint32_t)MEM_W(4, call);
+        gEXPopProjectionMatrix(&commands[15]);
+        commands[16].values.word0 = SET_RENDER_MODE_WORD;
+        commands[16].values.word1 = mode;
+        MEM_W(0, call) = NOOP;
+        MEM_W(4, call) = NOOP;
+        for (const GfxCommand& command : commands) {
+            MEM_W(0, at) = command.values.word0;
+            MEM_W(4, at) = command.values.word1;
+            at += 8;
+        }
+        return at;
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
@@ -1482,45 +1621,57 @@ extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     course_load.end = (int32_t)MEM_W(0, gfx);
 }
 
-extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
-                               int32_t list_bytes) {
-    again_pushed = false;
-    course_load.valid = false;
-    if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame)) {
-        return at;
-    }
-    if ((at < list) || (((int32_t)(list + list_bytes - at) - TAG_BYTES) < (list_bytes / 4))) {
-        return at;
-    }
-    float origin[3];
-    for (int c = 0; c < 3; c++) {
-        origin[c] = element(rdram, mtx, 12 + c);
-    }
-    for (size_t i = 0; i < placed_count; i++) {
-        Placed& p = placed[i];
-        if (((p.id & ~COPY_BITS) != queued[place]) || (p.origin[0] != origin[0]) || (p.origin[1] != origin[1]) ||
-            (p.origin[2] != origin[2])) {
-            continue;
-        }
-        uint32_t id = p.id | AGAIN_ID;
-        if ((p.agains >= AGAINS) || (id == G_EX_ID_AUTO)) {
+namespace {
+    gpr again_tag(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list, int32_t list_bytes) {
+        again_pushed = false;
+        course_load.valid = false;
+        if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame)) {
             return at;
         }
-        GfxCommand enable;
-        gEXEnable(&enable);
-        MEM_W(0, at) = enable.values.word0;
-        MEM_W(4, at) = enable.values.word1;
-        at += 8;
-        p.again[p.agains++] = at;
-        group(rdram, at, id, p.keep, position_of(p.keep, turning_camera[camera_of(p.id)], p.jumped));
-        at += 16;
-        again_pushed = true;
+        if ((at < list) || (((int32_t)(list + list_bytes - at) - TAG_BYTES) < (list_bytes / 4))) {
+            return at;
+        }
+        float origin[3];
+        for (int c = 0; c < 3; c++) {
+            origin[c] = element(rdram, mtx, 12 + c);
+        }
+        for (size_t i = 0; i < placed_count; i++) {
+            Placed& p = placed[i];
+            if (((p.id & ~COPY_BITS) != queued[place]) || (p.origin[0] != origin[0]) || (p.origin[1] != origin[1]) ||
+                (p.origin[2] != origin[2])) {
+                continue;
+            }
+            uint32_t id = p.id | AGAIN_ID;
+            if ((p.agains >= AGAINS) || (id == G_EX_ID_AUTO)) {
+                return at;
+            }
+            GfxCommand enable;
+            gEXEnable(&enable);
+            MEM_W(0, at) = enable.values.word0;
+            MEM_W(4, at) = enable.values.word1;
+            at += 8;
+            p.again[p.agains++] = at;
+            group(rdram, at, id, p.keep, position_of(p.keep, turning_camera[camera_of(p.id)], p.jumped));
+            at += 16;
+            again_pushed = true;
+            return at;
+        }
         return at;
     }
+}
+
+extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
+                               int32_t list_bytes) {
+    at = again_tag(rdram, at, place, mtx, frame, list, list_bytes);
+    again_from = at;
+    again_list = list;
+    again_list_bytes = list_bytes;
     return at;
 }
 
 extern "C" gpr mp_model_again_pop(uint8_t* rdram, gpr at) {
+    at = shadow_tested(rdram, again_from, at, again_list, again_list_bytes);
+    again_from = 0;
     if (!again_pushed) {
         return at;
     }
