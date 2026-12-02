@@ -17,6 +17,18 @@
 // top and left are where the texture's memory starts. A tile that starts inside its sheet (its SetTileSize's first
 // texel not 0) is clamped the same way, its triangles' coordinates the sheet's.
 //
+// A texture too big for TMEM is drawn in pieces, one picture: Mario Party 3's RESULTS rank boxes are 64x48, drawn as
+// a top half (its tile rows 0 to 24, its coordinates to row 24.0) and a bottom half (rows 24 to 47, from 24.0). The
+// top half's coordinates end on an edge between two texels like a sheet's picture's do, but the row past it is the
+// same picture's, the bottom half's first, and clamped there the top half's last half texel no longer blended into
+// it: a hard line across each box where the halves meet. So an edge another piece of the same texture starts at (its
+// tile's first texel there, its least coordinate on it) is a join, not clamped: an axis already clamped there is given
+// the game's last texel back, wherever the commands are now. Mario Party 3's model loader builds each part's display
+// list in one place and copies it to the part's own memory before it builds the next (the top half and the bottom
+// half are two parts), so a game's hook calls mp_model_tiles_copied where it copies, and a clamped tile is followed
+// to its copy. A command no longer holding what was written to it (written over, the copy not reported) is left alone.
+// The castle's windows keep their clamp: no piece starts at the row under them.
+//
 // A sheet's pictures may also share a batch, so its tile can't be clamped under one of them. So a triangle whose
 // coordinates end in a line of its texture that is clear across it (alpha 0), the line past it seen, has its vertices
 // past that line's start moved onto it (clear_edges): the filter then reaches the clear line at the triangle's edge.
@@ -77,6 +89,7 @@ namespace {
         int32_t last_s = 0, last_t = 0;     // loaded alone starts past the sheet's own first texel)
         bool clamp_s = false, clamp_t = false;
         int32_t reach_s = 0, reach_t = 0;   // the furthest its batches' coordinates go (10.5)
+        int32_t least_s = 0, least_t = 0;   // and the least
         bool any = false;
         uint32_t format = 0;                // its SetTile's first word (format, size) and its palette
         uint32_t palette = 0;
@@ -115,6 +128,58 @@ namespace {
             return last;
         }
         return edge - 1;
+    }
+
+    // A tile clamped at an edge (its SetTileSize command, where it is now, and the words written to it), and the last
+    // texels the game gave it, to put back if a piece of its texture turns out to start at that edge.
+    struct Clamped {
+        gpr size = 0;
+        gpr id = 0;
+        uint32_t format = 0;
+        uint32_t w0 = 0, w1 = 0;
+        int32_t last[2] = {0, 0};       // s, t: the game's last texel
+        int32_t edge[2] = {0, 0};       // the edge clamped at, 0 if not
+    };
+    // A piece of a texture drawn from an edge inside it: its tile's first texel there, its coordinates from it.
+    struct Start {
+        gpr id = 0;
+        uint32_t format = 0;
+        int axis = 0;
+        int32_t edge = 0;
+    };
+    constexpr int KEPT = 64;
+    Clamped clamped[KEPT];
+    Start starts[KEPT];
+    int next_clamped = 0, next_start = 0;
+
+    bool starts_at(gpr id, uint32_t format, int axis, int32_t edge) {
+        for (const Start& start : starts) {
+            if (start.edge == edge && start.edge != 0 && start.id == id && start.format == format && start.axis == axis) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The edge an axis's least coordinate (10.5) starts on, where it is the tile's first texel too, or 0.
+    int32_t start_edge(int32_t least, int32_t first) {
+        int32_t edge = (least + 16) >> 5;
+        if (edge < 1 || edge != first || least - edge * 32 > SHORT_OF_EDGE || edge * 32 - least > SHORT_OF_EDGE) {
+            return 0;
+        }
+        return edge;
+    }
+
+    // A clamped tile's axis given back its last texel, if its command still holds what was written to it.
+    void unclamp(uint8_t* rdram, Clamped& c, int axis) {
+        if (!in_rdram(c.size, 8) || (uint32_t)MEM_W(0, c.size) != c.w0 || (uint32_t)MEM_W(4, c.size) != c.w1) {
+            c.edge[axis] = 0;
+            return;
+        }
+        int shift = axis == 0 ? 12 : 0;
+        c.w1 = (c.w1 & ~(0xFFFu << shift)) | ((uint32_t)(c.last[axis] << 2) << shift);
+        MEM_W(4, c.size) = (int32_t)c.w1;
+        c.edge[axis] = 0;
     }
 
     // Whether a texel of the tracked tile's texture is seen: 1 if it is (alpha above 0), 0 if it is clear, -1 if its
@@ -364,11 +429,80 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         if (!tile.any || t > tile.reach_t) {
             tile.reach_t = t;
         }
+        if (!tile.any || s < tile.least_s) {
+            tile.least_s = s;
+        }
+        if (!tile.any || t < tile.least_t) {
+            tile.least_t = t;
+        }
         tile.any = true;
     }
 
-    int32_t last_s = clamped_last(tile.clamp_s, tile.reach_s, tile.first_s, tile.last_s);
-    int32_t last_t = clamped_last(tile.clamp_t, tile.reach_t, tile.first_t, tile.last_t);
-    uint32_t w1 = (uint32_t)MEM_W(4, tile.size);
-    MEM_W(4, tile.size) = (int32_t)((w1 & 0xFF000000) | ((uint32_t)(last_s << 2) << 12) | (uint32_t)(last_t << 2));
+    // An edge a piece of the texture starts at is a join of two pieces of one picture, not clamped: an axis clamped
+    // there already is given its last texel back, and one reaching it isn't clamped.
+    int32_t first[2] = {tile.first_s, tile.first_t}, least[2] = {tile.least_s, tile.least_t};
+    for (int axis = 0; axis < 2; axis++) {
+        int32_t edge = start_edge(least[axis], first[axis]);
+        if (edge == 0) {
+            continue;
+        }
+        if (!starts_at(tile.id, tile.format, axis, edge)) {
+            starts[next_start] = Start{tile.id, tile.format, axis, edge};
+            next_start = (next_start + 1) % KEPT;
+        }
+        for (Clamped& c : clamped) {
+            if (c.edge[axis] == edge && c.id == tile.id && c.format == tile.format && c.size != tile.size) {
+                unclamp(rdram, c, axis);
+            }
+        }
+    }
+    int32_t last[2] = {
+        clamped_last(tile.clamp_s, tile.reach_s, tile.first_s, tile.last_s),
+        clamped_last(tile.clamp_t, tile.reach_t, tile.first_t, tile.last_t),
+    };
+    int32_t own_last[2] = {tile.last_s, tile.last_t};
+    for (int axis = 0; axis < 2; axis++) {
+        if (last[axis] != own_last[axis] && starts_at(tile.id, tile.format, axis, last[axis] + 1)) {
+            last[axis] = own_last[axis];
+        }
+    }
+    uint32_t w1 = ((uint32_t)MEM_W(4, tile.size) & 0xFF000000) | ((uint32_t)(last[0] << 2) << 12) | (uint32_t)(last[1] << 2);
+    MEM_W(4, tile.size) = (int32_t)w1;
+
+    // The tile kept with the edges it is clamped at, while its command may yet be given its last texels back.
+    Clamped* kept = nullptr;
+    for (Clamped& c : clamped) {
+        if (c.size == tile.size) {
+            kept = &c;
+        }
+    }
+    bool any_clamped = last[0] != own_last[0] || last[1] != own_last[1];
+    if (kept == nullptr && any_clamped) {
+        kept = &clamped[next_clamped];
+        next_clamped = (next_clamped + 1) % KEPT;
+    }
+    if (kept != nullptr) {
+        *kept = Clamped();
+        if (any_clamped) {
+            kept->size = tile.size;
+            kept->id = tile.id;
+            kept->format = tile.format;
+            kept->w0 = (uint32_t)MEM_W(0, tile.size);
+            kept->w1 = w1;
+            for (int axis = 0; axis < 2; axis++) {
+                kept->last[axis] = own_last[axis];
+                kept->edge[axis] = last[axis] != own_last[axis] ? last[axis] + 1 : 0;
+            }
+        }
+    }
+}
+
+// The builder's commands copied from where it wrote them (from, size bytes) to where they are drawn from (to): a
+// game's hook calls it where its model loader copies a part's display list out of the list it builds parts in.
+extern "C" void mp_model_tiles_copied(uint8_t* rdram, gpr from, gpr to, gpr size) {
+    for (Clamped& c : clamped) {
+        if (c.size != 0 && (uint32_t)c.size >= (uint32_t)from && (uint32_t)c.size - (uint32_t)from < (uint32_t)size) {
+            c.size = to + (c.size - from);
+        }
+    }
 }
