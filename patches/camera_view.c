@@ -50,8 +50,13 @@
 //   (gEXSetScissor, gEXViewport), is drawn in a pass of its own instead (new_pass), which RT64 widens with that scissor:
 //   after the triangle, three of Mario Party 2's Shell Shocked's four quarters, and its winner's view, drew their floors
 //   black with coloured dashes in place of the checks, at 4:3 as wider, only the first quarter's right. Its scissor's
-//   edges are origins (split_edge), which such a pass, not fitted to 4:3, draws where a fitted one does. A scene whose 3D
-//   in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
+//   edges are origins (split_edge). A half (split_half) draws the triangle in its pass first, so that RT64 fits both
+//   halves' passes to 4:3, as it fits the last piece's, with the HUD drawn after it: while the HUD placement is
+//   narrower than the window (16:9 in a 21:9 window), an origin's edge is nearer the window's centre in a fitted pass
+//   than in another, and Desert Dash's left half, alone in its pass, reached the window's left edge while its right
+//   half stopped at 16:9's right edge. A quarter draws none: Shell Shocked's, with the triangle in their own passes,
+//   drew their floors black with coloured dashes again, and stopped at 16:9's sides, short of the window's. A scene
+//   whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
 //   (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing there: Mario Party's
 //   Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on down through the
 //   podiums they rise from, past the podiums' feet at that edge, to the screen's last line.
@@ -368,14 +373,21 @@ static f32 split_times(void) {
 // in its pass of its own (new_pass), a half's scissor, 0.67 as wide as high, had its edge at the screen's middle stay
 // there, and Handcar Havoc's, 16 short of it, which at 16:9 is 21 of a 4:3 picture's pixels short of the window's
 // centre, stopped 28 short. An origin is the same in either, while the HUD placement is the window's (Expand, or 16:9
-// in a 16:9 window); under a narrower one RT64 draws origins nearer the centre, and an edge from one, off the screen's
-// middle, is still where it should be in a pass not fitted to 4:3 (a half's), but not in a fitted one (a quarter's).
+// in a 16:9 window); under a narrower one RT64 draws origins nearer the centre in a fitted pass, the window's sides'
+// at the HUD's, and a half's pass is fitted (camera_view_split_scissor), so its outer edge is at the HUD's side and an
+// edge off the screen's middle is a little nearer the centre than across the window; a quarter's is not, and reaches
+// the window's side.
 static u16 split_edge(s32 x, f32 times) {
     f32 across = 0.5f + (right_edge(x) - SCREEN_W / 2) * times / (SCREEN_H * mp_aspect_ratio());
     s32 origin = (s32)(across * G_EX_ORIGIN_RIGHT + 0.5f);
 
     return (u16)((origin < G_EX_ORIGIN_LEFT) ? G_EX_ORIGIN_LEFT :
                  (origin > G_EX_ORIGIN_RIGHT) ? G_EX_ORIGIN_RIGHT : origin);
+}
+
+// Whether a piece of a split screen is a half, from the screen's top to its bottom (or the border's), not a quarter.
+static s32 split_half(s32 top, s32 bottom) {
+    return (top <= BORDER_TOP) && (bottom >= BORDER_BOTTOM);
 }
 
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
@@ -391,6 +403,9 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     right_origin = split_edge(right, times);
     spanning = FALSE;
     new_pass(gfx);
+    if (split_half(top, bottom)) {
+        split_whole(gfx);
+    }
     gEXEnable((*gfx)++);
     gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, 0, top, 0, bottom);
     keep_wipe(left, top, right, bottom, left_origin, 0, right_origin, 0, top, bottom);
