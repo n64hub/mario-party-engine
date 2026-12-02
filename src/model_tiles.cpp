@@ -284,6 +284,25 @@ namespace {
 // At the builder's start: where the batch's commands start, and whether the tile tracked is still the stream's.
 extern "C" void mp_model_tiles_start(uint8_t* rdram, gpr head, gpr texture) {
     batch_start = (gpr)(int32_t)MEM_W(0, head);
+    {
+        static gpr last_size = 0; static uint32_t last_w[4];
+        fprintf(stderr, "MT start head=%08X tex=%08X", (uint32_t)batch_start, (uint32_t)texture);
+        if (in_rdram(texture, 0x30)) {
+            for (int i = 0; i < 0x30; i += 4) fprintf(stderr, " %08X", (uint32_t)MEM_W(i, texture));
+        }
+        fprintf(stderr, "\n");
+        if (tile.size != 0 && tile.size != last_size && in_rdram(tile.size - 8, 16)) {
+            last_size = tile.size;
+            for (int i = 0; i < 4; i++) last_w[i] = (uint32_t)MEM_W(-8 + 4 * i, tile.size);
+            int found = 0;
+            for (uint32_t a = 0x80000000u; a < 0x80800000u - 16 && found < 6; a += 8) {
+                gpr g = (gpr)(int32_t)a;
+                if ((uint32_t)MEM_W(8, g) == last_w[2] && (uint32_t)MEM_W(12, g) == last_w[3] && (uint32_t)MEM_W(0, g) == last_w[0] && (uint32_t)MEM_W(4, g) == last_w[1]) {
+                    fprintf(stderr, "MT  copy of %08X at %08X\n", (uint32_t)tile.size, a + 8); found++;
+                }
+            }
+        }
+    }
     if (tile.size != 0 && texture != tile.id) {
         tile.size = 0;
     }
