@@ -51,11 +51,12 @@
 //   after the triangle, three of Mario Party 2's Shell Shocked's four quarters, and its winner's view, drew their floors
 //   black with coloured dashes in place of the checks, at 4:3 as wider, only the first quarter's right. Its scissor's
 //   edges are origins (split_edge). A half (split_half) draws the triangle in its pass first, so that RT64 fits both
-//   halves' passes to 4:3, as it fits the last piece's, with the HUD drawn after it: while the HUD placement is narrower
-//   than the window (16:9 in a 21:9 window), an origin's edge is nearer the window's centre in a fitted pass than in
-//   another, and Desert Dash's left half, alone in its pass, reached the window's left edge while its right half
-//   stopped at 16:9's right edge. A quarter draws none: Shell Shocked's, with the triangle in their own passes, drew
-//   their floors black with coloured dashes again, and stopped at 16:9's sides, short of the window's. A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
+//   halves' passes to 4:3, as it fits the last piece's, with the HUD drawn after it: while the HUD placement is
+//   narrower than the window (16:9 in a 21:9 window), an origin's edge is nearer the window's centre in a fitted pass
+//   than in another, and Desert Dash's left half, alone in its pass, reached the window's left edge while its right
+//   half stopped at 16:9's right edge. A quarter draws none: Shell Shocked's, with the triangle in their own passes,
+//   drew their floors black with coloured dashes again, and stopped at 16:9's sides, short of the window's. A scene
+//   whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
 //   (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing there: Mario Party's
 //   Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on down through the
 //   podiums they rise from, past the podiums' feet at that edge, to the screen's last line.
