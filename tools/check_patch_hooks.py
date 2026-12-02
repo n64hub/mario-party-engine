@@ -10,7 +10,7 @@ with the option at High Detail. Such a hook goes into the patch itself, or the p
 
 It reads the game's us.toml (every *.toml at its root with a [patches] table), the game's patches/*.c and this
 engine's patches/*.c, the engine's names resolved by the game's patches/*.h #defines (engine_names.h), and exits 1
-naming each function both hooked and replaced. Each game's CI runs it (tools/ci/check_repo.py).
+naming each function both hooked and replaced. Each game's CI runs it in its build job, after the submodules.
 """
 import re
 import sys
