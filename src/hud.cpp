@@ -82,7 +82,12 @@
 //   line across it at each join). As the bubble grows open, the game rounds each strip's height to whole lines, so a
 //   strip's texture coordinates at its bottom edge miss the next one's first row by up to a texel, and the outline was
 //   cut, thinner or thicker, at each join: there, the join starts where the strip above's coordinates go and steps to
-//   the next one's at its bottom edge. To make room, its commands drop their syncs (RT64 has no use for them) and each
+//   the next one's at its bottom edge. A sprite's first strip joins the one under it while it is a texel tall or more,
+//   cut short at the top of the screen or not, and is left out where its join covers it: Mario Party 3's Parasol
+//   Plummet scrolls its wall up past the top of the screen in strips of 6 rows, and in the frames its top strip was cut
+//   to a row or two it went unjoined, the strip under it started a texel higher, and RT64 paired that strip with none
+//   of the frame before's, so the frames between left a row of the black behind the wall showing near the top of the
+//   screen. To make room, its commands drop their syncs (RT64 has no use for them) and each
 //   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
 //   not fit in their own place is left as it was.
 //   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
@@ -941,14 +946,16 @@ namespace {
     }
 
     // Whether strip is drawn from rows of its texture a LoadTile put in TMEM, its tile those rows and its texture
-    // coordinates the texture's, at least four rows, so a join can load four rows in their place.
-    bool whole_rows(const Strip& strip) {
+    // coordinates the texture's, at least four rows, so a join can load four rows in their place. A cut one (the
+    // first of a sprite's strips, which the game may have cut at the screen's top edge) may load fewer, the strip
+    // under it holding four in the same tile, and its texture coordinates may start anywhere in its rows.
+    bool whole_rows(const Strip& strip, bool cut = false) {
         int32_t first = first_row(strip.load);
         int32_t last = last_row(strip.load);
         return ((strip.load.w0 >> 24) == 0xF4) && (strip.image.w0 != 0) && (strip.load_tile.w0 != 0) &&
-               (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + 3) && (first_row(strip.size) == first) &&
-               (last_row(strip.size) == last) && loaded_columns(strip) &&
-               (strip.t == first * TEXEL);
+               (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + (cut ? 0 : 3)) &&
+               (first_row(strip.size) == first) && (last_row(strip.size) == last) && loaded_columns(strip) &&
+               (cut ? ((strip.t >= first * TEXEL) && (strip.t < (last + 1) * TEXEL)) : (strip.t == first * TEXEL));
     }
 
     // The bits of one texel of a tile setting's (a SetTile's) and the bytes one of its rows takes in TMEM (its line, in
@@ -993,11 +1000,12 @@ namespace {
 
     // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
     // LoadBlock from an image set at each one's first row, a's image as many rows on as a has, and whether a join of
-    // the two can load the four rows each side of it.
-    bool next_rows(const Strip& a, const Strip& b) {
-        if (whole_rows(a) && whole_rows(b)) {
+    // the two can load the four rows each side of it. A cut a (whole_rows) goes on to b if b is at least two rows
+    // into the texture, so the join's four rows start in it.
+    bool next_rows(const Strip& a, const Strip& b, bool cut) {
+        if (whole_rows(a, cut) && whole_rows(b)) {
             return same(a.image, b.image) && (columns(a.load) == columns(b.load)) &&
-                   (last_row(a.load) + 1 == first_row(b.load));
+                   (last_row(a.load) + 1 == first_row(b.load)) && (first_row(b.load) >= 2);
         }
         if (!block_rows(a) || !block_rows(b)) {
             return false;
@@ -1051,7 +1059,11 @@ namespace {
     // within a texel of b's first row (join_miss), and the join starts in the texture no more than two rows above it,
     // so the four rows it loads cover it. At a scale not whole lines a texel, only a join on a line's top is drawn: one
     // part way down a line (a sprite growing through it) would start each rectangle's rows from the line above.
-    int32_t join_height(const Strip& a, const Strip& b) {
+    // A strip with no join above it (the first) joins the next while it is at least a texel tall, the join drawing
+    // the rest of it, and may be one the game cut at the screen's top edge (whole_rows): left out, the strip under it
+    // started a texel higher in the game frames it was the first, and RT64 paired it with nothing as it changed size
+    // and stepped while the strips below it moved (see the header).
+    int32_t join_height(const Strip& a, const Strip& b, int32_t above) {
         if ((a.tile != b.tile) || (a.xl != b.xl) || (a.xh != b.xh) || (a.yh != b.yl) || (a.s != b.s) ||
             (a.dsdx != b.dsdx) || (a.dtdy != b.dtdy) || (a.dtdy <= 0) || (a.dtdy > 2 * STEP_ONE)) {
             return 0;
@@ -1060,9 +1072,10 @@ namespace {
         if ((((4 * STEP_ONE) % a.dtdy != 0) || (a.dtdy > STEP_ONE)) && (b.yl % 4 != 0)) {
             return 0;
         }
-        if (((a.yh - a.yl) <= 2 * height) || ((b.yh - b.yl) <= 2 * height) ||
+        bool first = (above == 0);
+        if ((first ? ((a.yh - a.yl) < height) : ((a.yh - a.yl) <= 2 * height)) || ((b.yh - b.yl) <= 2 * height) ||
             (std::abs(join_miss(a, b)) > TEXEL * 128) || !same(a.load_tile, b.load_tile) ||
-            !same(a.own_tile, b.own_tile) || !next_rows(a, b)) {
+            !same(a.own_tile, b.own_tile) || !next_rows(a, b, first)) {
             return 0;
         }
         int32_t top = join_top(a, b, height);
@@ -1205,7 +1218,7 @@ namespace {
         std::vector<int32_t> joins(strips.size(), 0);
         bool any = false;
         for (size_t k = 0; k + 1 < strips.size(); k++) {
-            joins[k] = join_height(strips[k], strips[k + 1]);
+            joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
         }
         if (!any) {
@@ -1250,9 +1263,11 @@ namespace {
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
             const Command& coords = commands[i + 1];
-            out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(strip.yh - below), (c.w1 & ~0xFFFu) | (uint32_t)(strip.yl + above)});
-            out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(strip.t + texels_down(above, strip.dtdy))});
-            out.push_back(commands[i + 2]);
+            if ((strip.yh - below) > (strip.yl + above)) {
+                out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(strip.yh - below), (c.w1 & ~0xFFFu) | (uint32_t)(strip.yl + above)});
+                out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(strip.t + texels_down(above, strip.dtdy))});
+                out.push_back(commands[i + 2]);
+            }
             if (below != 0) {
                 const Strip& under = strips[next + 1];
                 int32_t row = under.t / TEXEL;
