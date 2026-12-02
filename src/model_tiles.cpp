@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 
 #include "recomp.h"
 
@@ -306,6 +307,8 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
             image = rdram_address(w1);
         } else if (op == G_LOADBLOCK || op == G_LOADTILE) {
             texels = image;
+            fprintf(stderr, "MT load %s img=%08X %08X %08X
+", op == G_LOADTILE ? "tile" : "block", (uint32_t)image, w0, w1);
             block = op == G_LOADBLOCK;
         } else if (op == G_LOADTLUT) {
             palette = image;
@@ -369,6 +372,25 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
 
     int32_t last_s = clamped_last(tile.clamp_s, tile.reach_s, tile.first_s, tile.last_s);
     int32_t last_t = clamped_last(tile.clamp_t, tile.reach_t, tile.first_t, tile.last_t);
+    {
+        int32_t x0 = INT32_MAX, x1 = INT32_MIN, y0 = INT32_MAX, y1 = INT32_MIN, z0 = INT32_MAX, z1 = INT32_MIN;
+        int32_t smin = INT32_MAX, tmin = INT32_MAX;
+        for (int32_t i = 0; i < loaded; i++) {
+            gpr at = vertices + i * 16;
+            int32_t x = MEM_H(0, at), y = MEM_H(2, at), z = MEM_H(4, at);
+            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); z0 = std::min(z0, z); z1 = std::max(z1, z);
+            smin = std::min(smin, (int32_t)MEM_H(8, at)); tmin = std::min(tmin, (int32_t)MEM_H(10, at));
+        }
+        fprintf(stderr, "MT batch id=%08X texels=%08X size=%08X fmt=%08X first=%d,%d last=%d,%d clamp=%d,%d reach=%d,%d min=%d,%d -> %d,%d n=%d vtx=%08X xyz=[%d..%d,%d..%d,%d..%d]
+",
+            (uint32_t)tile.id, (uint32_t)tile.texels, (uint32_t)tile.size, tile.format, tile.first_s, tile.first_t, tile.last_s, tile.last_t,
+            tile.clamp_s, tile.clamp_t, tile.reach_s, tile.reach_t, smin, tmin, last_s, last_t, loaded, (uint32_t)vertices, x0, x1, y0, y1, z0, z1);
+        for (int32_t i = 0; i < loaded && i < 8; i++) {
+            gpr at = vertices + i * 16;
+            fprintf(stderr, "MT  v%d %d %d %d st %d %d
+", i, MEM_H(0, at), MEM_H(2, at), MEM_H(4, at), MEM_H(8, at), MEM_H(10, at));
+        }
+    }
     uint32_t w1 = (uint32_t)MEM_W(4, tile.size);
     MEM_W(4, tile.size) = (int32_t)((w1 & 0xFF000000) | ((uint32_t)(last_s << 2) << 12) | (uint32_t)(last_t << 2));
 }
