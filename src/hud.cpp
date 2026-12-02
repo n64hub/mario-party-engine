@@ -235,6 +235,14 @@
 //   holds whatever TMEM had there: Mario Party 3's Chance Time machine, 172 pixels wide in strips of 4 rows of 8-bit
 //   colour indices, each tile 5 rows tall, had a magenta line across it at every strip's bottom as it dropped in. Cut
 //   to its rows, the tile clamps there (a tile with no mask is clamped), so that line is filtered with its own row.
+// - mp_hud_spanned_start and mp_hud_spanned_end, from the same hooks, for a picture whose strips load rows their
+//   rectangles stop short of: every tile in the span that clamps in t, sized (SetTileSize) past the last row its
+//   texture rectangles reach (from t, by dtdy, to each one's bottom edge), is cut to that row. The console filters a
+//   rectangle's last line at a texel a pixel and so stops short of the row under the rectangle's bottom edge, but at a
+//   higher resolution RT64 samples lines nearer that edge and filters them with the row under it, which the picture
+//   didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip from row 15 to 30 and draws it
+//   to row 27.5, so above 320x240 a dashed green line ran across the canopy and the background behind it in both
+//   halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the tile clamps there.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -2095,5 +2103,103 @@ extern "C" void mp_hud_loaded_end(uint8_t* rdram) {
                 break;
             }
         }
+    }
+}
+
+namespace {
+    // A picture the game draws in strips whose rectangles stop short of the rows it loaded (mp_hud_spanned_start and
+    // mp_hud_spanned_end): the address of the display list's pointer it draws through, and where its commands start,
+    // 0 for none.
+    gpr spanned_gfx = 0;
+    gpr spanned_start = 0;
+
+    // The most commands of a picture mp_hud_spanned_end looks at.
+    constexpr int SPANNED_COMMANDS = 16384;
+
+    // A row in texture coordinates, of 1/4096ths (t's 1/32 times a line's 1/4 times dtdy's 1/1024), rounded down.
+    int64_t spanned_row(int64_t t) {
+        return (t >= 0) ? (t / 4096) : -((-t + 4095) / 4096);
+    }
+}
+
+extern "C" void mp_hud_spanned_start(uint8_t* rdram, gpr gfx) {
+    spanned_gfx = gfx;
+    spanned_start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
+    gpr start = spanned_start;
+    gpr end = (spanned_gfx != 0) ? (gpr)(int32_t)MEM_W(0, spanned_gfx) : 0;
+    spanned_gfx = 0;
+    spanned_start = 0;
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > SPANNED_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in t (a clamp
+    // bit or no mask), and for each SetTileSize the last row its rectangles span: INT64_MIN for none drawn yet,
+    // INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
+    int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+    bool clamps[8] = {};
+    std::unordered_map<int, int64_t> reach;
+    for (int i = 0; i < count; i++) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        switch (w0 >> 24) {
+            case 0xF5: {
+                uint32_t tile = (w1 >> 24) & 7;
+                clamps[tile] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                break;
+            }
+            case 0xF4:
+                size_at[(w1 >> 24) & 7] = -1;
+                break;
+            case 0xF2: {
+                uint32_t tile = (w1 >> 24) & 7;
+                size_at[tile] = i;
+                reach[i] = INT64_MIN;
+                break;
+            }
+            case 0xE4:
+            case 0xE5: {
+                uint32_t tile = (w1 >> 24) & 7;
+                int at = size_at[tile];
+                if (at < 0) {
+                    break;
+                }
+                int64_t& last = reach[at];
+                if (((w0 >> 24) != 0xE4) || !clamps[tile] || (i + 2 >= count) ||
+                    (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
+                    (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
+                    last = INT64_MAX;
+                    break;
+                }
+                int64_t uly = w1 & 0xFFF, lry = w0 & 0xFFF;
+                int64_t t = (int16_t)((uint32_t)MEM_W((i + 1) * 8 + 4, start) & 0xFFFF);
+                int64_t dtdy = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) & 0xFFFF);
+                if ((dtdy < 0) || (lry < uly)) {
+                    last = INT64_MAX;
+                    break;
+                }
+                // The rows from t to where the rectangle's bottom edge reaches, its last the one that edge is in (or
+                // the one above, where it falls on a row's top).
+                int64_t bottom = t * 128 + (lry - uly) * dtdy;
+                int64_t row = (bottom > t * 128) ? spanned_row(bottom - 1) : spanned_row(t * 128);
+                last = std::max(last, row);
+                break;
+            }
+        }
+    }
+    for (const auto& [at, last] : reach) {
+        if ((last == INT64_MIN) || (last == INT64_MAX)) {
+            continue;
+        }
+        uint32_t w1 = (uint32_t)MEM_W(at * 8 + 4, start);
+        int64_t ult = ((uint32_t)MEM_W(at * 8, start) & 0xFFF) >> 2;
+        int64_t lrt = (w1 & 0xFFF) >> 2;
+        if ((last >= lrt) || (last < ult)) {
+            continue;
+        }
+        MEM_W(at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | ((uint32_t)last << 2));
     }
 }
