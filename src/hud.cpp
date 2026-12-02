@@ -2181,6 +2181,12 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                     last = INT64_MAX;
                     break;
                 }
+                // A rectangle with no height draws nothing, whatever its t says: one cut to the screen's top edge
+                // (uly = lry = 0) comes with a t far past the picture's rows, and counting it would keep the tile
+                // whole.
+                if (lry == uly) {
+                    break;
+                }
                 // The rows from t to where the rectangle's bottom edge reaches, its last the one that edge is in (or
                 // the one above, where it falls on a row's top).
                 int64_t bottom = t * 128 + (lry - uly) * dtdy;
