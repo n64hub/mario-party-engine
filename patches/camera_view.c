@@ -55,8 +55,8 @@
 //   right. A quarter draws none (Shell Shocked's, with the triangle in their own passes, drew their floors black with
 //   coloured dashes again): as wide for its height as the screen, its pass is fitted without it. While the HUD
 //   placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass is at the HUD's
-//   side, not the window's, so a fitted piece's scissor has its edges from the window's centre instead
-//   (split_centre_x), and reaches the window's sides as a screen's 3D does; another's edges are origins (split_edge).
+//   side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the window's centre
+//   instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are origins (split_edge).
 //   A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
 //   (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing there: Mario Party's
 //   Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on down through the
@@ -378,8 +378,8 @@ static f32 split_times(void) {
 // there, and Handcar Havoc's, 16 short of it, which at 16:9 is 21 of a 4:3 picture's pixels short of the window's
 // centre, stopped 28 short. An origin is the same in either, while the HUD placement is the window's (Expand, or 16:9
 // in a 16:9 window); under a narrower one RT64 draws origins nearer the centre in a fitted pass, the window's sides'
-// at the HUD's, so a piece in a fitted pass has its edges from the centre (split_centre_x), and only one in a pass
-// that is not has them here.
+// at the HUD's, so a piece in a fitted pass has its outer edges from the centre (split_centre_x), its others here,
+// as has every edge of one in a pass that is not.
 static u16 split_edge(s32 x, f32 times) {
     f32 across = 0.5f + (right_edge(x) - SCREEN_W / 2) * times / (SCREEN_H * mp_aspect_ratio());
     s32 origin = (s32)(across * G_EX_ORIGIN_RIGHT + 0.5f);
@@ -415,7 +415,7 @@ static s32 split_fitted_pass(s32 left, s32 top, s32 right, s32 bottom) {
     return (bottom > top) && (ratio > 0.9f) && (ratio < 1.1f);
 }
 
-// An edge of a split screen's piece in a pass RT64 fits to 4:3, as gEXSetScissor takes it, from the window's centre
+// An outer edge of a split screen's piece in a pass RT64 fits to 4:3, as gEXSetScissor takes it, from the window's centre
 // (G_EX_ORIGIN_CENTER): as far from the screen's middle as the edge is, times how much wider than 4:3 the pieces are
 // drawn. RT64 draws an x in a fitted pass that much nearer the centre, so the edge lands as far across the window as it
 // is across the screen, whatever the HUD placement; an origin's edge there is at the HUD's side (split_edge). A
@@ -446,14 +446,19 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     }
     times = split_times();
     fitted = split_fitted_pass(left, top, right, bottom);
-    if (fitted) {
+    left_origin = split_edge(left, times);
+    right_origin = split_edge(right, times);
+    // An edge inside the screen keeps its origin, which a fitted pass draws only a fraction of a pixel nearer the centre
+    // there, and which RT64 snaps away from the centre where one from the centre is snapped toward the left: a quarter's
+    // edge a pixel right of the middle, from the centre, started the right quarters 5 pixels further left at 2340x1234,
+    // the black line between the quarters 7 pixels wide in place of 12.
+    if (fitted && (left == 0)) {
         left_origin = G_EX_ORIGIN_CENTER;
-        right_origin = G_EX_ORIGIN_CENTER;
         left_x = split_centre_x(left, times);
+    }
+    if (fitted && (right_edge(right) == SCREEN_W)) {
+        right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
-    } else {
-        left_origin = split_edge(left, times);
-        right_origin = split_edge(right, times);
     }
     spanning = FALSE;
     new_pass(gfx);
