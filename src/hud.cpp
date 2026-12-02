@@ -1619,10 +1619,18 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         fraction = (side < 0) ? 0.0f : 1.0f;
     }
     // A sprite over the bar: the alignment as far across the window as its x is across the screen, where that x is on
-    // the stretched bar.
+    // the stretched bar. Its x is with its nudge's quarter pixels (recomp_hud_sprite_nudge), which the nudge draws its
+    // texels right by as the screen's pixels: the alignment adds their share of the stretch, as it does the whole
+    // pixels'. Bobsled Run's racers, placed at their progress's whole pixel and nudged by the part below it, moved
+    // the stretch's third of a pixel on each whole pixel and none between, a step every few game frames.
     bool over_bar = (panel < 0) && (side == 0) && (with_bar == OnBar::Over);
     if (over_bar) {
-        fraction = std::clamp(bar_sprite_x(rdram, sprite) / (float)SCREEN_W, 0.0f, 1.0f);
+        float x = bar_sprite_x(rdram, sprite);
+        auto nudged = nudges.find(sprite);
+        if (nudged != nudges.end()) {
+            x += nudged->second.quarters / 4.0f;
+        }
+        fraction = std::clamp(x / (float)SCREEN_W, 0.0f, 1.0f);
     }
     sprite_aligned = !picture_4x3 && (over_bar || (side != 0) ||
                                       ((panel >= 0) && ((panels[panel].side != 0) || (fraction != 0.5f))));
