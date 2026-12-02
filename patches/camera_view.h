@@ -41,8 +41,8 @@ s32 camera_view_split(s32 left, s32 right);
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
-// Whether a half of a split screen draws a triangle of no area in its pass so RT64 fits it to 4:3 (a half's outer edge at
-// the HUD's side): on unless a game's patch turns it off.
+// Whether a half of a split screen draws a triangle of no area in its pass so RT64 fits it to 4:3, as it fits a
+// quarter's: on unless a game's patch turns it off.
 void camera_view_split_fitted(s32 fitted);
 
 #endif
