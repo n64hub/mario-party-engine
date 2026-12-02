@@ -135,6 +135,9 @@ static s32 border_bottom;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
+// Whether a half of a split screen draws the triangle of no area in its pass, so RT64 fits it to 4:3
+// (camera_view_split_fitted).
+static s32 split_fitted = TRUE;
 static u16 span_origins[2];
 static s32 span_edges[2];
 // The triangle of no area under a sideways wipe's open border: its one corner in front of the camera, on the identity.
@@ -390,6 +393,14 @@ static s32 split_half(s32 top, s32 bottom) {
     return (top <= BORDER_TOP) && (bottom >= BORDER_BOTTOM);
 }
 
+// Whether a game's halves draw the triangle in their passes (split_half), as Mario Party's and Mario Party 2's do. In
+// Mario Party 3, RT64's fitting squeezes each fitted half's whole 3D to 4:3 about the window's centre, not only its
+// origins to the HUD's sides: Motor Rooter's halves, which reached the window's sides without it, ended at 4:3's, and
+// Fowl Play's too. Its patch leaves the triangle off until its halves are fitted as the others' are.
+void camera_view_split_fitted(s32 fitted) {
+    split_fitted = fitted;
+}
+
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     f32 times;
     u16 left_origin, right_origin;
@@ -403,7 +414,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     right_origin = split_edge(right, times);
     spanning = FALSE;
     new_pass(gfx);
-    if (split_half(top, bottom)) {
+    if (split_fitted && split_half(top, bottom)) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
