@@ -73,7 +73,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
 - `src/model_textures.cpp`: a 3D model's texture loaded no further than its own last column and row. For a part that
   draws a piece of a big texture, the engine loads the texels its vertices reach, and a vertex on the texture's edge
   reached one row past it: RT64 filtered the edge with the heap's bytes there, and Mario Party 3's RESULTS showed a
-  row of specks of every colour under each rank box's bevel (`mp_model_tile_bounds`).
+  row of specks of every colour under each rank box's bevel (`mp_model_tile_bounds`). Its 1st to 4th boxes are also
+  kept off that row by the game's own patch on their models (`patches/rank_uv_fix.c`); the WON! box is this file's alone.
 - `src/model_ids.cpp`: a 3D model's parts paired with their own between the game's frames, each part's matrix tagged
   with an ID of its model and its part (gEXMatrixGroup), through hooks in the model walk and the draw of its queue,
   whose code is the decompilations' asm. RT64 otherwise guesses the pairs among draws that look alike, and paired a
@@ -116,6 +117,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   as that part, in an ID of its own that is interpolated as the part is: Mario Party 1's Crane Game draws the claw's
   shadow on what lies under it as those parts again, a decal, and untagged, a frame between drew a part's shadow off
   the part, so the decal drew nothing there and the shadow on a character under the claw was gone for that frame.
+- `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
+  mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
+  picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
+  texture, its tile and the batch's vertices from the commands the model builder writes for each batch of triangles,
+  through hooks a game puts at the builder's start and end (`mp_model_tiles_start`, and `mp_model_tiles_end` with the
+  vertex buffer the batch's segment-1 addresses are in), and rewrites the tile's size and the
+  vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
