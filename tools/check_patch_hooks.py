@@ -29,7 +29,8 @@ def hooked(game: Path) -> dict[str, list[str]]:
         with toml.open("rb") as f:
             config = tomllib.load(f)
         for hook in config.get("patches", {}).get("hook", []):
-            out.setdefault(hook["func"], []).append(f"{toml.name} (hook before 0x{hook['before_vram']:08X})")
+            at = hook.get("before_vram")
+            out.setdefault(hook["func"], []).append(f"{toml.name} (hook {'at its start' if at is None else f'before 0x{at:08X}'})")
     return out
 
 
