@@ -204,6 +204,17 @@
 // frames between, four times in the camera's first second, at 144 Hz). Where most of its parts move that far without
 // it (the characters running), their places are interpolated outright too, so one the game puts somewhere else among
 // them is swept for a frame, as where the camera turned.
+// But where a camera only moved, a part that jumped (by RT64's rule, below) and leapt is put at its new place: it moved
+// a twentieth of its distance from the eye or more, and 10 times as far as in the frame before, or it moved a hundredth
+// of that distance or more onto where another part of its camera stood in the frame before. Mario Party 3's Awful
+// Tower scrolls each player's view up their tower as they climb, its blocks sliding 5 to 55 units a frame in the
+// view, and the game swaps two blocks of one look in a frame (one went 1,060 units, 0.09 of its 12,000 from the
+// eye) or moves one down its tower; interpolated outright, the frame between drew both halfway, a block hanging where
+// none stands (n64hub/mario-party-3-recomp#223). Its camera's own motion moves no part by a twentieth of its distance,
+// nor onto another's place. On the same play of the minigame (16:9, 640x360, 82 s), 8 frames between were unlike both
+// their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
+// the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
+// part that leapt is still interpolated outright, as a turn moves far parts as far.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation and scale still RT64's), by RT64's own rule on the part's own steps: put at its new place
@@ -348,14 +359,14 @@ namespace {
     gpr through_matrix = 0;
     uint32_t through_id = 0;
     bool through_keep = false;
-    bool through_jumped = false;
+    uint8_t through_jumped = 0;
     uint32_t through_camera = 0;
     // The IDs of the parts drawn through another's load in the frame, each loaded at the next part's push: its ID,
     // whether it is interpolated and whether it jumped, its camera and its gSPMatrix's two words.
     struct Unloaded {
         uint32_t id;
         bool keep;
-        bool jumped;
+        uint8_t jumped;
         uint32_t camera;
         uint32_t word0;
         uint32_t word1;
@@ -476,7 +487,7 @@ namespace {
         bool own;
         bool keep;
         bool went_on;
-        bool jumped;
+        uint8_t jumped;
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
@@ -492,11 +503,24 @@ namespace {
     int32_t paired_parts[CAMERAS];
     int32_t turned_parts[CAMERAS];
     int32_t moved_parts[CAMERAS];
-    bool turning_camera[CAMERAS];
+    uint8_t turning_camera[CAMERAS];
     // How far a part moved in a frame, at least, for RT64 to put it at its new place where it had no step before, and
     // to have jumped (the header says how), and how many times its step of the frame before, along its way, at least.
     constexpr float MOVING = 5.0f;
     constexpr float JUMPING = 10.0f;
+    // How far a part moved in a frame, at least, to have leapt (the header says how): a twentieth of its distance from
+    // the eye.
+    constexpr float LEAPING = 0.05f;
+    // How far a part moved in a frame, at least, to have leapt onto another's place (the header says how): a
+    // hundredth of its distance from the eye.
+    constexpr float TAKING = 0.01f;
+    // How far a part jumped, and how far its camera turned or moved (the header says how), each the same three steps:
+    // a part is put at its new place where it jumped further than its camera turned or moved.
+    constexpr uint8_t STILL = 0;
+    constexpr uint8_t JUMPED = 1;
+    constexpr uint8_t LEAPT = 2;
+    constexpr uint8_t CAMERA_MOVED = 1;
+    constexpr uint8_t CAMERA_TURNED = 2;
 
     // Whether two origins are one place: within a hundredth of their distance from the eye.
     bool same_place(const float a[3], const float b[3]) {
@@ -767,6 +791,20 @@ namespace {
         return best;
     }
 
+    // Whether a part, at origin in this frame, stands where another part of its camera stood in the frame before
+    // (one place, as same_place says): the game swapped the two, or moved it onto the other's place.
+    bool took_place(uint32_t id, const float origin[3], int32_t frame) {
+        uint32_t camera = camera_of(id);
+        for (const auto& [other, was] : seen) {
+            const float* there = (was.frame == frame - 1) ? was.origin :
+                                 (((was.frame == frame) && (was.before_frame == frame - 1)) ? was.before : nullptr);
+            if ((other != id) && (there != nullptr) && (camera_of(other) == camera) && same_place(there, origin)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
@@ -776,7 +814,7 @@ namespace {
     // jumped.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
-                      bool& went_on, bool& moved, bool& jumped) {
+                      bool& went_on, bool& moved, uint8_t& jumped) {
         if (frame != seen_frame) {
             if (seen.size() > SLOTS * 64) {
                 for (auto it = seen.begin(); it != seen.end();) {
@@ -790,7 +828,7 @@ namespace {
         turned = paired && turning(it->second.pose, now);
         went_on = false;
         moved = false;
-        jumped = false;
+        jumped = STILL;
         Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f } };
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
@@ -821,7 +859,12 @@ namespace {
                     before = std::sqrt(before);
                 }
                 float cosine = std::fmax(along / (std::fmax(before, 1e-6f) * step), 1e-6f);
-                jumped = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
+                float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+                bool jump = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
+                bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
+                             (step >= (LEAPING * reach));
+                leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
+                jumped = jump ? (leapt ? LEAPT : JUMPED) : STILL;
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
@@ -1020,13 +1063,14 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
     c.walked++;
 }
 
-// A part's place in its group: interpolated where its camera turned or moved, and otherwise unless it jumped, where it
-// is put at its new place (the header says why), and SKIP where it is drawn at its own matrix.
-static uint8_t position_of(bool keep, bool turned, bool jumped) {
+// A part's place in its group: put at its new place where it jumped further than its camera turned or moved (where
+// its camera only moved, where it leapt; where its camera neither turned nor moved, where it jumped: the header says
+// why), interpolated otherwise, and SKIP where it is drawn at its own matrix.
+static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
     if (!keep) {
         return G_EX_COMPONENT_SKIP;
     }
-    return (jumped && !turned) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
+    return (jumped > turned) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
 }
 
 // The group's two commands at the address: the part interpolated (its components AUTO, its place as given) or drawn at
@@ -1044,7 +1088,7 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 }
 
 // A part's group (above) written again, and those of its draws again with it.
-static void regroup(uint8_t* rdram, Placed& p, bool keep, bool turned) {
+static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     uint8_t position = position_of(keep, turned, p.jumped);
     group(rdram, p.group, p.id, keep, position);
     for (int i = 0; i < p.agains; i++) {
@@ -1275,7 +1319,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool turned = false;
     bool went_on = false;
     bool moved = false;
-    bool jumped = false;
+    uint8_t jumped = STILL;
     bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
@@ -1287,7 +1331,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             paired_parts[c] = 0;
             turned_parts[c] = 0;
             moved_parts[c] = 0;
-            turning_camera[c] = false;
+            turning_camera[c] = STILL;
         }
     }
     Placed here;
@@ -1322,7 +1366,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             other.own = true;
             other.spreads = true;
             other.keep = false;
-            regroup(rdram, other, false, false);
+            regroup(rdram, other, false, STILL);
         }
     }
     for (size_t i = 0; i < others; i++) {
@@ -1338,7 +1382,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             other.own = true;
             other.spreads = true;
             other.keep = false;
-            regroup(rdram, other, false, false);
+            regroup(rdram, other, false, STILL);
         }
         else {
             here.own = true;
@@ -1353,8 +1397,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         paired_parts[camera]++;
         turned_parts[camera] += turned ? 1 : 0;
         moved_parts[camera] += moved ? 1 : 0;
-        bool turning_now = ((turned_parts[camera] * 2) > paired_parts[camera]) ||
-                           ((moved_parts[camera] * 2) > paired_parts[camera]);
+        uint8_t turning_now = ((turned_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_TURNED :
+                              (((moved_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_MOVED : STILL);
         if (turning_now != turning_camera[camera]) {
             turning_camera[camera] = turning_now;
             for (size_t i = 0; i < placed_count; i++) {

@@ -29,6 +29,13 @@
 // to its copy. A command no longer holding what was written to it (written over, the copy not reported) is left alone.
 // The castle's windows keep their clamp: no piece starts at the row under them.
 //
+// A picture small enough for TMEM may be drawn in pieces too, each loading all of it: the RESULTS portraits and their
+// frames are 32x32, drawn as a part with rows 0 to 16 of the whole tile and a part with rows 16 to 32 of it. A piece
+// whose coordinates start on an edge inside its tile and run to the tile's end is a join of the same kind for a piece
+// with the same tile that runs from the tile's first texel to that edge: the two cover the tile between them, one
+// picture. A sheet's lower picture drawn alone ends a texel short of its tile, which runs a texel past it (above), so
+// its edges stay clamped.
+//
 // A sheet's pictures may also share a batch, so its tile can't be clamped under one of them. So a triangle whose
 // coordinates end in a line of its texture that is clear across it (alpha 0), the line past it seen, has its vertices
 // past that line's start moved onto it (clear_edges): the filter then reaches the clear line at the triangle's edge.
@@ -139,32 +146,55 @@ namespace {
         uint32_t w0 = 0, w1 = 0;
         int32_t last[2] = {0, 0};       // s, t: the game's last texel
         int32_t edge[2] = {0, 0};       // the edge clamped at, 0 if not
+        int32_t first[2] = {0, 0};      // its first texel
+        bool from_first[2] = {};        // its coordinates from its first texel
     };
-    // A piece of a texture drawn from an edge inside it: its tile's first texel there, its coordinates from it.
+    // A piece of a texture drawn from an edge inside it: its tile's first texel there, its coordinates from it; or
+    // its coordinates from an edge inside its tile to the tile's end (inside), a join only for a piece with that tile
+    // (first and last) drawn from its first texel.
     struct Start {
         gpr id = 0;
         uint32_t format = 0;
         int axis = 0;
         int32_t edge = 0;
+        bool inside = false;
+        int32_t first = 0, last = 0;
     };
     constexpr int KEPT = 64;
     Clamped clamped[KEPT];
     Start starts[KEPT];
     int next_clamped = 0, next_start = 0;
 
-    bool starts_at(gpr id, uint32_t format, int axis, int32_t edge) {
+    // Whether a piece starts at an edge that is a join for a piece of the texture with the tile first to last, its
+    // coordinates from first or not.
+    bool starts_at(gpr id, uint32_t format, int axis, int32_t edge, int32_t first, int32_t last, bool from_first) {
         for (const Start& start : starts) {
-            if (start.edge == edge && start.edge != 0 && start.id == id && start.format == format && start.axis == axis) {
+            if (start.edge == edge && start.edge != 0 && start.id == id && start.format == format && start.axis == axis &&
+                (!start.inside || (from_first && start.first == first && start.last == last))) {
                 return true;
             }
         }
         return false;
     }
 
+    // Whether a coordinate (10.5) is on a texel's edge, an eighth of a texel either side of it.
+    bool on_edge(int32_t coordinate, int32_t edge) {
+        return coordinate - edge * 32 <= SHORT_OF_EDGE && edge * 32 - coordinate <= SHORT_OF_EDGE;
+    }
+
     // The edge an axis's least coordinate (10.5) starts on, where it is the tile's first texel too, or 0.
     int32_t start_edge(int32_t least, int32_t first) {
         int32_t edge = (least + 16) >> 5;
-        if (edge < 1 || edge != first || least - edge * 32 > SHORT_OF_EDGE || edge * 32 - least > SHORT_OF_EDGE) {
+        if (edge < 1 || edge != first || !on_edge(least, edge)) {
+            return 0;
+        }
+        return edge;
+    }
+
+    // The edge inside its tile an axis's least coordinate starts on, where its reach is the tile's end, or 0.
+    int32_t inside_edge(int32_t least, int32_t reach, int32_t first, int32_t last) {
+        int32_t edge = (least + 16) >> 5;
+        if (edge <= first || edge > last || !on_edge(least, edge) || !on_edge(reach, last + 1)) {
             return 0;
         }
         return edge;
@@ -441,17 +471,32 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
     // An edge a piece of the texture starts at is a join of two pieces of one picture, not clamped: an axis clamped
     // there already is given its last texel back, and one reaching it isn't clamped.
     int32_t first[2] = {tile.first_s, tile.first_t}, least[2] = {tile.least_s, tile.least_t};
+    int32_t reach[2] = {tile.reach_s, tile.reach_t}, own_last[2] = {tile.last_s, tile.last_t};
+    bool from_first[2];
     for (int axis = 0; axis < 2; axis++) {
+        from_first[axis] = on_edge(least[axis], first[axis]);
         int32_t edge = start_edge(least[axis], first[axis]);
+        bool inside = false;
+        if (edge == 0) {
+            edge = inside_edge(least[axis], reach[axis], first[axis], own_last[axis]);
+            inside = true;
+        }
         if (edge == 0) {
             continue;
         }
-        if (!starts_at(tile.id, tile.format, axis, edge)) {
-            starts[next_start] = Start{tile.id, tile.format, axis, edge};
+        Start start{tile.id, tile.format, axis, edge, inside, first[axis], own_last[axis]};
+        bool known = false;
+        for (const Start& s : starts) {
+            known |= s.id == start.id && s.format == start.format && s.axis == axis && s.edge == edge &&
+                     s.inside == inside && s.first == start.first && s.last == start.last;
+        }
+        if (!known) {
+            starts[next_start] = start;
             next_start = (next_start + 1) % KEPT;
         }
         for (Clamped& c : clamped) {
-            if (c.edge[axis] == edge && c.id == tile.id && c.format == tile.format && c.size != tile.size) {
+            if (c.edge[axis] == edge && c.id == tile.id && c.format == tile.format && c.size != tile.size &&
+                (!inside || (c.from_first[axis] && c.first[axis] == first[axis] && c.last[axis] == own_last[axis]))) {
                 unclamp(rdram, c, axis);
             }
         }
@@ -460,9 +505,9 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         clamped_last(tile.clamp_s, tile.reach_s, tile.first_s, tile.last_s),
         clamped_last(tile.clamp_t, tile.reach_t, tile.first_t, tile.last_t),
     };
-    int32_t own_last[2] = {tile.last_s, tile.last_t};
     for (int axis = 0; axis < 2; axis++) {
-        if (last[axis] != own_last[axis] && starts_at(tile.id, tile.format, axis, last[axis] + 1)) {
+        if (last[axis] != own_last[axis] &&
+            starts_at(tile.id, tile.format, axis, last[axis] + 1, first[axis], own_last[axis], from_first[axis])) {
             last[axis] = own_last[axis];
         }
     }
@@ -492,6 +537,8 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
             for (int axis = 0; axis < 2; axis++) {
                 kept->last[axis] = own_last[axis];
                 kept->edge[axis] = last[axis] != own_last[axis] ? last[axis] + 1 : 0;
+                kept->first[axis] = first[axis];
+                kept->from_first[axis] = from_first[axis];
             }
         }
     }

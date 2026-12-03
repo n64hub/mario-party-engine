@@ -50,21 +50,24 @@
 //   quarter the game's own scissor cuts (camera_view_scissor) draws a triangle of no area under the whole screen's
 //   scissor first, so its pass is the screen's width (split_whole), under a projection of its own, so the half's own
 //   projection isn't widened for it. A rectangle there instead, cut by the scissor, had RT64 texture the half's 3D with
-//   what was drawn before it. A piece camera_view_split_scissor widens, whose scissor and viewport are the window's own
-//   (gEXSetScissor, gEXViewport), is drawn in a pass of its own instead (new_pass), which RT64 widens with that scissor:
-//   after the triangle, three of Mario Party 2's Shell Shocked's four quarters, and its winner's view, drew their floors
-//   black with coloured dashes in place of the checks, at 4:3 as wider, only the first quarter's right. A half
-//   (split_half) draws the triangle in its pass first, so that RT64 fits both halves' passes to 4:3, as it fits the
-//   last piece's, with the HUD drawn after it: Desert Dash's left half, alone in its pass, was drawn otherwise than its
-//   right. A quarter draws none (Shell Shocked's, with the triangle in their own passes, drew their floors black with
-//   coloured dashes again): as wide for its height as the screen, its pass is fitted without it. While the HUD
-//   placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass is at the HUD's
-//   side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the window's centre
-//   instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are origins (split_edge).
-//   A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at the border's bottom edge
-//   (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing there: Mario Party's
-//   Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on down through the
-//   podiums they rise from, past the podiums' feet at that edge, to the screen's last line.
+//   what was drawn before it. A scene the game draws at 4:3 (board_back_4x3) draws no triangle: the black at its sides,
+//   drawn over the frame's end, covers whatever its halves reach past the screen, and with the triangle in its right
+//   half's pass, Mario Party 3's Hyper Hydrants drew that half's big flame without its eyes, only green specks of them
+//   where the left half's flame had its black eyes. A piece camera_view_split_scissor widens, whose scissor and
+//   viewport are the window's own (gEXSetScissor, gEXViewport), is drawn in a pass of its own instead (new_pass), which
+//   RT64 widens with that scissor: after the triangle, three of Mario Party 2's Shell Shocked's four quarters, and its
+//   winner's view, drew their floors black with coloured dashes in place of the checks, at 4:3 as wider, only the first
+//   quarter's right. A half (split_half) draws the triangle in its pass first, so that RT64 fits both halves' passes to
+//   4:3, as it fits the last piece's, with the HUD drawn after it: Desert Dash's left half, alone in its pass, was
+//   drawn otherwise than its right. A quarter draws none (Shell Shocked's, with the triangle in their own passes, drew
+//   their floors black with coloured dashes again): as wide for its height as the screen, its pass is fitted without
+//   it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
+//   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are
+//   origins (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
+//   the border's bottom edge (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing
+//   there: Mario Party's Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on
+//   down through the podiums they rise from, past the podiums' feet at that edge, to the screen's last line.
 //   A scene drawn no wider than an aspect past 4:3 (board_back_scene_widest: a stage whose 3D ends short of a wide
 //   window's edges) has the scissor that would reach the window's edges stop that far from the screen's middle (an
 //   origin at the window's centre), so its 3D ends there, with black past it. A scissor that closes the border, as a
@@ -143,9 +146,6 @@ static s32 border_bottom;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
-// Whether a half of a split screen draws the triangle of no area in its pass, so RT64 fits it to 4:3
-// (camera_view_split_fitted).
-static s32 split_fitted = TRUE;
 static u16 span_origins[2];
 static s32 span_edges[2];
 // The triangle of no area under a sideways wipe's open border: its one corner in front of the camera, on the identity.
@@ -340,8 +340,9 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
         return;
     }
 
-    // A half or a quarter of a screen split between players: an edge on the screen's middle.
-    if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2))) {
+    // A half or a quarter of a screen split between players: an edge on the screen's middle, in a scene drawn wider
+    // than 4:3.
+    if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
     }
     gDPSetScissor((*gfx)++, G_SC_NON_INTERLACE, left, top, right, bottom);
@@ -400,22 +401,17 @@ static s32 split_half(s32 top, s32 bottom) {
     return (top <= BORDER_TOP) && (bottom >= BORDER_BOTTOM);
 }
 
-// Whether a game's halves draw the triangle in their passes (split_half), as Mario Party's and Mario Party 2's do. In
-// Mario Party 3, RT64's fitting squeezes each fitted half's whole 3D to 4:3 about the window's centre, not only its
-// origins to the HUD's sides: Motor Rooter's halves, which reached the window's sides without it, ended at 4:3's, and
-// Fowl Play's too. Its patch leaves the triangle off until its halves are fitted as the others' are.
-void camera_view_split_fitted(s32 fitted) {
-    split_fitted = fitted;
-}
-
 // Whether RT64 fits a split screen's piece's pass to 4:3: a half that draws the triangle in it (split_whole), or a piece
 // as wide for its height as the screen, within the tenth RT64 allows, as a quarter (160 by 120) is. The HUD the game
-// draws after its last piece, in that piece's pass, is the whole screen's width, and keeps the pass fitted.
+// draws after its last piece, in that piece's pass, is the whole screen's width, and keeps the pass fitted, so the last
+// half is fitted with or without the triangle: Mario Party 3's Fowl Play, its halves once drawn without it, had its
+// right half's edges as origins in that fitted pass, and it stopped at the HUD's side under the HUD placement 16:9, a
+// strip of the course past it drawn wrong (lit to x 2241 of 2560 at 2560x1080).
 static s32 split_fitted_pass(s32 left, s32 top, s32 right, s32 bottom) {
     f32 ratio;
 
     if (split_half(top, bottom)) {
-        return split_fitted;
+        return TRUE;
     }
     right = right_edge(right);
     ratio = (f32)(right - left) * SCREEN_H / ((f32)(bottom - top) * SCREEN_W);
@@ -469,7 +465,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     }
     spanning = FALSE;
     new_pass(gfx);
-    if (split_fitted && split_half(top, bottom)) {
+    if (split_half(top, bottom)) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
