@@ -146,7 +146,12 @@
 //   moved or grew, and RT64 paired none of them with the frame before's: Mario Party 3's Bobbing Bow-loons' brick wall
 //   (func_8004BCE4_main), as the minigame's opening zooms out over it, stepped once a game frame while the towers in
 //   front of it moved on every frame. One that would reach past 1023 moved, which a corner's 12 bits can't hold, stays
-//   cut.
+//   cut. mp_hud_view_picture_end joins the picture's strips as mp_hud_sprite_end does a sprite's, each edge between
+//   two of them first moved down onto a line's top, the strip under it starting as much further into its texture:
+//   Mario Party 3's Bounce 'n' Trounce draws its curtains and cloud canopy as a 320-texel picture 1.47 times its size,
+//   five rows a strip (each loading six, the next strip's first too), its edges every 7.33 lines, part way down one,
+//   so none was joined, and each strip's coordinates started at the line its top was in, a fraction of a texel back
+//   from the strip above's: a faint line ran across the canopy's blurred edge at every one.
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
@@ -918,6 +923,10 @@ namespace {
         int32_t xl, yl, xh, yh;
         int32_t s, t, dsdx, dtdy;
         Command image, load_tile, own_tile, load, size;
+        // A strip of a picture drawn behind the scene (join_strips' lined) under another: its top on a line's top, moved
+        // down onto it with its texture coordinates where it was part way down one, so they may start part way into
+        // its first row, and its load may begin with the last row of the one above's.
+        bool lined = false;
     };
 
     bool same(const Command& a, const Command& b) {
@@ -972,7 +981,9 @@ namespace {
         return ((strip.load.w0 >> 24) == 0xF4) && (strip.image.w0 != 0) && (strip.load_tile.w0 != 0) &&
                (strip.own_tile.w0 != 0) && (first >= 0) && (last >= first + (cut ? 0 : 3)) &&
                (first_row(strip.size) == first) && (last_row(strip.size) == last) && loaded_columns(strip) &&
-               (cut ? ((strip.t >= first * TEXEL) && (strip.t < (last + 1) * TEXEL)) : (strip.t == first * TEXEL));
+               (cut ? ((strip.t >= first * TEXEL) && (strip.t < (last + 1) * TEXEL))
+                    : (strip.lined ? ((strip.t >= first * TEXEL) && (strip.t < (first + 1) * TEXEL))
+                                   : (strip.t == first * TEXEL)));
     }
 
     // The bits of one texel of a tile setting's (a SetTile's) and the bytes one of its rows takes in TMEM (its line, in
@@ -1022,7 +1033,9 @@ namespace {
     bool next_rows(const Strip& a, const Strip& b, bool cut) {
         if (whole_rows(a, cut) && whole_rows(b)) {
             return same(a.image, b.image) && (columns(a.load) == columns(b.load)) &&
-                   (last_row(a.load) + 1 == first_row(b.load)) && (first_row(b.load) >= 2);
+                   ((last_row(a.load) + 1 == first_row(b.load)) ||
+                    (b.lined && (last_row(a.load) == first_row(b.load)) && (first_row(b.load) > first_row(a.load)))) &&
+                   (first_row(b.load) >= 2);
         }
         if (!block_rows(a) || !block_rows(b)) {
             return false;
@@ -1170,8 +1183,9 @@ namespace {
 
     // The sprite's commands from start to *gfx with each join of its strips drawn from one texture: see the header.
     // Left as they are where no strips join, or where the commands that would replace them don't fit in their place.
-    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled).
-    void join_strips(uint8_t* rdram, gpr gfx, gpr start) {
+    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled). lined for a picture
+    // drawn behind the scene (mp_hud_view_picture_end), whose strips' edges are moved onto lines' tops first.
+    void join_strips(uint8_t* rdram, gpr gfx, gpr start, bool lined = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
             return;
@@ -1230,6 +1244,23 @@ namespace {
             }
         }
         unpair_rescaled(rdram, start, commands, strips);
+
+        // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
+        // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
+        // no join is drawn there (join_height). Each such edge is moved down onto the next line's top, the strip under
+        // it starting that much further into its texture, so the picture goes on across it and the strips join.
+        for (size_t k = 1; lined && (k < strips.size()); k++) {
+            Strip& a = strips[k - 1];
+            Strip& b = strips[k];
+            int32_t edge = (b.yl + 3) & ~3;
+            if ((a.yh != b.yl) || (a.tile != b.tile) || (a.dtdy != b.dtdy) || (b.dtdy <= 0) || (edge >= b.yh)) {
+                continue;
+            }
+            b.lined = true;
+            b.t += ((edge - b.yl) * b.dtdy + 64) / 128;
+            b.yl = edge;
+            a.yh = edge;
+        }
 
         // Each strip's join with the next: one texel's height, 0 for none.
         std::vector<int32_t> joins(strips.size(), 0);
@@ -1823,11 +1854,15 @@ namespace {
     int32_t view_right = 0;
     int32_t view_down = 0;
     gpr view_scissor = 0;
+    // Where the picture's strips start in the display list, after the scissor its code writes, for join_strips at
+    // mp_hud_view_picture_end: 0 for none.
+    gpr view_strips = 0;
 }
 
 extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
                                           float bottom, int32_t scissor) {
     view_moved = 0;
+    view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
     int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
     int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
     if ((moved_right == 0) && (moved_down == 0)) {
@@ -1858,9 +1893,12 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
                     -moved_right * 4, -moved_down * 4);
     emit(rdram, gfx, commands, 3);
     view_scissor = (int32_t)MEM_W(0, gfx) + scissor;
+    view_strips = view_scissor + 8;
 }
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
+    join_strips(rdram, gfx, view_strips, true);
+    view_strips = 0;
     if (view_moved == 0) {
         return;
     }
