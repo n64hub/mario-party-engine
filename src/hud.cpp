@@ -151,7 +151,18 @@
 //   Mario Party 3's Bounce 'n' Trounce draws its curtains and cloud canopy as a 320-texel picture 1.47 times its size,
 //   five rows a strip (each loading six, the next strip's first too), its edges every 7.33 lines, part way down one,
 //   so none was joined, and each strip's coordinates started at the line its top was in, a fraction of a texel back
-//   from the strip above's: a faint line ran across the canopy's blurred edge at every one.
+//   from the strip above's: a faint line ran across the canopy's blurred edge at every one. A strip loaded from row 0
+//   of an image set at its own first row is read as loaded from the first strip's image, as many rows on (one_image).
+//   mp_hud_strips_picture_start, with the display list pointer's address and a key of the caller's (the function's
+//   address), starts such a picture with no viewport to move, its strips joined at mp_hud_view_picture_end and, while
+//   its scale or place changes, unpaired from the frame before as a sprite drawn in strips at another scale is: Mario
+//   Party 2's Grab Bag draws its arena (the crowd, the ring and its floor) as a 320 by 240 picture of 48 strips of five
+//   rows, six loaded, each from an image set at its first row, grown up to five times its size as the camera zooms in
+//   (func_80104D8C_10E39C_GrabBag), and the ring's front rows again in front of the players
+//   (func_801054D4_10EAE4_GrabBag): at any size but its own a thin dark line ran across the window at many of its
+//   strips' edges, and, joined, still in a frame between the game's now and then as it zoomed or moved, where RT64
+//   paired some of its strips and joins with the frame before's and not others (a strip whose height changed pairs with
+//   nothing).
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
@@ -891,11 +902,16 @@ namespace {
     gpr sprite_start = 0;
     // The sprite being drawn, from mp_hud_sprite_start, for unpair_rescaled.
     gpr sprite_drawn = 0;
+    // The key of the picture mp_hud_strips_picture_start started, for unpair_rescaled at mp_hud_view_picture_end: 0 for
+    // none.
+    gpr strips_key = 0;
 
-    // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, and the palette its tiles take.
+    // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps (and for a strips picture where
+    // its strips were, placed), and the palette its tiles take.
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
+        uint64_t placed;
     };
 
     // By the sprite's address.
@@ -1141,23 +1157,38 @@ namespace {
         return true;
     }
 
-    // A sprite drawn in more than one strip at another scale than the last time it was drawn has every tile setting of
-    // its commands (those at start, as commands holds them) given the other palette, or, for one of 4-bit colour
-    // indices, which reads its palette, a mirror bit it doesn't read flipped (flip_mirror), and keeps it while its
-    // scale stays: see the header.
-    void unpair_rescaled(uint8_t* rdram, gpr start, std::vector<Command>& commands, const std::vector<Strip>& strips) {
-        if ((sprite_drawn == 0) || (strips.size() < 2)) {
+    // Where a strips picture's strips are (their edges and texture coordinates), as a hash: any two frames that differ
+    // in one of them differ in it.
+    uint64_t placement(const std::vector<Strip>& strips) {
+        uint64_t hash = 14695981039346656037ull;
+        for (const Strip& strip : strips) {
+            for (int32_t v : {strip.xl, strip.yl, strip.xh, strip.yh, strip.s, strip.t}) {
+                hash = (hash ^ (uint32_t)v) * 1099511628211ull;
+            }
+        }
+        return hash;
+    }
+
+    // A sprite drawn in more than one strip (key the sprite) at another scale than the last time it was drawn, or a
+    // strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands
+    // (those at start, as commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads
+    // its palette, a mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
+    void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
+                         const std::vector<Strip>& strips, bool placed = false) {
+        if ((key == 0) || (strips.size() < 2)) {
             return;
         }
-        auto found = scaled.find(sprite_drawn);
+        uint64_t place = placed ? placement(strips) : 0;
+        auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[sprite_drawn] = {strips[0].dsdx, strips[0].dtdy, 0};
+            scaled[key] = {strips[0].dsdx, strips[0].dtdy, 0, place};
             return;
         }
         Scaled& last = found->second;
-        if ((last.dsdx != strips[0].dsdx) || (last.dtdy != strips[0].dtdy)) {
+        if ((last.dsdx != strips[0].dsdx) || (last.dtdy != strips[0].dtdy) || (last.placed != place)) {
             last.dsdx = strips[0].dsdx;
             last.dtdy = strips[0].dtdy;
+            last.placed = place;
             last.palette ^= 1;
         }
         if (last.palette == 0) {
@@ -1181,11 +1212,62 @@ namespace {
         }
     }
 
+    // A picture's commands with each texture image that starts whole rows into the one set before it (the same format
+    // and width) set as that one, and the LoadTiles, tile sizes and texture coordinates after it as many rows on: a
+    // picture that loads each strip's rows from row 0 of an image set at the strip's first row (Mario Party 2's Grab
+    // Bag) as one image, its strips going on from each other in it (next_rows). Left as they were where any row or
+    // coordinate would no longer fit its field, a strip is loaded by a LoadBlock (block_rows reads its image) or drawn
+    // with a tile whose size was set before its image (its coordinates count from that size's rows).
+    void one_image(std::vector<Command>& commands) {
+        std::vector<Command> out = commands;
+        Command base{};
+        int32_t rows = 0;
+        bool sized = false;
+        for (Command& c : out) {
+            uint32_t op = c.w0 >> 24;
+            if (op == 0xFD) {
+                uint32_t bytes = ((c.w0 & 0xFFF) + 1) * (4u << ((c.w0 >> 19) & 3)) / 8;
+                uint32_t ahead = c.w1 - base.w1;
+                if ((base.w0 != 0) && (c.w0 == base.w0) && (c.w1 > base.w1) && (bytes > 0) && (ahead % bytes == 0) &&
+                    (ahead / bytes < 0x400)) {
+                    rows = (int32_t)(ahead / bytes);
+                    c.w1 = base.w1;
+                } else {
+                    base = c;
+                    rows = 0;
+                }
+                sized = false;
+            } else if (rows == 0) {
+                continue;
+            } else if (op == 0xF3) {
+                return;
+            } else if ((op == 0xF4) || (op == 0xF2)) {
+                // Their first row (ult) and last (lrt), each 10.2 in the low 12 bits of its word.
+                uint32_t first = (c.w0 & 0xFFF) + 4 * (uint32_t)rows;
+                uint32_t last = (c.w1 & 0xFFF) + 4 * (uint32_t)rows;
+                if ((first > 0xFFF) || (last > 0xFFF)) {
+                    return;
+                }
+                c.w0 = (c.w0 & ~0xFFFu) | first;
+                c.w1 = (c.w1 & ~0xFFFu) | last;
+                sized = sized || (op == 0xF2);
+            } else if (op == 0xE1) {
+                int32_t t = (int16_t)(c.w1 & 0xFFFF) + rows * TEXEL;
+                if (!sized || (t > 0x7FFF)) {
+                    return;
+                }
+                c.w1 = (c.w1 & 0xFFFF0000u) | (uint16_t)t;
+            }
+        }
+        commands = out;
+    }
+
     // The sprite's commands from start to *gfx with each join of its strips drawn from one texture: see the header.
     // Left as they are where no strips join, or where the commands that would replace them don't fit in their place.
-    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled). lined for a picture
-    // drawn behind the scene (mp_hud_view_picture_end), whose strips' edges are moved onto lines' tops first.
-    void join_strips(uint8_t* rdram, gpr gfx, gpr start, bool lined = false) {
+    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled, by key). lined for a
+    // picture drawn behind the scene (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and
+    // whose edges are moved onto lines' tops first.
+    void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
             return;
@@ -1194,6 +1276,9 @@ namespace {
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        if (lined) {
+            one_image(commands);
         }
 
         // The texture rectangles, and what each is drawn from.
@@ -1243,7 +1328,7 @@ namespace {
                     break;
             }
         }
-        unpair_rescaled(rdram, start, commands, strips);
+        unpair_rescaled(rdram, key, start, commands, strips, lined);
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
         // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
@@ -1862,6 +1947,7 @@ namespace {
 extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
                                           float bottom, int32_t scissor) {
     view_moved = 0;
+    strips_key = 0;
     view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
     int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
     int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
@@ -1896,9 +1982,16 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_strips = view_scissor + 8;
 }
 
+extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    view_moved = 0;
+    strips_key = (gpr)(int32_t)key;
+    view_strips = (int32_t)MEM_W(0, gfx);
+}
+
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
-    join_strips(rdram, gfx, view_strips, true);
+    join_strips(rdram, gfx, view_strips, strips_key, true);
     view_strips = 0;
+    strips_key = 0;
     if (view_moved == 0) {
         return;
     }
@@ -1970,7 +2063,7 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     sprite_open_gfx = 0;
-    join_strips(rdram, gfx, sprite_start);
+    join_strips(rdram, gfx, sprite_start, sprite_drawn);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
     if (sprite_unpairing) {
         sprite_unpairing = false;
