@@ -218,6 +218,8 @@
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1252,6 +1254,23 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
     if (frame != placed_frame) {
+        static const bool debug_log = std::getenv("MP_MODEL_LOG") != nullptr;
+        if (debug_log) {
+            for (int c = 0; c < CAMERAS; c++) {
+                int32_t n = 0, jumps = 0, owns = 0;
+                for (size_t i = 0; i < placed_count; i++) {
+                    if (placed[i].course || (int)camera_of(placed[i].id) != c) continue;
+                    n++;
+                    owns += placed[i].keep ? 0 : 1;
+                    jumps += (placed[i].keep && placed[i].jumped && !turning_camera[c]) ? 1 : 0;
+                }
+                if (n > 0) {
+                    std::fprintf(stderr, "MPLOG f %d cam %d n %d paired %d moved %d turned %d turning %d jumpskip %d own %d placed %zu\n",
+                                 placed_frame, c, n, paired_parts[c], moved_parts[c], turned_parts[c], turning_camera[c] ? 1 : 0,
+                                 jumps, owns, placed_count);
+                }
+            }
+        }
         placed_count = 0;
         placed_frame = frame;
         for (int c = 0; c < CAMERAS; c++) {
