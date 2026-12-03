@@ -264,6 +264,16 @@
 //   didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip from row 15 to 30 and draws it
 //   to row 27.5, so above 320x240 a dashed green line ran across the canopy and the background behind it in both
 //   halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the tile clamps there.
+// - mp_hud_rowed_start and mp_hud_rowed_end, from the same hooks, for a picture whose strips each load their own rows
+//   and size the tile they draw from at row 0, as many rows tall: every such tile in the span is sized at the rows
+//   the LoadTile before it loaded, and the t of each texture rectangle drawn from it goes as far on, so each draws the
+//   same texels (a tile samples t less its top row). RT64 pairs a texture rectangle with one of the frame before by
+//   its size, texels and tile, and strips sized alike are told apart by their texels alone: Mario Party 3's Spotlight
+//   Swim draws its spotlights' light over the pool as 60 strips 320 pixels wide and 4 lines high, two rows of a
+//   160 by 120 picture each (func_8010BA6C_spotlight_swim), and as the lights moved, a strip took on the texels
+//   another strip a few dozen lines away had held in the frame before, was paired with it and, in a frame between
+//   the game's, drawn on its way from there: a band of strips across the pool, a bright line above it and a dark one
+//   below. Each at its own rows, a strip pairs only with itself.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -2370,5 +2380,119 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
             continue;
         }
         MEM_W(at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | ((uint32_t)last << 2));
+    }
+}
+
+namespace {
+    // A picture the game draws in strips from one tile sized at row 0 whatever rows it loaded (mp_hud_rowed_start and
+    // mp_hud_rowed_end): the address of the display list's pointer it draws through, and where its commands start, 0
+    // for none.
+    gpr rowed_gfx = 0;
+    gpr rowed_start = 0;
+
+    // The most commands of a picture mp_hud_rowed_end looks at.
+    constexpr int ROWED_COMMANDS = 16384;
+
+    // A SetTileSize at row 0 just after a LoadTile of as many rows elsewhere: its command's index, the rows it is
+    // moved to (10.2), and the RDPHALF_1 (its rectangle's s and t) of each texture rectangle drawn from it, whose t
+    // goes as far on. -1 for none.
+    struct Rowed {
+        int at = -1;
+        uint32_t ult = 0;
+        uint32_t lrt = 0;
+        bool movable = true;
+        std::vector<int> halves;
+    };
+}
+
+extern "C" void mp_hud_rowed_start(uint8_t* rdram, gpr gfx) {
+    rowed_gfx = gfx;
+    rowed_start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
+    gpr start = rowed_start;
+    gpr end = (rowed_gfx != 0) ? (gpr)(int32_t)MEM_W(0, rowed_gfx) : 0;
+    rowed_gfx = 0;
+    rowed_start = 0;
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > ROWED_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    Rowed rowed[8];
+    // Moves a tile's SetTileSize and its rectangles' t onto the rows it loaded, when every rectangle drawn from it
+    // can be: the tile samples t less its top row, so each draws the same texels.
+    auto move = [&](uint32_t tile) {
+        Rowed& r = rowed[tile];
+        if ((r.at >= 0) && r.movable && !r.halves.empty()) {
+            uint32_t w0 = (uint32_t)MEM_W(r.at * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(r.at * 8 + 4, start);
+            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | r.ult);
+            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | r.lrt);
+            for (int half : r.halves) {
+                uint32_t h1 = (uint32_t)MEM_W(half * 8 + 4, start);
+                int32_t t = (int16_t)(h1 & 0xFFFF) + (int32_t)r.ult * 8;
+                MEM_W(half * 8 + 4, start) = (int32_t)((h1 & 0xFFFF0000u) | ((uint32_t)t & 0xFFFF));
+            }
+        }
+        r = Rowed();
+    };
+    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and texel size: none after a LoadBlock or a
+    // LoadTLUT.
+    uint32_t siz[8] = {};
+    bool load_set = false;
+    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        switch (w0 >> 24) {
+            case 0xF5:
+                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+                break;
+            case 0xF4: {
+                uint32_t tile = (w1 >> 24) & 7;
+                move(tile);
+                load_ult = w0 & 0xFFF;
+                load_lrt = w1 & 0xFFF;
+                load_set = load_lrt >= load_ult;
+                load_siz = siz[tile];
+                break;
+            }
+            case 0xF3:
+            case 0xF0:
+                move((w1 >> 24) & 7);
+                load_set = false;
+                break;
+            case 0xF2: {
+                uint32_t tile = (w1 >> 24) & 7;
+                move(tile);
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (load_set && (load_ult != 0) && (ult == 0) && (siz[tile] == load_siz) && (lrt == load_lrt - load_ult)) {
+                    rowed[tile].at = i;
+                    rowed[tile].ult = load_ult;
+                    rowed[tile].lrt = load_lrt;
+                }
+                break;
+            }
+            case 0xE4:
+            case 0xE5: {
+                Rowed& r = rowed[(w1 >> 24) & 7];
+                if (r.at < 0) {
+                    break;
+                }
+                // gSPTextureRectangle's RDPHALF_1 (s and t) and RDPHALF_2 (the steps), with room for t to go on.
+                if ((i + 2 >= count) || (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
+                    (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1) ||
+                    ((int32_t)(int16_t)((uint32_t)MEM_W((i + 1) * 8 + 4, start) & 0xFFFF) + (int32_t)r.ult * 8 > INT16_MAX)) {
+                    r.movable = false;
+                    break;
+                }
+                r.halves.push_back(i + 1);
+                break;
+            }
+        }
+    }
+    for (uint32_t tile = 0; tile < 8; tile++) {
+        move(tile);
     }
 }
