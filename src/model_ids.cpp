@@ -1322,6 +1322,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool in_world = world_of(camera, origin, world);
     bool keep = interpolated(id, now, origin, in_world ? world : nullptr, frame, paired, turned, went_on, moved, jumped) &&
                 !cut[camera];
+    const bool debug_keep0 = keep;
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
@@ -1428,6 +1429,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     at += 8;
     here.group = at;
     here.keep = keep;
+    {
+        static const bool debug_own = std::getenv("MP_MODEL_OWN") != nullptr;
+        if (debug_own && here.own) {
+            fprintf(stderr, "MPOWN f %d cam %u id %08x paired %d keep0 %d sign %d at %.1f %.1f %.1f%s\n", frame, camera, id, paired ? 1 : 0, debug_keep0 ? 1 : 0, (int)now.sign, origin[0], origin[1], origin[2], (paired && debug_keep0) ? " SPREAD" : "");
+        }
+    }
     group(rdram, at, id, keep, position_of(keep, turning_camera[camera], jumped));
     at += 16;
     if (placed_count < PLACED) {
