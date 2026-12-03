@@ -291,8 +291,10 @@ namespace {
     constexpr float PANEL_H = 40.0f;
     // How many of the items the board has moved a panel keeps: Mario Party 3's Barter Box flies three at once.
     constexpr int MOVED = 3;
-    // How many groups drawn at a side are kept: a minigame's corner HUD has twenty, five sprites for each player.
-    constexpr int SIDES = 32;
+    // How many groups drawn at a side are kept: a minigame's corner HUD has twenty, five sprites for each player, and
+    // Mario Party 3's Water Whirled fifty-six, each player's lap panel a box, a face, three sprites, the group of its
+    // lap count and its four lap dots of two sprites each.
+    constexpr int SIDES = 64;
     // Mario Party's basic sprites (the decompilation's esprite, D_800ED60C): 0x24 bytes each, with the index of its
     // group in the sprite manager's table an s16 at 4 and its x an s16 at 0x0A.
     constexpr int BASIC_SIZE = 0x24;
@@ -698,6 +700,13 @@ namespace {
         Side* slot = nullptr;
         for (Side& known : sides) {
             if (known.group == group) {
+                slot = &known;
+            }
+        }
+        // A new group takes a slot a killed group left before the oldest slot, so a minigame's HUD made after
+        // another's was killed keeps all of its groups.
+        for (Side& known : sides) {
+            if ((slot == nullptr) && (known.group == 0)) {
                 slot = &known;
             }
         }
