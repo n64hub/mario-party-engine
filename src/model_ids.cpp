@@ -386,7 +386,7 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that.
+    // in before that. Where its camera's view was known (mp_model_camera), its origin in the world in those frames too.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -394,6 +394,10 @@ namespace {
         float origin[3];
         int32_t before_frame;
         float before[3];
+        bool in_world;
+        float world[3];
+        bool before_in_world;
+        float world_before[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -483,12 +487,15 @@ namespace {
     }
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
-    // its near plane's distances), and whether it cut to another shot there.
+    // its near plane's distances), and whether it cut to another shot there. And the view's inverse (its 3x3's and its
+    // offset), which takes a part's origin in the camera's view back to the world.
     struct View {
         bool known;
         float eye[3];
         float forward[3];
         float step;
+        float to_world[3][3];
+        float offset[3];
     };
     View views[CAMERAS];
     bool cut[CAMERAS];
@@ -621,7 +628,28 @@ namespace {
             last.forward[c] = forward[c];
         }
         last.step = jumped ? 0.0f : step;
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                last.to_world[r][c] = inv[r][c] / det;
+            }
+            last.offset[r] = t[r];
+        }
         return jumped;
+    }
+
+    // A part's origin in its camera's view taken back to the world, where the camera's view is known: (origin - t) R^-1.
+    bool world_of(uint32_t camera, const float origin[3], float world[3]) {
+        if ((camera >= CAMERAS) || !views[camera].known) {
+            return false;
+        }
+        const View& v = views[camera];
+        for (int c = 0; c < 3; c++) {
+            world[c] = 0.0f;
+            for (int r = 0; r < 3; r++) {
+                world[c] += (origin[r] - v.offset[r]) * v.to_world[r][c];
+            }
+        }
+        return std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]);
     }
 
     // Whether a part moved from one origin to the other as far as a blink (a tenth of its distance from the eye or more).
@@ -748,8 +776,8 @@ namespace {
     // whether it moved 5 units or more since the frame before in moved, and whether it jumped (the header says how) in
     // jumped.
     // IDs not drawn for a second are forgotten.
-    bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
-                      bool& went_on, bool& moved, bool& jumped) {
+    bool interpolated(uint32_t id, const Pose& now, const float origin[3], const float* world, int32_t frame, bool& paired,
+                      bool& turned, bool& went_on, bool& moved, bool& jumped) {
         if (frame != seen_frame) {
             if (seen.size() > SLOTS * 64) {
                 for (auto it = seen.begin(); it != seen.end();) {
@@ -771,6 +799,14 @@ namespace {
         if (it != seen.end()) {
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
+                next.world_before[c] = it->second.world[c];
+            }
+            next.before_in_world = it->second.in_world;
+        }
+        if (world) {
+            next.in_world = true;
+            for (int c = 0; c < 3; c++) {
+                next.world[c] = world[c];
             }
         }
         if (paired) {
@@ -779,7 +815,29 @@ namespace {
                 d += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
             }
             moved = d >= (MOVING * MOVING);
-            if (moved) {
+            // Where the part's world place is known now and in the two frames before, its steps are taken there (the
+            // header says why): the camera's own move is no step of the part's.
+            bool in_world = world && it->second.in_world && (it->second.before_frame == frame - 2) &&
+                            it->second.before_in_world;
+            if (in_world) {
+                float step = 0.0f;
+                float before = 0.0f;
+                float along = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    float a = world[c] - it->second.world[c];
+                    float b = it->second.world[c] - it->second.world_before[c];
+                    step += a * a;
+                    before += b * b;
+                    along += a * b;
+                }
+                step = std::sqrt(step);
+                before = std::sqrt(before);
+                if (step >= MOVING) {
+                    float cosine = std::fmax(along / (std::fmax(before, 1e-6f) * step), 1e-6f);
+                    jumped = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
+                }
+            }
+            else if (moved) {
                 // Its step against its step of the frame before, the way RT64 weighs it (rt64_rigid_body.cpp): that
                 // step's length and the cosine between the two (0 where it had none), at least a millionth.
                 float step = std::sqrt(d);
@@ -1211,7 +1269,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                 bool went_on = false;
                 bool moved = false;
                 through_id = id;
-                through_keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped) &&
+                float world[3];
+                bool in_world = world_of(camera, origin, world);
+                through_keep = interpolated(id, now, origin, in_world ? world : nullptr, frame, paired, turned, went_on,
+                                            moved, through_jumped) &&
                                !cut[camera];
                 through_camera = camera;
             }
@@ -1249,7 +1310,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool went_on = false;
     bool moved = false;
     bool jumped = false;
-    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
+    float world[3];
+    bool in_world = world_of(camera, origin, world);
+    bool keep = interpolated(id, now, origin, in_world ? world : nullptr, frame, paired, turned, went_on, moved, jumped) &&
+                !cut[camera];
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
