@@ -1053,9 +1053,14 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
 
 // A part's place in its group: interpolated where its camera turned or moved, and otherwise unless it jumped, where it
 // is put at its new place (the header says why), and SKIP where it is drawn at its own matrix.
+static int32_t debug_untagged[CAMERAS];
 static uint8_t position_of(bool keep, bool turned, bool jumped) {
     if (!keep) {
         return G_EX_COMPONENT_SKIP;
+    }
+    static const bool debug_nojump = std::getenv("MP_MODEL_NOJUMP") != nullptr;
+    if (debug_nojump) {
+        return G_EX_COMPONENT_INTERPOLATE;
     }
     return (jumped && !turned) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
 }
@@ -1087,6 +1092,9 @@ static void regroup(uint8_t* rdram, Placed& p, bool keep, bool turned) {
 // in its camera's and model's group, paired by RT64 among that group's draws alone (the header says why), as the tag's
 // gEXEnable and group, which mp_model_pop pops. Nothing where its camera isn't known, or neither cut nor model is.
 static gpr untagged(uint8_t* rdram, gpr at, int32_t camera, gpr model) {
+    if ((camera >= 0) && (camera < CAMERAS)) {
+        debug_untagged[camera]++;
+    }
     if ((camera < 0) || (camera >= CAMERAS) || (!cut[camera] && (model == 0))) {
         return at;
     }
@@ -1329,11 +1337,14 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                     jumps += (placed[i].keep && placed[i].jumped && !turning_camera[c]) ? 1 : 0;
                 }
                 if (n > 0) {
-                    std::fprintf(stderr, "MPLOG f %d cam %d n %d paired %d moved %d turned %d turning %d jumpskip %d own %d placed %zu\n",
+                    std::fprintf(stderr, "MPLOG f %d cam %d n %d paired %d moved %d turned %d turning %d jumpskip %d own %d placed %zu untagged %d\n",
                                  placed_frame, c, n, paired_parts[c], moved_parts[c], turned_parts[c], turning_camera[c] ? 1 : 0,
-                                 jumps, owns, placed_count);
+                                 jumps, owns, placed_count, debug_untagged[c]);
                 }
             }
+        }
+        for (int c = 0; c < CAMERAS; c++) {
+            debug_untagged[c] = 0;
         }
         placed_count = 0;
         placed_frame = frame;
