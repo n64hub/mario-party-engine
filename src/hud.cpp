@@ -323,6 +323,9 @@ namespace {
     constexpr int SPRITE_Y = 0x06;
     constexpr int SPRITE_SCALE_X = 0x14;
     constexpr int SPRITE_DATA = 0x4C;
+    // The left and right of the box a sprite with the first of its two crop bits is drawn in, s16s at 0x38 and 0x3C.
+    constexpr int SPRITE_BOX_LEFT = 0x38;
+    constexpr int SPRITE_BOX_RIGHT = 0x3C;
     // A sprite of Mario Party 2's sprite manager (mp_hud_bar_float): its x and y, floats at 4 and 8, its centre, its
     // scale across, a float at 0x18, and its picture's data, a pointer at 0x84.
     constexpr int FLOAT_SPRITE_X = 0x04;
@@ -463,6 +466,9 @@ namespace {
     gpr picture_widened = 0;
     int16_t picture_x = 0;
     uint32_t picture_scale = 0;
+    bool picture_box = false;
+    int16_t picture_box_left = 0;
+    int16_t picture_box_right = 0;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -1891,6 +1897,16 @@ static void widen_picture(uint8_t* rdram, gpr x) {
     }
     gpr sprite = x - SPRITE_X;
     picture_widened = sprite;
+    picture_box = sprite_boxed;
+    if (picture_box) {
+        picture_box_left = MEM_H(SPRITE_BOX_LEFT, sprite);
+        picture_box_right = MEM_H(SPRITE_BOX_RIGHT, sprite);
+        MEM_H(SPRITE_BOX_LEFT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_left - HALF) * widening);
+        MEM_H(SPRITE_BOX_RIGHT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_right - HALF) * widening);
+        fprintf(stderr, "DDBG widen box %08x %d..%d by %.3f
+", (uint32_t)sprite, (int)picture_box_left, (int)picture_box_right, widening);
+        return;
+    }
     picture_x = MEM_H(SPRITE_X, sprite);
     picture_scale = MEM_W(SPRITE_SCALE_X, sprite);
     float from_centre = ((float)picture_x - HALF) * widening;
@@ -2135,8 +2151,13 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_picture) {
         sprite_picture = false;
         if (picture_widened != 0) {
-            MEM_H(SPRITE_X, picture_widened) = picture_x;
-            MEM_W(SPRITE_SCALE_X, picture_widened) = picture_scale;
+            if (picture_box) {
+                MEM_H(SPRITE_BOX_LEFT, picture_widened) = picture_box_left;
+                MEM_H(SPRITE_BOX_RIGHT, picture_widened) = picture_box_right;
+            } else {
+                MEM_H(SPRITE_X, picture_widened) = picture_x;
+                MEM_W(SPRITE_SCALE_X, picture_widened) = picture_scale;
+            }
             picture_widened = 0;
         }
         GfxCommand commands[2];
