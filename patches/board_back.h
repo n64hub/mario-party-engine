@@ -7,6 +7,7 @@
 //
 //     board_back_area(left, top, scale, mirrored, side, area);   the map to pick the tiles of
 //     gfx = board_back_begin(&game_gfx);           its own list, black behind it, a scissor to the window's edges
+//                                                  (board_back_begin_blended for see-through tiles)
 //     ...the game's own modes and combiner...
 //     board_back_view(gfx, left, top, scale, mirrored, map_width);
 //     ...for each tile: board_back_tile (or the game's texture load, then board_back_quad)...
@@ -21,6 +22,9 @@
 // which makes this view the last.
 void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 area[4]);
 Gfx** board_back_begin(Gfx** game_gfx);
+// board_back_begin for tiles the game draws see-through (its alpha under 255): no black behind them, so that they blend
+// over the picture the frame before left, as on a console, and black only past the map's sides.
+Gfx** board_back_begin_blended(Gfx** game_gfx);
 // The map's (left, top) at the picture's left edge (or its right edge, mirrored), the map drawn at scale times its size.
 // map_width is the whole map's width in its pixels, the tiles not loaded yet included.
 void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 map_width);
