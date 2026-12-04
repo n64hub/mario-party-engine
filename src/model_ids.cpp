@@ -17,6 +17,15 @@
 //   and mp_model_slot_end after it. A slot whose data changed holds another model: its parts' IDs change with it, so
 //   the new model's parts aren't paired with the old one's. The camera is in the ID too, as each camera draws the same
 //   parts at a matrix of its own.
+//   But a game loads a model again, a copy of it at another address, and draws it on from where the old one was:
+//   Mario Party 1's Skateboard Scamper does so for each racer as the intro's camera pans along the track, a few frames
+//   apart, and with IDs of their own, a racer's parts went unpaired for a frame, drawn in the frame between at the new
+//   frame's matrix with the camera partway: the racer jumped ahead and back, and Yoshi's shoe sank into the board
+//   (n64hub/mario-party-recomp#280). So a slot whose data changed keeps the IDs it had where its walk queued the same
+//   parts as its last walk with the old data (as many, of the same numbers), and its first part drawn goes on from
+//   that part of the frame before, as a copy's number is kept: within a fiftieth of its distance from the eye of
+//   where its step goes on to, and turned under 75 degrees, the same side out. Another model put in the slot keeps
+//   none of the old one's parts, or stands elsewhere.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -300,6 +309,22 @@ namespace {
     // What each slot last held, and how many times it changed, which goes into its parts' IDs.
     gpr slot_data[SLOTS];
     uint32_t slot_generation[SLOTS];
+    // The parts each slot's walk queued (a sum of their numbers mixed, and how many), of the walk going on and of the
+    // last one done. And a slot whose data changed, until its first part drawn tells whether it is the same model loaded
+    // again (the header says how): the generation it had, and what its last walk with the old data queued.
+    uint32_t walk_parts_sum[SLOTS];
+    uint32_t walk_parts[SLOTS];
+    uint32_t slot_parts_sum[SLOTS];
+    uint32_t slot_parts[SLOTS];
+    struct Reloaded {
+        bool pending;
+        uint32_t generation;
+        uint32_t parts_sum;
+        uint32_t parts;
+        uint32_t new_generation;
+        int32_t frame;
+    };
+    Reloaded reloaded[SLOTS];
     // The model being walked (its slot, or -1, its data and the camera).
     int32_t walking = -1;
     gpr walking_data = 0;
@@ -850,6 +875,64 @@ namespace {
         return false;
     }
 
+    // Whether a part of the model loaded again, at origin and pose now, goes on from a copy of the same part of the
+    // slot's model of the frame before (part_id, with no copy's number): within a fiftieth of its distance from the eye
+    // of where that copy's step goes on to, and turned less than 75 degrees from it, the same side out.
+    bool goes_on(uint32_t part_id, const Pose& now, const float origin[3], int32_t frame) {
+        auto found = copies.find(part_id);
+        if ((found == copies.end()) || (found->second.frame != frame - 1) || (now.sign == 0)) {
+            return false;
+        }
+        const Copies& c = found->second;
+        float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+        for (int i = 0; i < COPIES; i++) {
+            if (!(c.taken & (1u << i))) {
+                continue;
+            }
+            bool stepped = (c.stepped & (1u << i)) != 0;
+            float d = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                float to = c.now[i].origin[k] + (stepped ? c.now[i].step[k] : 0.0f);
+                d += (origin[k] - to) * (origin[k] - to);
+            }
+            if (std::sqrt(d) > (COPY_NEAR * reach + 0.01f)) {
+                continue;
+            }
+            auto was = seen.find(part_id | ((uint32_t)i << COPY_SHIFT));
+            float axis[3];
+            if ((was != seen.end()) && (was->second.frame == frame - 1) && (was->second.pose.sign == now.sign) &&
+                (turn_between(was->second.pose, now, axis) >= TURN_TRACE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A walked part's ID with its slot's generation: the one it had before its data changed where the slot's first
+    // part drawn since tells it is the same model loaded again (the header says how), the new one otherwise.
+    uint32_t reloaded_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame) {
+        constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << GENERATION_SHIFT;
+        uint32_t slot = (id >> MODEL_SHIFT) & (SLOTS - 1);
+        Reloaded& r = reloaded[slot];
+        uint32_t generation = (id & GENERATION_BITS) >> GENERATION_SHIFT;
+        if (r.pending && (generation == (r.new_generation & (GENERATIONS - 1)))) {
+            r.pending = false;
+            uint32_t old_id = (id & ~GENERATION_BITS) | ((r.generation & (GENERATIONS - 1)) << GENERATION_SHIFT);
+            if ((r.parts == slot_parts[slot]) && (r.parts_sum == slot_parts_sum[slot]) &&
+                goes_on(old_id, now, origin, frame)) {
+                slot_generation[slot] = r.generation;
+                r.frame = frame;
+            }
+            else {
+                r.frame = frame - 1;
+            }
+        }
+        if ((r.frame == frame) && (generation == (r.new_generation & (GENERATIONS - 1)))) {
+            return (id & ~GENERATION_BITS) | ((r.generation & (GENERATIONS - 1)) << GENERATION_SHIFT);
+        }
+        return id;
+    }
+
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
@@ -950,16 +1033,28 @@ extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) 
         return;
     }
     if (slot_data[slot] != data) {
+        Reloaded& r = reloaded[slot];
+        r.pending = (slot_data[slot] != 0);
+        r.generation = slot_generation[slot];
+        r.parts_sum = slot_parts_sum[slot];
+        r.parts = slot_parts[slot];
         slot_data[slot] = data;
         slot_generation[slot]++;
+        r.new_generation = slot_generation[slot];
     }
     walking = slot;
     walking_data = data;
     walking_camera = (uint32_t)camera;
     walk_number++;
+    walk_parts_sum[slot] = 0;
+    walk_parts[slot] = 0;
 }
 
 extern "C" void mp_model_slot_end(uint8_t*) {
+    if (walking >= 0) {
+        slot_parts_sum[walking] = walk_parts_sum[walking];
+        slot_parts[walking] = walk_parts[walking];
+    }
     walking = -1;
 }
 
@@ -1088,6 +1183,8 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     part_copies[part]++;
+    walk_parts_sum[walking] += ((uint32_t)part + 1u) * 2654435761u;
+    walk_parts[walking]++;
     // The copy's number goes in as it is pushed (mp_model_push), by where it is drawn.
     queued[place] = ID_BASE | (walking_camera << CAMERA_SHIFT) |
                     ((slot_generation[walking] & (GENERATIONS - 1)) << GENERATION_SHIFT) |
@@ -1349,6 +1446,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         origin[c] = element(rdram, mtx, 12 + c);
     }
     if (!is_course(id)) {
+        if (!is_loose(id)) {
+            id = reloaded_id(id, now, origin, frame);
+        }
         int32_t copy = copy_number(id, origin, frame);
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
@@ -1408,7 +1508,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     size_t others = here.course ? 0 : placed_count;
     // A part whose move is that of a part of its model's copy drawn before it, as where the model only grew or shrank
     // about that part, jumped as that part did (the header says why).
-    for (size_t i = 0; keep && paired && (i < others); i++) {
+    for (size_t i = 0; keep && paired && here.stepped && (i < others); i++) {
         const Placed& by = placed[i];
         if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
             (by.jumped != here.jumped) && carried(by, here)) {
