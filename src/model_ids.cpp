@@ -1338,19 +1338,24 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             for (int c = 0; c < CAMERAS; c++) {
-                int n = 0, kept = 0, owns = 0, paired_n = 0, spreads = 0, cuts = 0;
+                int n = 0, kept = 0, owns = 0, paired_n = 0, spreads = 0, cuts = 0, skips = 0, newk = 0;
+                auto skipped = [&](const Placed& p) {
+                    return p.keep && (position_of(p.keep, turning_camera[c], p.jumped) == G_EX_COMPONENT_SKIP);
+                };
                 for (size_t i = 0; i < placed_count; i++) {
                     const Placed& p = placed[i];
                     if ((int)camera_of(p.id) != c) continue;
                     n++; kept += p.keep ? 1 : 0; owns += p.own ? 1 : 0; paired_n += p.d_paired ? 1 : 0;
                     spreads += p.spreads ? 1 : 0; cuts += p.d_cut ? 1 : 0;
+                    skips += skipped(p) ? 1 : 0; newk += (p.keep && !p.d_paired) ? 1 : 0;
                 }
                 if (n == 0) continue;
-                std::fprintf(stderr, "DLOG ms %lld f %d cam %d n %d keep %d own %d paired %d spreads %d cut %d turning %d\n",
-                             ms, placed_frame, c, n, kept, owns, paired_n, spreads, cuts, (int)turning_camera[c]);
+                std::fprintf(stderr, "DLOG ms %lld f %d cam %d n %d keep %d own %d paired %d spreads %d cut %d turning %d skippos %d newkept %d pp %d tp %d mp %d\n",
+                             ms, placed_frame, c, n, kept, owns, paired_n, spreads, cuts, (int)turning_camera[c], skips, newk,
+                             paired_parts[c], turned_parts[c], moved_parts[c]);
                 for (size_t i = 0; i < placed_count; i++) {
                     const Placed& p = placed[i];
-                    if (((int)camera_of(p.id) != c) || (!p.own && p.keep)) continue;
+                    if (((int)camera_of(p.id) != c) || (!p.own && p.keep && p.d_paired && !skipped(p))) continue;
                     std::fprintf(stderr, "DOWN f %d cam %d id %08x model %08x own %d keep %d keep0 %d paired %d mb %d sp %d sign %d wo %d j %d cut %d at %.1f %.1f %.1f\n",
                                  placed_frame, c, p.id, p.d_model, p.own, p.keep, p.d_keep0, p.d_paired, p.d_model_before,
                                  p.spreads, p.d_sign, p.d_went_on, (int)p.d_jumped, p.d_cut, p.origin[0], p.origin[1], p.origin[2]);
