@@ -1903,8 +1903,7 @@ static void widen_picture(uint8_t* rdram, gpr x) {
         picture_box_right = MEM_H(SPRITE_BOX_RIGHT, sprite);
         MEM_H(SPRITE_BOX_LEFT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_left - HALF) * widening);
         MEM_H(SPRITE_BOX_RIGHT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_right - HALF) * widening);
-        fprintf(stderr, "DDBG widen box %08x %d..%d by %.3f
-", (uint32_t)sprite, (int)picture_box_left, (int)picture_box_right, widening);
+        fprintf(stderr, "DDBG widen box %08x %d..%d by %.3f\n", (uint32_t)sprite, (int)picture_box_left, (int)picture_box_right, widening);
         return;
     }
     picture_x = MEM_H(SPRITE_X, sprite);
