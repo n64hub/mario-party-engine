@@ -327,6 +327,9 @@
 #include <vector>
 
 #include "display_list.h"
+#include <cstdio>
+// DIAG: temporary logging for the Bowl Over card, not for merging.
+extern "C" bool mp_diag_log() { static const bool on = getenv("MP_HUD_LOG") != nullptr; static int n = 0; return on && (n++ < 6000); }
 
 using namespace mp_display_list;
 
@@ -2046,6 +2049,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                                           ((box_left == HALF) && (box_right >= SCREEN_W)))) ||
                         ((width == HALF) && (height >= SCREEN_H));
     sprite_picture = (width >= SCREEN_W) || half_picture;
+    if (mp_diag_log()) fprintf(stderr, "DIAG sprite %08X gfx %08X w %.1f h %.1f at %d %.1f,%.1f pic %d 4x3 %d\n", (uint32_t)sprite, (uint32_t)MEM_W(0, gfx), width, height, (int)at, sprite_x, sprite_y, (int)sprite_picture, (int)picture_4x3);
     picture_tint = 0;
     gpr texels = sprite_texels;
     int32_t texel_bytes = sprite_texel_bytes;
@@ -2366,6 +2370,7 @@ extern "C" float mp_hud_sprite_right(uint8_t* rdram) {
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
+    if (mp_diag_log()) fprintf(stderr, "DIAG picture_start gfx %08X\n", (uint32_t)MEM_W(0, gfx));
     own_picture = picture_4x3;
     if (own_picture) {
         GfxCommand commands[2];
@@ -2437,6 +2442,7 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
 }
 
 extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    if (mp_diag_log()) fprintf(stderr, "DIAG strips_picture gfx %08X key %08X\n", (uint32_t)MEM_W(0, gfx), key);
     view_moved = 0;
     strips_key = (gpr)(int32_t)key;
     view_strips = (int32_t)MEM_W(0, gfx);
