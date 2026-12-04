@@ -2106,14 +2106,23 @@ extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     }
     view_moved = 0;
     // The scissor the picture's code wrote from the moved viewport (gDPSetScissor: x and y of each corner, 12 bits of
-    // quarter pixels each), back where the viewport is: gEXSetRectAlign moves rectangles, not scissors.
+    // quarter pixels each), back where the viewport is: gEXSetRectAlign moves rectangles, not scissors. Moved a part of
+    // a pixel, a corner the code wrote in whole pixels (truncated) would come back that part short, or below 0 at the
+    // left and top, and is put on the nearest whole pixel, 0 at least.
     uint32_t word0 = (uint32_t)MEM_W(0, view_scissor);
     uint32_t word1 = (uint32_t)MEM_W(4, view_scissor);
     if ((word0 >> 24) == 0xED) {
-        uint32_t x = (uint32_t)view_right;
-        uint32_t y = (uint32_t)view_down;
-        word0 = (word0 & 0xFF000000u) | ((((word0 >> 12) & 0xFFF) - x) << 12) | ((word0 & 0xFFF) - y);
-        word1 = (word1 & 0xFF000000u) | ((((word1 >> 12) & 0xFFF) - x) << 12) | ((word1 & 0xFFF) - y);
+        auto back = [](uint32_t corner, int32_t moved) {
+            int32_t at = (int32_t)corner - moved;
+            if ((moved % 4) != 0) {
+                at = ((at + 2) / 4) * 4;
+            }
+            return (uint32_t)std::max(0, std::min(at, 0xFFF));
+        };
+        word0 = (word0 & 0xFF000000u) | (back((word0 >> 12) & 0xFFF, view_right) << 12) |
+                back(word0 & 0xFFF, view_down);
+        word1 = (word1 & 0xFF000000u) | (back((word1 >> 12) & 0xFFF, view_right) << 12) |
+                back(word1 & 0xFFF, view_down);
         MEM_W(0, view_scissor) = (int32_t)word0;
         MEM_W(4, view_scissor) = (int32_t)word1;
     }
