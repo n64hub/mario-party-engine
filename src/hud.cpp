@@ -291,6 +291,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -1369,6 +1370,15 @@ namespace {
                     }
                     break;
             }
+        }
+        if (lined && (getenv("MP_HUD_STRIPS_LOG") != nullptr)) { // DIAGNOSTIC, not to land
+            static int frame = 0;
+            fprintf(stderr, "STRIPS %d n=%zu", frame++, strips.size());
+            for (size_t k = 0; k < strips.size(); k++) {
+                const Strip& d = strips[k];
+                fprintf(stderr, " | %d,%d,%d,%d s%d t%d %d,%d", d.xl, d.yl, d.xh, d.yh, d.s, d.t, d.dsdx, d.dtdy);
+            }
+            fprintf(stderr, "\n");
         }
         unpair_rescaled(rdram, key, start, commands, strips, lined);
 
