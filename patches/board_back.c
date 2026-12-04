@@ -15,6 +15,15 @@
 //   game gives it for what it draws. A scissor to the window's edges, and black behind the tiles for past the map's own
 //   edges: the game never clears a board's frame (its tiles cover 4:3), so the window's sides would show what an
 //   earlier frame left there.
+// - board_back_begin_blended: the same list for tiles the game draws see-through (an alpha under 255), with black only
+//   past the map's sides (board_back_view), not behind the tiles. The game never clears the frame, so on a console
+//   such tiles blend over the picture the frame before left in the framebuffer: the same tiles where the view holds
+//   still, which a few frames bring to the tiles' full brightness, and what moves over them (Mario Party 1's ending
+//   fireworks) fading out behind it. Over black they were only as bright as their alpha: Mario Party 1's board ending
+//   (its alpha 0x60 and 0xC0 shot by shot) drew its backdrop at 38% and 75% of its brightness, and its opaque picture
+//   of the stage in the middle (the game's own rectangles, at full brightness) showed as stair-stepped light blocks
+//   cut out of a dark screen. RT64 keeps a framebuffer's picture from one frame to the next, so blended over it the
+//   tiles come to their full brightness as they do on a console.
 // - board_back_end: while a wipe closes the camera's scissor (camera_view_wipe: Mario Party 1's and 2's to a band
 //   between turns, 3's sideways), black past it over the tiles, as on a console, where the game draws them after
 //   setting it: under the window's scissor alone, the board's map stayed in view and only its 3D spaces were wiped
@@ -100,6 +109,8 @@ static Vtx corners[LISTS][BOARD_BACK_CORNERS];
 static Mtx scrolls[LISTS];
 static s32 list_index;
 static Gfx* list;
+// Whether this frame's tiles are blended over the frame before's picture (board_back_begin_blended).
+static s32 blended;
 static Vtx* next_corner;
 static Mtx projection;
 // A quarter of a pixel to a unit, for the black past a wipe placed finer than the tiles' pixels.
@@ -193,14 +204,18 @@ void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 a
     }
 }
 
-Gfx** board_back_begin(Gfx** game_gfx) {
+static Gfx** begin(Gfx** game_gfx, s32 see_through) {
     list = lists[list_index];
     next_corner = corners[list_index];
+    blended = see_through;
     gSPDisplayList((*game_gfx)++, list);
 
     gEXEnable(list++);
     gEXPushScissor(list++);
     gEXSetScissor(list++, G_SC_NON_INTERLACE, G_EX_ORIGIN_LEFT, G_EX_ORIGIN_RIGHT, 0, 0, 0, SCREEN_H);
+    if (blended) {
+        return &list;
+    }
 
     gDPPipeSync(list++);
     gEXPushOtherMode(list++);
@@ -216,6 +231,16 @@ Gfx** board_back_begin(Gfx** game_gfx) {
     gEXPopOtherMode(list++);
     return &list;
 }
+
+Gfx** board_back_begin(Gfx** game_gfx) {
+    return begin(game_gfx, FALSE);
+}
+
+Gfx** board_back_begin_blended(Gfx** game_gfx) {
+    return begin(game_gfx, TRUE);
+}
+
+static void black_beside(Gfx** gfx, f32 map_left, f32 map_right);
 
 void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 map_width) {
     Mtx* scroll = &scrolls[list_index];
@@ -267,6 +292,9 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
         frame_4x3 = frame - 2;
     }
     tell_widest();
+    if (blended && (map_width > 0)) {
+        black_beside(gfx, map_left, map_right);
+    }
     if (pans(left, top, scale, mirrored)) {
         gEXMatrixGroupDecomposed((*gfx)++, SCROLL_GROUP, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_INTERPOLATE,
                                  G_EX_COMPONENT_SKIP, G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP,
@@ -380,14 +408,9 @@ static void black_quad(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     gSP2Triangles((*gfx)++, 0, 1, 2, 0, 0, 2, 3, 0);
 }
 
-// Black past a closing wipe's scissor over the tiles: left of it, right of it, above and below it, out past the window's
-// edges.
-static void black_past(Gfx** gfx, u16 origins[2], s32 edges[4]) {
-    s32 far = SCREEN_W * 4 * 2;
-    s32 left = picture_x(origins[0], edges[0]);
-    s32 right = picture_x(origins[1], edges[2]);
-    s32 top = edges[1] * 4;
-    s32 bottom = edges[3] * 4;
+// Black quads in the tiles' picture, in quarter pixels: count of them, each left, top, right and bottom.
+static void black_quads(Gfx** gfx, s32 quads[][4], s32 count) {
+    s32 i;
 
     if (!quarter_made) {
         f32 m[4][4];
@@ -411,16 +434,43 @@ static void black_past(Gfx** gfx, u16 origins[2], s32 edges[4]) {
     gDPSetRenderMode((*gfx)++, G_RM_OPA_SURF, G_RM_OPA_SURF2);
     gDPSetCombineMode((*gfx)++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
     gDPSetPrimColor((*gfx)++, 0, 0, 0, 0, 0, 255);
-    black_quad(gfx, -far, 0, left, SCREEN_H * 4);
-    black_quad(gfx, right, 0, SCREEN_W * 4 + far, SCREEN_H * 4);
-    black_quad(gfx, -far, 0, SCREEN_W * 4 + far, top);
-    black_quad(gfx, -far, bottom, SCREEN_W * 4 + far, SCREEN_H * 4);
+    for (i = 0; i < count; i++) {
+        black_quad(gfx, quads[i][0], quads[i][1], quads[i][2], quads[i][3]);
+    }
     gDPPipeSync((*gfx)++);
     gEXPopPrimColor((*gfx)++);
     gEXPopCombineMode((*gfx)++);
     gEXPopOtherMode((*gfx)++);
     gSPPopMatrix((*gfx)++, G_MTX_MODELVIEW);
     gEXPopMatrixGroup((*gfx)++, G_MTX_MODELVIEW);
+}
+
+// Black past a closing wipe's scissor over the tiles: left of it, right of it, above and below it, out past the window's
+// edges.
+static void black_past(Gfx** gfx, u16 origins[2], s32 edges[4]) {
+    s32 far = SCREEN_W * 4 * 2;
+    s32 quads[4][4] = {
+        { -far, 0, picture_x(origins[0], edges[0]), SCREEN_H * 4 },
+        { picture_x(origins[1], edges[2]), 0, SCREEN_W * 4 + far, SCREEN_H * 4 },
+        { -far, 0, SCREEN_W * 4 + far, edges[1] * 4 },
+        { -far, edges[3] * 4, SCREEN_W * 4 + far, SCREEN_H * 4 },
+    };
+
+    black_quads(gfx, quads, 4);
+}
+
+// Black past the map's sides on the screen (board_back_view's), out past the window's edges, before tiles blended over
+// the frame before's picture: past the map there are no tiles, and the window's sides would keep what an earlier frame
+// left there. Drawn where this frame's view puts the map's sides, not moved with the scroll between frames: the window
+// is past a map's side only for a map narrower than it, which a board's camera keeps in the picture's middle.
+static void black_beside(Gfx** gfx, f32 map_left, f32 map_right) {
+    s32 far = SCREEN_W * 4 * 2;
+    s32 quads[2][4] = {
+        { -far, 0, (s32)(map_left * 4.0f), SCREEN_H * 4 },
+        { (s32)(map_right * 4.0f), 0, SCREEN_W * 4 + far, SCREEN_H * 4 },
+    };
+
+    black_quads(gfx, quads, 2);
 }
 
 void board_back_end(Gfx** gfx) {

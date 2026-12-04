@@ -33,7 +33,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   patch says is drawn no wider than an aspect past 4:3, a stage whose 3D ends short of a wide window's edges, is drawn
   to the window's edges up to that width, with black only past it. The wipe between turns, which closes the board
   camera's scissor, takes the map away with the 3D, its black out to the window's edges, and the 3D keeps its width
-  as it goes.
+  as it goes. Tiles a game draws see-through (Mario Party's board ending, at an alpha of 0x60 and 0xC0) have no
+  black behind them (board_back_begin_blended), so that they blend over the frame before's picture and come to their
+  full brightness as on a console, rather than drawn dim over black around the game's own opaque picture.
 - `src/hud.cpp`: a board's HUD past 4:3, the four players' panels drawn at the window's left and right edges (with
   their items, those drawn as triangles too, the hand that carries one out and an item flown to another panel), and a
   picture as wide as the screen (a minigame's sky) stretched over the window wherever the game puts it, through hooks
@@ -107,6 +109,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
   the bridge at a join between its ice blocks).
+  A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
+  keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
+  were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
+  intro's camera pans, Yoshi's shoe sunk into the board).
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
@@ -145,10 +151,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Original (as on the console, the default) or Fast: their names, values and wording, the same in every game, and what
   a game's hooks ask of them. Fast board movement walks from space to space in half the time, Fast map scrolling moves
   the map's view twice as fast.
-- `src/texture_filter.cpp`: Texture Filtering on the Graphics tab. Original (as on the console, the default) keeps
-  the filter each draw chose, which mixes sharp and smoothed art (most sprites and backgrounds sharp, some, and most
-  models, smoothed); Nearest samples every texture, 3D models' too, at its nearest texel. RecompFrontend's
-  `set_texture_filter` gives it to RT64.
+- `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
+  display's next refresh after RT64 has drawn it: the graphics thread takes the frame's display lists as soon as the
+  game sends them and swaps the frame in as soon as it is drawn (a game's us.toml hooks the tests of its loop's two
+  retrace waits and asks `mp_input_lag_reduced()` whether to skip them), the runtime presents it at the swap
+  (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last frames interpolated from the one
+  before (RecompFrontend's `set_newest_frame_first`). From the game's read of the controllers to the present, a
+  median of 14 ms in each game's minigames on a 60 Hz display; Original keeps the console's waits, 20-53 ms.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
@@ -164,9 +173,10 @@ Anything else the games share comes here when a change needs it in more than one
 
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
-  `src/model_textures.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp` and `src/crash_trace.cpp` into
+  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/launcher_background.cpp` and
+  `src/crash_trace.cpp` into
   the game, with RT64's `include/` on its path. The game's `src/game/config.cpp` adds the board's options to its
-  General tab (`mp_board_options::add`) and Texture Filtering to its Graphics tab (`mp_texture_filter::add`), and its
+  General tab (`mp_board_options::add`) and Input Lag to its Graphics tab (`mp_input_lag::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
 - `patches/Makefile` compiles `lib/mario-party-engine/patches/*.c` with the game's own patches, against the game's
