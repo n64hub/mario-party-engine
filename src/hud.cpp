@@ -130,6 +130,29 @@
 //   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
 //   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
 //   mp_hud_sprite_reach never moves it.
+// - mp_hud_sprite_height, from a game's hook just before mp_hud_sprite_start, how tall the sprite is on the screen (its
+//   frame's height by its scale). One half the screen wide (mp_hud_sprite_width) and at least as tall as it is a half's
+//   picture, as a boxed one is, wherever the game puts it: stretched over the window. Mario Party's pause menu in
+//   Mushroom Village tints Item List's page with two such sprites (its halves, x 0 and 160), and Current Standings'
+//   with sprites as wide as the screen: Standings' tint covered the window, Item List's only the 4:3 middle, and its
+//   left half, which mp_hud_sprite_reach took for one reaching past 4:3 (from its x less its width), was drawn a pixel
+//   left of the right half, a line of the village between them down the middle.
+// - mp_hud_sprite_groups, from a game's hook just before mp_hud_sprite_start, the sprite manager's table of groups'
+//   addresses, how many it holds and its groups' members' offset. A picture (as wide as the screen, or a half's) the
+//   game drew wholly off the screen, no texture rectangle of it from x 0 to 320 (the game draws a picture parked at x 320
+//   from there on), parks its group: no other sprite of that group reaches past 4:3 until the game draws some of a
+//   picture of it on the screen again, so the game drops one off the screen as on the console.
+//   The pause menu's page not shown waits off the screen beside the one shown (right of it, or left after the menu is
+//   paged left), its own sprites in its groups with its pictures: the board names of Standings at the window's right
+//   over Item List, and the coin and the end of an item's name ("ot" of Talking Parrot) at its left over Standings.
+//   mp_hud_group_killed and mp_hud_reset forget a parked group.
+// - mp_hud_sprite_texels, from a game's hook just before mp_hud_sprite_start, the address of the sprite's frame's texels
+//   and how many bytes of them to look at. A picture all of one colour (a window's tint) makes its group (from
+//   mp_hud_sprite_groups) a window's: only that is stretched over the window, and the group's other pictures (the
+//   window's text, drawn into pictures as big) are drawn where the game puts them, in the 4:3 middle, in line with the
+//   window's sprites. Stretched, the pause menu's Item List's text ("Coin Box", "x 300") was drawn wider than and apart
+//   from the glove and coin beside it. A picture of a group with no such tint (a minigame's sky) is stretched as before.
+//   mp_hud_group_killed and mp_hud_reset forget a window's group.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -289,6 +312,11 @@ namespace {
     // How many messages' groups are kept: Mario Party's message module keeps up to 16 groups a message, and two
     // messages may be up at once.
     constexpr int MESSAGES = 32;
+    // How many parked pages' groups are kept (mp_hud_sprite_groups): Mario Party's pause menu parks two pages of two
+    // groups each.
+    constexpr int PARKED = 16;
+    // The most members a group of the sprite manager's table is taken to have, past which its address isn't a group's.
+    constexpr uint16_t GROUP_MOST = 256;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
@@ -457,6 +485,23 @@ namespace {
     float box_left = 0.0f, box_right = 0.0f;
     bool sprite_box = false;
     bool sprite_boxed = false;
+    // How tall the next sprite is on the screen, from mp_hud_sprite_height (0 for a game whose hook doesn't say).
+    float sprite_height = 0.0f;
+    // The sprite manager's table of groups' addresses, from mp_hud_sprite_groups (0 for a game whose hook doesn't say),
+    // how many it holds and its groups' members' offset; the group of the picture being drawn (0 for none), and the
+    // groups whose picture the game last drew wholly off the screen (0 for none): a menu's page parked beside it.
+    gpr group_table = 0;
+    int32_t group_slots = 0;
+    int32_t group_members = 0;
+    gpr picture_group = 0;
+    gpr parked[PARKED];
+    int parked_next = 0;
+    // The texels of the next sprite's frame and how many bytes of them to look at, from mp_hud_sprite_texels (0 for a
+    // game whose hook doesn't say), and the groups that drew a picture of one colour (a window's tint), 0 for none.
+    gpr sprite_texels = 0;
+    int32_t sprite_texel_bytes = 0;
+    gpr windows[PARKED];
+    int windows_next = 0;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -563,6 +608,106 @@ namespace {
             }
         }
         return false;
+    }
+
+    // The group in the sprite manager's table (mp_hud_sprite_groups) that has this sprite as a member, 0 for none.
+    gpr group_of(uint8_t* rdram, gpr sprite) {
+        for (int32_t i = 0; i < group_slots; i++) {
+            gpr group = (gpr)(int32_t)MEM_W(i * 4, group_table);
+            uint32_t address = (uint32_t)group;
+            if ((address < 0x80000000u) || (address >= 0x80800000u) || (MEM_HU(GROUP_COUNT, group) > GROUP_MOST)) {
+                continue;
+            }
+            if (has_member(rdram, group, group_members, sprite)) {
+                return group;
+            }
+        }
+        return 0;
+    }
+
+    // Whether this sprite is a member of a page parked off the screen.
+    bool is_parked(uint8_t* rdram, gpr sprite) {
+        for (gpr group : parked) {
+            if ((group != 0) && has_member(rdram, group, group_members, sprite)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the display list from start up to end draws a texture rectangle (gSPTextureRectangle or its flipped kin)
+    // on the screen, any of it from x 0 to 320: the sprite manager drops one wholly past the screen's left edge, but
+    // draws one from its right edge on (Mario Party's at x 320). A span too long to look through is taken to.
+    bool draws_on_screen(uint8_t* rdram, gpr start, gpr end) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > 4096)) {
+            return true;
+        }
+        for (gpr at = start; at + 8 <= end; at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            uint32_t op = w0 >> 24;
+            if ((op != 0xE4) && (op != 0xE5)) {
+                continue;
+            }
+            // Its right edge in the first word, its left in the second, each 10.2 from bit 12.
+            uint32_t right = (w0 >> 12) & 0xFFF;
+            uint32_t left = ((uint32_t)MEM_W(4, at) >> 12) & 0xFFF;
+            if ((left < (uint32_t)SCREEN_W * 4) && (right > 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether bytes of texels at texels are all the same and not 0 (a picture of one colour), up to 128 KB of them.
+    bool one_colour(uint8_t* rdram, gpr texels, int32_t bytes) {
+        uint32_t address = (uint32_t)texels;
+        if ((bytes < 4) || (bytes > 0x20000) || ((address & 3) != 0) || (address < 0x80000000u) ||
+            (address + (uint32_t)bytes > 0x80800000u)) {
+            return false;
+        }
+        uint32_t first = (uint32_t)MEM_W(0, texels);
+        // And not 0: a picture all clear (a window's text layer's blank start) is no tint.
+        if ((first == 0) || (((first ^ (first >> 8)) & 0xFFFFFF) != 0)) {
+            return false;
+        }
+        for (int32_t i = 4; i + 4 <= bytes; i += 4) {
+            if ((uint32_t)MEM_W(i, texels) != first) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool is_window(gpr group) {
+        for (gpr known : windows) {
+            if (known == group) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void mark_window(gpr group) {
+        if (!is_window(group)) {
+            windows[windows_next] = group;
+            windows_next = (windows_next + 1) % PARKED;
+        }
+    }
+
+    // The group's picture was drawn wholly off the screen (off) or not.
+    void park(gpr group, bool off) {
+        for (gpr& known : parked) {
+            if (known == group) {
+                if (!off) {
+                    known = 0;
+                }
+                return;
+            }
+        }
+        if (off) {
+            parked[parked_next] = group;
+            parked_next = (parked_next + 1) % PARKED;
+        }
     }
 
     // The side of the window this sprite's group is drawn at, as mp_hud_side_sprites set: -1 left, 1 right, 0 none.
@@ -836,6 +981,19 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             piece.group = 0;
         }
     }
+    for (gpr& known : parked) {
+        if (known == group) {
+            known = 0;
+        }
+    }
+    for (gpr& known : windows) {
+        if (known == group) {
+            known = 0;
+        }
+    }
+    if (picture_group == group) {
+        picture_group = 0;
+    }
     for (Panel& panel : panels) {
         if (panel.group == group) {
             panel.group = 0;
@@ -851,6 +1009,9 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(messages, 0, sizeof(messages));
     std::memset(sides, 0, sizeof(sides));
     std::memset(bar, 0, sizeof(bar));
+    std::memset(parked, 0, sizeof(parked));
+    std::memset(windows, 0, sizeof(windows));
+    picture_group = 0;
     for (Panel& panel : panels) {
         panel.group = 0;
         panel.hand = 0;
@@ -895,6 +1056,21 @@ extern "C" void mp_hud_sprite_box(uint8_t* rdram, float left, float right) {
     box_left = left;
     box_right = right;
     sprite_box = true;
+}
+
+extern "C" void mp_hud_sprite_height(uint8_t* rdram, float height) {
+    sprite_height = height;
+}
+
+extern "C" void mp_hud_sprite_texels(uint8_t* rdram, gpr texels, int32_t bytes) {
+    sprite_texels = texels;
+    sprite_texel_bytes = bytes;
+}
+
+extern "C" void mp_hud_sprite_groups(uint8_t* rdram, gpr groups, int32_t count, int32_t members) {
+    group_table = groups;
+    group_slots = (groups != 0) ? count : 0;
+    group_members = members;
 }
 
 namespace {
@@ -1674,13 +1850,38 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_width = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
+    float height = sprite_height;
+    sprite_height = 0.0f;
     // A sprite drawn in a box: one from the screen's side (or past it: Desert Dash's right sky's box ends at 321) to
-    // its middle is a split screen's half's picture, and any other's reach is from its box.
+    // its middle is a split screen's half's picture, and any other's reach is from its box. One half the screen wide
+    // and as tall as it is a half's picture too, wherever it is (a menu's half-page sliding with it).
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool half_picture = sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
-                                         ((box_left == HALF) && (box_right >= SCREEN_W)));
+    bool half_picture = (sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
+                                          ((box_left == HALF) && (box_right >= SCREEN_W)))) ||
+                        ((width == HALF) && (height >= SCREEN_H));
     sprite_picture = (width >= SCREEN_W) || half_picture;
+    picture_group = 0;
+    gpr texels = sprite_texels;
+    int32_t texel_bytes = sprite_texel_bytes;
+    sprite_texels = 0;
+    sprite_texel_bytes = 0;
+    if (sprite_picture && !picture_4x3 && (group_slots > 0)) {
+        // Its group, to tell at its end whether the game drew it wholly off the screen. A picture of one colour (a
+        // window's tint) makes its group a window: the group's other pictures, the window's text and the like, are drawn
+        // in the 4:3 middle where the game puts them, in line with the window's other sprites, and only the tint is
+        // stretched over the window.
+        picture_group = group_of(rdram, sprite);
+        if ((picture_group != 0) && (texels != 0)) {
+            if (one_colour(rdram, texels, texel_bytes)) {
+                mark_window(picture_group);
+            } else if (is_window(picture_group)) {
+                sprite_picture = false;
+                picture_group = 0;
+                return;
+            }
+        }
+    }
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -1787,8 +1988,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // message's letter is, and cut off at the window's edges rather than 4:3's: the coins Shell Game's start pours
         // in from the screen's top-left corner, past its left edge, into the player. Only one that reaches past 4:3's
         // edges: one inside them is drawn the same either way. Where it is: from mp_hud_sprite_at, or the x
-        // mp_hud_sprite_reach is given (a game whose hook doesn't say how wide has every one reach).
-        if (!picture_4x3 && (panel < 0) && (with_bar == OnBar::Off)) {
+        // mp_hud_sprite_reach is given (a game whose hook doesn't say how wide has every one reach). Never one of a page
+        // parked off the screen, beside the one shown (whose picture the game drew none of): kept to 4:3, the game
+        // drops it as it does on the console, rather than drawing it in the window's side with its page out of sight.
+        if (!picture_4x3 && (panel < 0) && (with_bar == OnBar::Off) && !is_parked(rdram, sprite)) {
             if (sprite_boxed) {
                 if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
                     reach_start(rdram, gfx);
@@ -2069,6 +2272,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         unpair_moved(rdram, gfx, sprite_start, sprite_drawn);
     }
+    gpr drawn_from = sprite_start;
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -2095,6 +2299,12 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     if (sprite_picture) {
         sprite_picture = false;
+        // A page's picture the game drew wholly off the screen (no texture rectangle from x 0 to 320) parks its group;
+        // one it drew any of on the screen brings it back.
+        if (picture_group != 0) {
+            park(picture_group, !draws_on_screen(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx)));
+            picture_group = 0;
+        }
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);

@@ -41,6 +41,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   minigame), which come in from five times their size, reach out to the window's edges rather than stop at 4:3's, as
   does any other sprite in the 4:3 middle that crosses its edges (Shell Game's coins), and only such a one: each drawn
   so adds commands to the game's display list, which the game sizes for its own.
+  A sprite half the screen wide and as tall as it is a half's picture, stretched over its half of the window (Mario
+  Party's pause menu's Item List tint), and the sprites of a menu's page the game has parked off the screen beside the
+  one shown (its pictures drawn wholly off it) stay out of the window's sides (`mp_hud_sprite_height`,
+  `mp_hud_sprite_groups`). Of a window's pictures only its tint, one all of one colour, is stretched; its others (its
+  text) stay in the 4:3 middle in line with its sprites (`mp_hud_sprite_texels`).
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
   drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
   bar between its two views) is stretched over the window from edge to edge, its racers' icons, start and finish going
