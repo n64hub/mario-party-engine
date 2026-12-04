@@ -243,6 +243,8 @@
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1518,6 +1520,22 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.group = at;
     here.keep = keep;
     group(rdram, at, id, keep, position_of(keep, turning_camera[camera], jumped));
+    {
+        // DEBUG (not for landing): each part's judgement, MP_MODEL_LOG names the file.
+        static FILE* dbg = nullptr;
+        static bool dbg_tried = false;
+        if (!dbg_tried) {
+            dbg_tried = true;
+            const char* f = std::getenv("MP_MODEL_LOG");
+            dbg = f ? std::fopen(f, "w") : nullptr;
+        }
+        if (dbg) {
+            std::fprintf(dbg, "%d c%u %08x k%d p%d t%d m%d j%d cam%d tpm %d/%d/%d o %.1f %.1f %.1f\n", frame, camera, id,
+                         keep ? 1 : 0, paired ? 1 : 0, turned ? 1 : 0, moved ? 1 : 0, jumped, turning_camera[camera],
+                         paired_parts[camera], turned_parts[camera], moved_parts[camera], origin[0], origin[1], origin[2]);
+            std::fflush(dbg);
+        }
+    }
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
