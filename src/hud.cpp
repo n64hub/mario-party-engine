@@ -130,6 +130,32 @@
 //   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
 //   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
 //   mp_hud_sprite_reach never moves it.
+// - mp_hud_sprite_height, from a game's hook just before mp_hud_sprite_start, how tall the sprite is on the screen (its
+//   frame's height by its scale). One half the screen wide (mp_hud_sprite_width) and at least as tall as it is a half's
+//   picture, as a boxed one is, wherever the game puts it: stretched over the window. Mario Party's pause menu in
+//   Mushroom Village tints Item List's page with two such sprites (its halves, x 0 and 160), and Current Standings'
+//   with sprites as wide as the screen: Standings' tint covered the window, Item List's only the 4:3 middle, and its
+//   left half, which mp_hud_sprite_reach took for one reaching past 4:3 (from its x less its width), was drawn a pixel
+//   left of the right half, a line of the village between them down the middle.
+// - mp_hud_sprite_groups, from a game's hook just before mp_hud_sprite_start, the sprite manager's table of groups'
+//   addresses, how many it holds and its groups' members' offset, to find a sprite's group (mp_hud_sprite_texels).
+// - mp_hud_sprite_texels, from a game's hook just before mp_hud_sprite_start, the address of the sprite's frame's texels
+//   and how many bytes of them to look at. A picture all of one colour (a window's tint) makes its group a window: only
+//   the tint is stretched over the window, and where the game draws it on the screen (its texture rectangles within x 0
+//   to 320) is kept at its end. The window's other sprites, its other pictures (its text, drawn into pictures as big)
+//   among them, are drawn where the game puts them, in the 4:3 middle, in line with each other, under a scissor from its
+//   tints' left edge to their right, stretched as they are (gEXSetScissorAlign from a fraction of the window to another):
+//   none of them is drawn in the window's sides past its own tint. Stretched, the pause menu's Item List's text ("Coin
+//   Box", "x 300") was drawn wider than and apart from the glove and coin beside it. The menu's page not shown waits off
+//   the screen right of the one shown (the game draws a picture parked at x 320 from there on, and drops one wholly past
+//   the left edge), and the page paged to slides in from the left: their sprites reached into the window's sides over
+//   the other page's tint, the board names of Standings at the window's right over Item List, and the coin and the end
+//   of an item's name ("ot" of Talking Parrot) at its left over Standings. A tint's tiles have their mirror bit for s
+//   flipped every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame before's:
+//   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
+//   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
+//   strips missing as wide as a page slides in a frame. A picture of a group with no such tint (a minigame's sky) is
+//   stretched as before. mp_hud_group_killed and mp_hud_reset forget a window.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -309,6 +335,12 @@ namespace {
     // How many messages' groups are kept: Mario Party's message module keeps up to 16 groups a message, and two
     // messages may be up at once.
     constexpr int MESSAGES = 32;
+    // How many windows (groups that drew a picture of one colour, mp_hud_sprite_texels) are kept, and how many of a
+    // window's pictures of one colour: Mario Party's pause menu has two pages, one tint each (Item List's in two halves).
+    constexpr int WINDOWS = 16;
+    constexpr int TINTS = 4;
+    // The most members a group of the sprite manager's table is taken to have, past which its address isn't a group's.
+    constexpr uint16_t GROUP_MOST = 256;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
@@ -498,6 +530,37 @@ namespace {
     float box_left = 0.0f, box_right = 0.0f;
     bool sprite_box = false;
     bool sprite_boxed = false;
+    // How tall the next sprite is on the screen, from mp_hud_sprite_height (0 for a game whose hook doesn't say).
+    float sprite_height = 0.0f;
+    // The sprite manager's table of groups' addresses, from mp_hud_sprite_groups (0 for a game whose hook doesn't say),
+    // how many it holds and its groups' members' offset.
+    gpr group_table = 0;
+    int32_t group_slots = 0;
+    int32_t group_members = 0;
+    // The texels of the next sprite's frame and how many bytes of them to look at, from mp_hud_sprite_texels (0 for a
+    // game whose hook doesn't say).
+    gpr sprite_texels = 0;
+    int32_t sprite_texel_bytes = 0;
+    // A picture of one colour, a window's tint, stretched over the window: the sprite (0 for none), and where on the
+    // screen the game last drew it, from left to right (none of it where they are equal).
+    struct Tint {
+        gpr sprite = 0;
+        float left = 0.0f;
+        float right = 0.0f;
+    };
+    // A window: the group that drew a tint (0 for none), and its tints.
+    struct Window {
+        gpr group = 0;
+        Tint tints[TINTS];
+    };
+    Window windows[WINDOWS];
+    int windows_next = 0;
+    // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints.
+    gpr picture_tint = 0;
+    bool sprite_clipped = false;
+    // The tints drawn this game frame, and whether this frame's have their mirror bits flipped (unpair_tint).
+    std::unordered_set<gpr> tints_seen;
+    bool tints_flipped = false;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -604,6 +667,133 @@ namespace {
             }
         }
         return false;
+    }
+
+    // The group in the sprite manager's table (mp_hud_sprite_groups) that has this sprite as a member, 0 for none.
+    gpr group_of(uint8_t* rdram, gpr sprite) {
+        for (int32_t i = 0; i < group_slots; i++) {
+            gpr group = (gpr)(int32_t)MEM_W(i * 4, group_table);
+            uint32_t address = (uint32_t)group;
+            if ((address < 0x80000000u) || (address >= 0x80800000u) || (MEM_HU(GROUP_COUNT, group) > GROUP_MOST)) {
+                continue;
+            }
+            if (has_member(rdram, group, group_members, sprite)) {
+                return group;
+            }
+        }
+        return 0;
+    }
+
+    // Where on the screen the display list from start up to end draws texture rectangles (gSPTextureRectangle or its
+    // flipped kin), from the left edge of the leftmost to the right edge of the rightmost, within x 0 to 320: none of it
+    // (left and right equal) for none there. The sprite manager drops one wholly past the screen's left edge, but draws
+    // one from its right edge on (Mario Party's page parked at x 320). A span too long to look through is the screen.
+    void drawn_across(uint8_t* rdram, gpr start, gpr end, float& left, float& right) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > 4096)) {
+            left = 0.0f;
+            right = SCREEN_W;
+            return;
+        }
+        uint32_t from = (uint32_t)SCREEN_W * 4;
+        uint32_t to = 0;
+        for (gpr at = start; at + 8 <= end; at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            uint32_t op = w0 >> 24;
+            if ((op != 0xE4) && (op != 0xE5)) {
+                continue;
+            }
+            // Its right edge in the first word, its left in the second, each 10.2 from bit 12.
+            from = std::min(from, ((uint32_t)MEM_W(4, at) >> 12) & 0xFFF);
+            to = std::max(to, (w0 >> 12) & 0xFFF);
+        }
+        to = std::min(to, (uint32_t)SCREEN_W * 4);
+        left = from / 4.0f;
+        right = std::max(to, from) / 4.0f;
+    }
+
+    // Whether bytes of texels at texels are all the same and not 0 (a picture of one colour), up to 128 KB of them.
+    bool one_colour(uint8_t* rdram, gpr texels, int32_t bytes) {
+        uint32_t address = (uint32_t)texels;
+        if ((bytes < 4) || (bytes > 0x20000) || ((address & 3) != 0) || (address < 0x80000000u) ||
+            (address + (uint32_t)bytes > 0x80800000u)) {
+            return false;
+        }
+        uint32_t first = (uint32_t)MEM_W(0, texels);
+        // And not 0: a picture all clear (a window's text layer's blank start) is no tint.
+        if ((first == 0) || (((first ^ (first >> 8)) & 0xFFFFFF) != 0)) {
+            return false;
+        }
+        for (int32_t i = 4; i + 4 <= bytes; i += 4) {
+            if ((uint32_t)MEM_W(i, texels) != first) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The window that is this group, nullptr for none.
+    Window* window_is(gpr group) {
+        for (Window& window : windows) {
+            if ((window.group != 0) && (window.group == group)) {
+                return &window;
+            }
+        }
+        return nullptr;
+    }
+
+    // The window this sprite is a member of, nullptr for none.
+    Window* window_of(uint8_t* rdram, gpr sprite) {
+        for (Window& window : windows) {
+            if ((window.group != 0) && has_member(rdram, window.group, group_members, sprite)) {
+                return &window;
+            }
+        }
+        return nullptr;
+    }
+
+    // The group drew this tint: it is a window, with this tint among its own.
+    void mark_window(gpr group, gpr tint) {
+        Window* window = window_is(group);
+        if (window == nullptr) {
+            window = &windows[windows_next];
+            windows_next = (windows_next + 1) % WINDOWS;
+            *window = Window();
+            window->group = group;
+        }
+        Tint* slot = nullptr;
+        for (Tint& known : window->tints) {
+            if (known.sprite == tint) {
+                return;
+            }
+            if ((slot == nullptr) && (known.sprite == 0)) {
+                slot = &known;
+            }
+        }
+        if (slot == nullptr) {
+            slot = &window->tints[0];
+        }
+        *slot = Tint();
+        slot->sprite = tint;
+    }
+
+    // Where on the screen the window's tints were last drawn, all of them together, from left to right (none of it where
+    // they are equal); false for a window none of whose tints has been drawn yet.
+    bool tinted_across(const Window& window, float& left, float& right) {
+        bool any = false;
+        left = SCREEN_W;
+        right = 0.0f;
+        for (const Tint& tint : window.tints) {
+            if (tint.sprite == 0) {
+                continue;
+            }
+            any = true;
+            if (tint.right > tint.left) {
+                left = std::min(left, tint.left);
+                right = std::max(right, tint.right);
+            }
+        }
+        right = std::max(left, right);
+        return any;
     }
 
     // The side of the window this sprite's group is drawn at, as mp_hud_side_sprites set: -1 left, 1 right, 0 none.
@@ -877,6 +1067,11 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             piece.group = 0;
         }
     }
+    for (Window& window : windows) {
+        if (window.group == group) {
+            window = Window();
+        }
+    }
     for (Panel& panel : panels) {
         if (panel.group == group) {
             panel.group = 0;
@@ -892,6 +1087,11 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(messages, 0, sizeof(messages));
     std::memset(sides, 0, sizeof(sides));
     std::memset(bar, 0, sizeof(bar));
+    for (Window& window : windows) {
+        window = Window();
+    }
+    picture_tint = 0;
+    tints_seen.clear();
     for (Panel& panel : panels) {
         panel.group = 0;
         panel.hand = 0;
@@ -937,6 +1137,21 @@ extern "C" void mp_hud_sprite_box(uint8_t* rdram, float left, float right) {
     box_left = left;
     box_right = right;
     sprite_box = true;
+}
+
+extern "C" void mp_hud_sprite_height(uint8_t* rdram, float height) {
+    sprite_height = height;
+}
+
+extern "C" void mp_hud_sprite_texels(uint8_t* rdram, gpr texels, int32_t bytes) {
+    sprite_texels = texels;
+    sprite_texel_bytes = bytes;
+}
+
+extern "C" void mp_hud_sprite_groups(uint8_t* rdram, gpr groups, int32_t count, int32_t members) {
+    group_table = groups;
+    group_slots = (groups != 0) ? count : 0;
+    group_members = members;
 }
 
 namespace {
@@ -1632,6 +1847,43 @@ namespace {
     }
 }
 
+namespace {
+    // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with has its mirror
+    // bit for s flipped in every other game frame (a tint drawn again starts the next), all tints the same frame, so
+    // RT64 pairs none of a tint's rectangles with one of the frame before. Its texels are all of one colour, so every
+    // rectangle of every tint is drawn with the same texels, and a mirror bit changes nothing it draws; but RT64 paired
+    // a strip of one with another strip of the frame before, of the other tint or another row, and in the frames between
+    // the game's drew it from its texture coordinates moved between the two's, past the texels it loads: the pause menu's
+    // pages, sliding, had strips of their tints missing as wide as they slid in a frame.
+    void unpair_tint(uint8_t* rdram, gpr start, gpr end, gpr tint) {
+        if (!tints_seen.insert(tint).second) {
+            tints_seen.clear();
+            tints_seen.insert(tint);
+            tints_flipped = !tints_flipped;
+        }
+        if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        int count = (int)((end - start) / 8);
+        uint32_t drawn = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            if (((w0 >> 24) == 0xE4) || ((w0 >> 24) == 0xE5)) {
+                drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((drawn & (1u << ((w1 >> 24) & 7))) != 0) {
+                MEM_W(i * 8 + 4, start) = (int32_t)(w1 ^ MIRROR_S);
+            }
+        }
+    }
+}
+
 // mp_hud_sprite_unpair_moved, from a game's hook just before mp_hud_sprite_start: the sprite about to be drawn is
 // unpaired from the frame before each time it moves far (see the header).
 extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
@@ -1716,13 +1968,54 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_width = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
+    float height = sprite_height;
+    sprite_height = 0.0f;
     // A sprite drawn in a box: one from the screen's side (or past it: Desert Dash's right sky's box ends at 321) to
-    // its middle is a split screen's half's picture, and any other's reach is from its box.
+    // its middle is a split screen's half's picture, and any other's reach is from its box. One half the screen wide
+    // and as tall as it is a half's picture too, wherever it is (a menu's half-page sliding with it).
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool half_picture = sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
-                                         ((box_left == HALF) && (box_right >= SCREEN_W)));
+    bool half_picture = (sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
+                                          ((box_left == HALF) && (box_right >= SCREEN_W)))) ||
+                        ((width == HALF) && (height >= SCREEN_H));
     sprite_picture = (width >= SCREEN_W) || half_picture;
+    picture_tint = 0;
+    gpr texels = sprite_texels;
+    int32_t texel_bytes = sprite_texel_bytes;
+    sprite_texels = 0;
+    sprite_texel_bytes = 0;
+    Window* window = nullptr;
+    if (!picture_4x3 && (group_slots > 0)) {
+        // A picture of one colour (a window's tint) makes its group a window: only the tint is stretched over the
+        // window, and where the game draws it is kept at its end. The window's other sprites, its other pictures (its
+        // text) among them, are drawn in the 4:3 middle where the game puts them, in line with each other, and cut to
+        // where its tints are stretched to: none of a page the game slides in or out, or parks off the screen beside the
+        // one shown, is drawn in the window's sides past its own tint, over the other page's.
+        if (sprite_picture && (texels != 0) && one_colour(rdram, texels, texel_bytes)) {
+            gpr group = group_of(rdram, sprite);
+            if (group != 0) {
+                mark_window(group, sprite);
+                picture_tint = sprite;
+            }
+        } else {
+            window = window_of(rdram, sprite);
+        }
+    }
+    float tint_left = 0.0f, tint_right = 0.0f;
+    if ((window != nullptr) && tinted_across(*window, tint_left, tint_right)) {
+        // A scissor from the tints' left edge to their right, stretched as they are: from a fraction of the window to
+        // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
+        sprite_picture = false;
+        sprite_clipped = true;
+        uint16_t left = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_left / SCREEN_W);
+        uint16_t right = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_right / SCREEN_W);
+        GfxCommand commands[5];
+        gEXEnable(&commands[0]);
+        gEXSetScissorAlign(&commands[1], left, right, 0, 0, -SCREEN_W, 0, 0, 0, SCREEN_W, SCREEN_H);
+        whole_screen(&commands[4]);
+        open_emit(rdram, gfx, commands, 5);
+        return;
+    }
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -2164,6 +2457,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         unpair_moved(rdram, gfx, sprite_start, sprite_drawn);
     }
+    gpr drawn_from = sprite_start;
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -2188,8 +2482,29 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         close_emit(rdram, gfx, commands, 6);
         return;
     }
+    if (sprite_clipped) {
+        sprite_clipped = false;
+        GfxCommand commands[5];
+        gEXEnable(&commands[0]);
+        scissor_own(&commands[1]);
+        whole_screen(&commands[4]);
+        close_emit(rdram, gfx, commands, 5);
+        return;
+    }
     if (sprite_picture) {
         sprite_picture = false;
+        // Where the game drew a window's tint, to cut the window's other sprites to.
+        if (picture_tint != 0) {
+            for (Window& window : windows) {
+                for (Tint& tint : window.tints) {
+                    if ((window.group != 0) && (tint.sprite == picture_tint)) {
+                        drawn_across(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), tint.left, tint.right);
+                    }
+                }
+            }
+            unpair_tint(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), picture_tint);
+            picture_tint = 0;
+        }
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
