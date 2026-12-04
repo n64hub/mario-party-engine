@@ -1684,8 +1684,8 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // its middle is a split screen's half's picture, and any other's reach is from its box.
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool part_picture = sprite_boxed && (((box_left <= 0.0f) && (box_right > 0.0f) && (box_right <= SCREEN_W)) ||
-                                         ((box_left >= 0.0f) && (box_left < SCREEN_W) && (box_right >= SCREEN_W)));
+    bool part_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
+                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
     sprite_picture = (width >= SCREEN_W) || part_picture;
     if (sprite_boxed || (width >= 200.0f)) {
         fprintf(stderr, "DDBG spr %08x w %.1f box %d %.0f..%.0f x %d y %d sc %.3f attr %08x turn %08x pic %d\n",
