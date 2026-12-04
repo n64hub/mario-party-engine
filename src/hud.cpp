@@ -1688,8 +1688,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                                          ((box_left >= 0.0f) && (box_left < SCREEN_W) && (box_right >= SCREEN_W)));
     sprite_picture = (width >= SCREEN_W) || part_picture;
     if (sprite_boxed || (width >= 200.0f)) {
-        fprintf(stderr, "DDBG spr %08x w %.1f box %d %.0f..%.0f x %d y %d sc %.3f attr %08x turn %08x pic %d
-",
+        fprintf(stderr, "DDBG spr %08x w %.1f box %d %.0f..%.0f x %d y %d sc %.3f attr %08x turn %08x pic %d\n",
             (uint32_t)sprite, width, (int)sprite_boxed, box_left, box_right, (int)(int16_t)MEM_H(SPRITE_X, sprite),
             (int)(int16_t)MEM_H(SPRITE_Y, sprite), word_float(MEM_W(SPRITE_SCALE_X, sprite)), (uint32_t)MEM_W(0x20, sprite),
             (uint32_t)MEM_W(0x1C, sprite), (int)sprite_picture);
@@ -1897,8 +1896,7 @@ static void widen_picture(uint8_t* rdram, gpr x) {
     float from_centre = ((float)picture_x - HALF) * widening;
     MEM_H(SPRITE_X, sprite) = (int16_t)std::lround(HALF + from_centre);
     MEM_W(SPRITE_SCALE_X, sprite) = float_word(word_float(picture_scale) * widening);
-    fprintf(stderr, "DDBG widen %08x x %d sc %.3f by %.3f
-", (uint32_t)sprite, (int)picture_x, word_float(picture_scale), widening);
+    fprintf(stderr, "DDBG widen %08x x %d sc %.3f by %.3f\n", (uint32_t)sprite, (int)picture_x, word_float(picture_scale), widening);
 }
 
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
