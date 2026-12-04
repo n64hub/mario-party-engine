@@ -2037,7 +2037,7 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
 
 namespace {
     // The viewport mp_hud_view_picture_start moved (its four floats' address, 0 for none), its words as they were, how
-    // far right and down it was moved, and where the scissor the picture's code writes from it is.
+    // far right and down it was moved (quarter pixels), and where the scissor the picture's code writes from it is.
     gpr view_moved = 0;
     uint32_t view_words[4] = {};
     int32_t view_right = 0;
@@ -2053,8 +2053,10 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_moved = 0;
     strips_key = 0;
     view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
-    int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
-    int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
+    // As far as it reaches past the edges, in quarter pixels, so the picture's corners land on a whole pixel: see the
+    // header.
+    int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left) * 4.0f);
+    int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top) * 4.0f);
     if ((moved_right == 0) && (moved_down == 0)) {
         return;
     }
@@ -2065,13 +2067,13 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     // A rectangle's corner and a scissor's are 12 bits of quarter pixels: one moved past 1023 would wrap.
     float far_right = std::fmax(right, word_float(words[2]));
     float far_bottom = std::fmax(bottom, word_float(words[3]));
-    if ((word_float(words[0]) < 0.0f) || (word_float(words[1]) < 0.0f) || ((far_right + moved_right) > 1023.0f) ||
-        ((far_bottom + moved_down) > 1023.0f)) {
+    if ((word_float(words[0]) < 0.0f) || (word_float(words[1]) < 0.0f) ||
+        ((far_right + moved_right / 4.0f) > 1023.0f) || ((far_bottom + moved_down / 4.0f) > 1023.0f)) {
         return;
     }
     for (int i = 0; i < 4; i++) {
         view_words[i] = words[i];
-        float moved = (float)(((i % 2) == 0) ? moved_right : moved_down);
+        float moved = (((i % 2) == 0) ? moved_right : moved_down) / 4.0f;
         MEM_W(i * 4, viewport) = (int32_t)float_word(word_float(words[i]) + moved);
     }
     view_moved = viewport;
@@ -2079,8 +2081,8 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_down = moved_down;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
-    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -moved_right * 4, -moved_down * 4,
-                    -moved_right * 4, -moved_down * 4);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -moved_right, -moved_down, -moved_right,
+                    -moved_down);
     emit(rdram, gfx, commands, 3);
     view_scissor = (int32_t)MEM_W(0, gfx) + scissor;
     view_strips = view_scissor + 8;
@@ -2092,39 +2094,7 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
     view_strips = (int32_t)MEM_W(0, gfx);
 }
 
-namespace {
-    // The texture rectangles (gSPTextureRectangle: E4, E1 and F1) from start to end with each one's right edge moved to
-    // where its texture coordinates reach a whole texel, the nearest, a pixel at most, where that is short of right (the
-    // scissor's right edge, 10.2): see the header. One drawn backwards (a negative dsdx) or flipped is left as it is.
-    void whole_texel_edges(uint8_t* rdram, gpr start, gpr end, int32_t right) {
-        for (gpr at = start; at + 24 <= end; at += 8) {
-            uint32_t w0 = (uint32_t)MEM_W(0, at);
-            if (((w0 >> 24) != 0xE4) || (((uint32_t)MEM_W(8, at) >> 24) != 0xE1) ||
-                (((uint32_t)MEM_W(16, at) >> 24) != 0xF1)) {
-                continue;
-            }
-            int32_t xh = (w0 >> 12) & 0xFFF;
-            int32_t xl = ((uint32_t)MEM_W(4, at) >> 12) & 0xFFF;
-            double s = (int16_t)((uint32_t)MEM_W(12, at) >> 16) / (double)TEXEL;
-            int32_t dsdx = (int16_t)((uint32_t)MEM_W(20, at) >> 16);
-            at += 16;
-            if ((dsdx <= 0) || (xh <= xl) || (xh >= right)) {
-                continue;
-            }
-            double texel_at_edge = s + ((double)dsdx / STEP_ONE) * ((xh - xl) / 4.0);
-            int32_t moved = xl + (int32_t)std::lround((std::round(texel_at_edge) - s) * 4.0 * STEP_ONE / dsdx);
-            if ((moved == xh) || (std::abs(moved - xh) > 4) || (moved <= xl) || (moved >= right)) {
-                continue;
-            }
-            MEM_W(0, at - 16) = (int32_t)((w0 & 0xFF000FFFu) | ((uint32_t)moved << 12));
-        }
-    }
-}
-
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
-    if ((view_moved != 0) && (view_strips != 0) && (((uint32_t)MEM_W(0, view_scissor) >> 24) == 0xED)) {
-        whole_texel_edges(rdram, view_strips, (int32_t)MEM_W(0, gfx), ((uint32_t)MEM_W(4, view_scissor) >> 12) & 0xFFF);
-    }
     join_strips(rdram, gfx, view_strips, strips_key, true);
     view_strips = 0;
     strips_key = 0;
@@ -2140,8 +2110,8 @@ extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     uint32_t word0 = (uint32_t)MEM_W(0, view_scissor);
     uint32_t word1 = (uint32_t)MEM_W(4, view_scissor);
     if ((word0 >> 24) == 0xED) {
-        uint32_t x = 4 * (uint32_t)view_right;
-        uint32_t y = 4 * (uint32_t)view_down;
+        uint32_t x = (uint32_t)view_right;
+        uint32_t y = (uint32_t)view_down;
         word0 = (word0 & 0xFF000000u) | ((((word0 >> 12) & 0xFFF) - x) << 12) | ((word0 & 0xFFF) - y);
         word1 = (word1 & 0xFF000000u) | ((((word1 >> 12) & 0xFFF) - x) << 12) | ((word1 & 0xFFF) - y);
         MEM_W(0, view_scissor) = (int32_t)word0;
