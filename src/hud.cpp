@@ -270,7 +270,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -461,12 +460,10 @@ namespace {
     float box_left = 0.0f, box_right = 0.0f;
     bool sprite_box = false;
     bool sprite_boxed = false;
-    // A picture drawn through a matrix, widened until its end (widen_picture): the sprite, 0 for none, and the x and
-    // scale across (a float's word) it had.
+    // A boxed picture drawn through a matrix, widened until its end (widen_picture): the sprite, 0 for none, and the
+    // x and box it had.
     gpr picture_widened = 0;
     int16_t picture_x = 0;
-    uint32_t picture_scale = 0;
-    bool picture_box = false;
     int16_t picture_box_left = 0;
     int16_t picture_box_right = 0;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
@@ -1686,19 +1683,13 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_width = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
-    // A sprite drawn in a box: one from the screen's side (or past it: Desert Dash's right sky's box ends at 321) to
-    // its middle is a split screen's half's picture, and any other's reach is from its box.
+    // A sprite drawn in a box: one on the screen that reaches its side (or past it: Desert Dash's right sky's box ends
+    // at 321, its zoom's sky's is -240 to 560) is a picture, and any other's reach is from its box.
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool part_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
-                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
-    sprite_picture = (width >= SCREEN_W) || part_picture;
-    if (sprite_boxed || (width >= 200.0f)) {
-        fprintf(stderr, "DDBG spr %08x w %.1f box %d %.0f..%.0f x %d y %d sc %.3f attr %08x turn %08x pic %d\n",
-            (uint32_t)sprite, width, (int)sprite_boxed, box_left, box_right, (int)(int16_t)MEM_H(SPRITE_X, sprite),
-            (int)(int16_t)MEM_H(SPRITE_Y, sprite), word_float(MEM_W(SPRITE_SCALE_X, sprite)), (uint32_t)MEM_W(0x20, sprite),
-            (uint32_t)MEM_W(0x1C, sprite), (int)sprite_picture);
-    }
+    bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
+                       ((box_left <= 0.0f) || (box_right >= SCREEN_W));
+    sprite_picture = (width >= SCREEN_W) || box_picture;
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -1884,10 +1875,11 @@ static void reach_align(uint8_t* rdram, gpr gfx) {
     open_emit(rdram, gfx, commands, 3);
 }
 
-// A picture drawn through a matrix (turned, flipped or scaled: two triangles, which RT64 draws through a projection
-// fitted to 4:3 in the window's middle and gEXSetRectAspect doesn't stretch), widened as its rectangles would be
-// stretched: its scale across and its x from the screen's centre as many times as the picture is wider than 4:3,
-// given back at its end (mp_hud_sprite_end).
+// A boxed picture drawn through a matrix (turned, flipped or scaled: two triangles, which RT64 draws through a
+// projection fitted to 4:3 in the window's middle and gEXSetRectAspect doesn't stretch), widened as its rectangles
+// would be stretched: its box's edges from the screen's centre as many times as the picture is wider than 4:3, given
+// back at its end (mp_hud_sprite_end) with the x the game puts from them. Mario Party's sprite manager draws a boxed
+// sprite's quad from its box alone, its x put at the box's left and its scale not used (func_80069394).
 static void widen_picture(uint8_t* rdram, gpr x) {
     float half = picture_short_half();
     float wide = (half > 0.0f) ? half * 2.0f : SCREEN_H * picture_aspect();
@@ -1897,30 +1889,18 @@ static void widen_picture(uint8_t* rdram, gpr x) {
     }
     gpr sprite = x - SPRITE_X;
     picture_widened = sprite;
-    picture_box = sprite_boxed;
-    if (picture_box) {
-        picture_box_left = MEM_H(SPRITE_BOX_LEFT, sprite);
-        picture_box_right = MEM_H(SPRITE_BOX_RIGHT, sprite);
-        MEM_H(SPRITE_BOX_LEFT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_left - HALF) * widening);
-        MEM_H(SPRITE_BOX_RIGHT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_right - HALF) * widening);
-        fprintf(stderr, "DDBG widen box %08x %d..%d by %.3f\n", (uint32_t)sprite, (int)picture_box_left, (int)picture_box_right, widening);
-        return;
-    }
     picture_x = MEM_H(SPRITE_X, sprite);
-    picture_scale = MEM_W(SPRITE_SCALE_X, sprite);
-    float from_centre = ((float)picture_x - HALF) * widening;
-    MEM_H(SPRITE_X, sprite) = (int16_t)std::lround(HALF + from_centre);
-    MEM_W(SPRITE_SCALE_X, sprite) = float_word(word_float(picture_scale) * widening);
-    fprintf(stderr, "DDBG widen %08x x %d sc %.3f by %.3f\n", (uint32_t)sprite, (int)picture_x, word_float(picture_scale), widening);
+    picture_box_left = MEM_H(SPRITE_BOX_LEFT, sprite);
+    picture_box_right = MEM_H(SPRITE_BOX_RIGHT, sprite);
+    MEM_H(SPRITE_BOX_LEFT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_left - HALF) * widening);
+    MEM_H(SPRITE_BOX_RIGHT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_right - HALF) * widening);
 }
 
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
 // texture rectangles (rects, not 0) or not.
 extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
-    if (sprite_picture) {
-        if ((rects == 0) && !picture_4x3) {
-            widen_picture(rdram, x);
-        }
+    if (sprite_picture && sprite_boxed && (rects == 0) && !picture_4x3) {
+        widen_picture(rdram, x);
         return;
     }
     if (!reach_resolve(rdram, gfx, (float)(int16_t)MEM_H(0, x), rects) || !reach_moves(rects)) {
@@ -2150,13 +2130,9 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_picture) {
         sprite_picture = false;
         if (picture_widened != 0) {
-            if (picture_box) {
-                MEM_H(SPRITE_BOX_LEFT, picture_widened) = picture_box_left;
-                MEM_H(SPRITE_BOX_RIGHT, picture_widened) = picture_box_right;
-            } else {
-                MEM_H(SPRITE_X, picture_widened) = picture_x;
-                MEM_W(SPRITE_SCALE_X, picture_widened) = picture_scale;
-            }
+            MEM_H(SPRITE_X, picture_widened) = picture_x;
+            MEM_H(SPRITE_BOX_LEFT, picture_widened) = picture_box_left;
+            MEM_H(SPRITE_BOX_RIGHT, picture_widened) = picture_box_right;
             picture_widened = 0;
         }
         GfxCommand commands[2];
