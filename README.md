@@ -33,7 +33,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   patch says is drawn no wider than an aspect past 4:3, a stage whose 3D ends short of a wide window's edges, is drawn
   to the window's edges up to that width, with black only past it. The wipe between turns, which closes the board
   camera's scissor, takes the map away with the 3D, its black out to the window's edges, and the 3D keeps its width
-  as it goes.
+  as it goes. Tiles a game draws see-through (Mario Party's board ending, at an alpha of 0x60 and 0xC0) have no
+  black behind them (board_back_begin_blended), so that they blend over the frame before's picture and come to their
+  full brightness as on a console, rather than drawn dim over black around the game's own opaque picture.
 - `src/hud.cpp`: a board's HUD past 4:3, the four players' panels drawn at the window's left and right edges (with
   their items, those drawn as triangles too, the hand that carries one out and an item flown to another panel), and a
   picture as wide as the screen (a minigame's sky) stretched over the window wherever the game puts it, through hooks
