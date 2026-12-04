@@ -192,6 +192,16 @@
 //   4:3's edges (by its x from mp_hud_sprite_at or mp_hud_sprite_reach, and its width), since each one drawn this way
 //   adds up to 15 commands to the game's display list: every one in the middle drawn so ran a board's list (4,096
 //   commands in Mario Party) past its end into the game's heap as the minigame roulette came up, and crashed it.
+//   A sprite drawn through a matrix (two triangles: turned, or flipped, rects 0 to mp_hud_sprite_reach and
+//   mp_hud_sprite_reach_float, whose y is the s16 or float after its x) is grouped under an ID of its own
+//   (gEXMatrixGroup) until mp_hud_sprite_end, from the sprite's address, so RT64 pairs it only with itself in the frame
+//   before, and one not drawn in that frame with nothing. Untagged, RT64 paired each such sprite with any of the frame
+//   before's alike (the same texture settings and as many triangles), the nearest it found: Mario Party's Buried
+//   Treasure kicks up puffs of dirt where each player digs (one sprite each, from a pool), and a puff that came up at
+//   one player in a game frame was paired with one dying at another player across the arena, so in the frames between
+//   it was drawn sliding over the bare rock between them, a brown streak there and gone again. A sprite drawn at least
+//   16 pixels from where it was drawn last (a pool's sprite put at another player) takes a new ID, and is drawn where
+//   the game puts it. Each one adds 4 commands to the game's display list, and a hidden one none.
 // - recomp_hud_widest, from the engine's patches/board_back.c, the widest the picture is drawn. In a 4:3 picture (a
 //   board's opening scene's map is no wider than 4:3, with black at the window's sides) the panels stay where the game
 //   puts them, inside 4:3 with the scene, rather than out over the black. In a picture drawn no wider than an aspect
@@ -443,6 +453,27 @@ namespace {
     uint32_t moved_tag = 1;
     bool moved_unpairing = false;
     std::vector<gpr> moved_tiles;
+    // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
+    // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
+    // generation above it, a new one each time the sprite is drawn at least TURNED_JUMP pixels from where it was drawn
+    // last. Where each was drawn last and its generation, by its address; whether the sprite being drawn is grouped,
+    // and where it is.
+    constexpr uint32_t TURNED_ID_BASE = 0x04000000;
+    constexpr int TURNED_ADDRESS_BITS = 21;
+    constexpr uint32_t TURNED_GENERATIONS = 31;
+    constexpr float TURNED_JUMP = 16.0f;
+    // gbi.h's G_MTX_MODELVIEW, for a group of the modelview.
+    constexpr uint32_t TURNED_MODELVIEW = 0;
+    struct Turned {
+        float x;
+        float y;
+        uint32_t generation;
+    };
+    std::unordered_map<gpr, Turned> turned_sprites;
+    bool sprite_turned = false;
+    gpr turned_sprite = 0;
+    float turned_x = 0.0f;
+    float turned_y = 0.0f;
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
@@ -872,6 +903,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     moved_seen.clear();
     moved_tiles.clear();
     moved_unpairing = false;
+    turned_sprites.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -1876,9 +1908,55 @@ static void reach_align(uint8_t* rdram, gpr gfx) {
     open_emit(rdram, gfx, commands, 3);
 }
 
+// A sprite drawn through a matrix (rects 0), at x and y, grouped under its own ID till mp_hud_sprite_end: see the header.
+static void turned_start(uint8_t* rdram, gpr gfx, float x, float y, int32_t rects) {
+    if ((rects != 0) || (sprite_drawn == 0)) {
+        return;
+    }
+    auto found = turned_sprites.find(sprite_drawn);
+    if (found == turned_sprites.end()) {
+        found = turned_sprites.emplace(sprite_drawn, Turned{x, y, 0}).first;
+    }
+    Turned& last = found->second;
+    if ((std::fabs(x - last.x) >= TURNED_JUMP) || (std::fabs(y - last.y) >= TURNED_JUMP)) {
+        last.generation = (last.generation + 1) % TURNED_GENERATIONS;
+    }
+    sprite_turned = true;
+    turned_sprite = sprite_drawn;
+    turned_x = x;
+    turned_y = y;
+    uint32_t address = (((uint32_t)sprite_drawn & 0x7FFFFF) >> 2) & ((1u << TURNED_ADDRESS_BITS) - 1);
+    uint32_t id = TURNED_ID_BASE | (last.generation << TURNED_ADDRESS_BITS) | address;
+    GfxCommand commands[3];
+    gEXEnable(&commands[0]);
+    gEXMatrixGroup(&commands[1], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, TURNED_MODELVIEW, G_EX_COMPONENT_AUTO,
+                   G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO,
+                   G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_AUTO, G_EX_EDIT_NONE, G_EX_ASPECT_AUTO,
+                   G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
+    open_emit(rdram, gfx, commands, 3);
+}
+
+// The end of a sprite turned_start grouped: its group popped, and where it was drawn kept if it drew anything.
+static void turned_end(uint8_t* rdram, gpr gfx) {
+    if (!sprite_turned) {
+        return;
+    }
+    sprite_turned = false;
+    if (!sprite_empty) {
+        Turned& turned = turned_sprites[turned_sprite];
+        turned.x = turned_x;
+        turned.y = turned_y;
+    }
+    // The gEXEnable turned_start sent is in the same display list.
+    GfxCommand command;
+    gEXPopMatrixGroup(&command, TURNED_MODELVIEW);
+    close_emit(rdram, gfx, &command, 1);
+}
+
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
 // texture rectangles (rects, not 0) or not.
 extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
+    turned_start(rdram, gfx, (float)(int16_t)MEM_H(0, x), (float)(int16_t)MEM_H(SPRITE_Y - SPRITE_X, x), rects);
     if (!reach_resolve(rdram, gfx, (float)(int16_t)MEM_H(0, x), rects) || !reach_moves(rects)) {
         return;
     }
@@ -1895,6 +1973,12 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
         float f;
     } value;
     value.u = (uint32_t)MEM_W(0, x);
+    union {
+        uint32_t u;
+        float f;
+    } y;
+    y.u = (uint32_t)MEM_W(FLOAT_SPRITE_Y - FLOAT_SPRITE_X, x);
+    turned_start(rdram, gfx, value.f, y.f, rects);
     if (!reach_resolve(rdram, gfx, value.f, rects) || !reach_moves(rects)) {
         return;
     }
@@ -2072,6 +2156,7 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
+    turned_end(rdram, gfx);
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
