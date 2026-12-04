@@ -150,8 +150,12 @@
 //   the screen right of the one shown (the game draws a picture parked at x 320 from there on, and drops one wholly past
 //   the left edge), and the page paged to slides in from the left: their sprites reached into the window's sides over
 //   the other page's tint, the board names of Standings at the window's right over Item List, and the coin and the end
-//   of an item's name ("ot" of Talking Parrot) at its left over Standings. A picture of a group with no such tint (a
-//   minigame's sky) is stretched as before. mp_hud_group_killed and mp_hud_reset forget a window.
+//   of an item's name ("ot" of Talking Parrot) at its left over Standings. A tint's tiles have their mirror bit for s
+//   flipped every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame before's:
+//   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
+//   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
+//   strips missing as wide as a page slides in a frame. A picture of a group with no such tint (a minigame's sky) is
+//   stretched as before. mp_hud_group_killed and mp_hud_reset forget a window.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -513,6 +517,9 @@ namespace {
     // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints.
     gpr picture_tint = 0;
     bool sprite_clipped = false;
+    // The tints drawn this game frame, and whether this frame's have their mirror bits flipped (unpair_tint).
+    std::unordered_set<gpr> tints_seen;
+    bool tints_flipped = false;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -1043,6 +1050,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
         window = Window();
     }
     picture_tint = 0;
+    tints_seen.clear();
     for (Panel& panel : panels) {
         panel.group = 0;
         panel.hand = 0;
@@ -1797,6 +1805,43 @@ namespace {
     }
 }
 
+namespace {
+    // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with has its mirror
+    // bit for s flipped in every other game frame (a tint drawn again starts the next), all tints the same frame, so
+    // RT64 pairs none of a tint's rectangles with one of the frame before. Its texels are all of one colour, so every
+    // rectangle of every tint is drawn with the same texels, and a mirror bit changes nothing it draws; but RT64 paired
+    // a strip of one with another strip of the frame before, of the other tint or another row, and in the frames between
+    // the game's drew it from its texture coordinates moved between the two's, past the texels it loads: the pause menu's
+    // pages, sliding, had strips of their tints missing as wide as they slid in a frame.
+    void unpair_tint(uint8_t* rdram, gpr start, gpr end, gpr tint) {
+        if (!tints_seen.insert(tint).second) {
+            tints_seen.clear();
+            tints_seen.insert(tint);
+            tints_flipped = !tints_flipped;
+        }
+        if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        int count = (int)((end - start) / 8);
+        uint32_t drawn = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            if (((w0 >> 24) == 0xE4) || ((w0 >> 24) == 0xE5)) {
+                drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((drawn & (1u << ((w1 >> 24) & 7))) != 0) {
+                MEM_W(i * 8 + 4, start) = (int32_t)(w1 ^ MIRROR_S);
+            }
+        }
+    }
+}
+
 // mp_hud_sprite_unpair_moved, from a game's hook just before mp_hud_sprite_start: the sprite about to be drawn is
 // unpaired from the frame before each time it moves far (see the header).
 extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
@@ -2362,6 +2407,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
                     }
                 }
             }
+            unpair_tint(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), picture_tint);
             picture_tint = 0;
         }
         GfxCommand commands[2];
