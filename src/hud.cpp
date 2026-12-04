@@ -155,7 +155,11 @@
 //   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
 //   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
 //   strips missing as wide as a page slides in a frame. A picture of a group with no such tint (a minigame's sky) is
-//   stretched as before. mp_hud_group_killed and mp_hud_reset forget a window.
+//   stretched as before. Such a picture drawn from the top of the screen across its width (a backdrop) whose last rows
+//   stop up to 8 lines short of the bottom edge has its lowest strips go on to that edge, drawing the same rows of the
+//   picture over more lines: Shy Guy Says' sea, 160 by 118 drawn at twice its size, covers 236 of the 240 lines, and
+//   in the 4 under it the game's dark fill showed through the waves drawn over it, a dark blue band along the bottom
+//   of the screen, across all of it in widescreen. mp_hud_group_killed and mp_hud_reset forget a window.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -283,6 +287,17 @@
 //   stars out of line, a white line through it and a cloud's puff out of its outline. A sprite steps at the game's
 //   frame rate while something moves that fast or changes scale, as on the console, and glides again once all
 //   slow; a cloud's puffs that bob a few pixels a frame glide. mp_hud_reset forgets every sprite's.
+// - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
+//   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
+//   a cursor more than a row from where it was the last time (wrapped from the last row to the first) leapt, and every
+//   sprite drawn in that game frame (from the call until a sprite is drawn a second time) is unpaired from the frame
+//   before, its tiles' mirror bits flipped where they have no mask, s's and t's both (so a tint's flip of s, or an
+//   unpair_moved one's, never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
+//   steps its hand and green highlight down its list of names a row (20 lines) at a time, which reads fine slid in the
+//   frames between, and wraps from the last name to the first: RT64 paired the hand with itself and the highlighted
+//   name's window with the one highlighted the frame before (drawn unlike the others), and in the frames between drew
+//   both halfway up the list, over the middle name. A step of a row glides as before; the first call with a key only
+//   records its row. mp_hud_reset forgets every list's.
 // - mp_hud_loaded_start and mp_hud_loaded_end, from a game's hooks at the start and the return of a function that
 //   draws a picture in strips in its own code, with the address of the display list's pointer it draws through (at
 //   the start): every tile in the span sized (SetTileSize) past the texels the LoadTile before it loaded, in the same
@@ -501,6 +516,13 @@ namespace {
     uint32_t moved_tag = 1;
     bool moved_unpairing = false;
     std::vector<gpr> moved_tiles;
+    // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether a cursor
+    // leapt, so the sprites drawn now are unpaired, those drawn since (the first drawn a second time ends the game
+    // frame), and whether the sprite being drawn is one, for mp_hud_sprite_end.
+    std::unordered_map<gpr, int32_t> cursor_rows;
+    bool leap_unpairing = false;
+    std::unordered_set<gpr> leap_seen;
+    bool sprite_leapt = false;
     // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
     // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
     // generation above it, a new one each time the sprite is drawn at least TURNED_JUMP pixels from where it was drawn
@@ -1124,6 +1146,10 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     moved_seen.clear();
     moved_tiles.clear();
     moved_unpairing = false;
+    cursor_rows.clear();
+    leap_unpairing = false;
+    leap_seen.clear();
+    sprite_leapt = false;
     turned_sprites.clear();
 }
 
@@ -1707,6 +1733,69 @@ namespace {
         MEM_W(0, gfx) = (int32_t)(start + (gpr)out.size() * 8);
     }
 
+    // A backdrop (a picture from the top of the screen across its width) whose last rows stop up to 8 lines short of
+    // its bottom edge has its lowest strips go on to that edge, their texture coordinates stepping as much less a line
+    // as they now cover more lines, so they draw the same rows of the picture, none past them.
+    void picture_to_bottom(uint8_t* rdram, gpr start, gpr end) {
+        constexpr int BOTTOM = SCREEN_H * 4;
+        constexpr int SHORT = 8 * 4;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
+            return;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        struct Rect {
+            int at, top, bottom, left, right, dtdy;
+        };
+        std::vector<Rect> rects;
+        for (int i = 0; i + 2 < count; i++) {
+            if (((commands[i].w0 >> 24) == 0xE4) && ((commands[i + 1].w0 >> 24) == 0xE1) &&
+                ((commands[i + 2].w0 >> 24) == 0xF1)) {
+                rects.push_back({i, (int)(commands[i].w1 & 0xFFF), (int)(commands[i].w0 & 0xFFF),
+                                 (int)((commands[i].w1 >> 12) & 0xFFF), (int)((commands[i].w0 >> 12) & 0xFFF),
+                                 (int16_t)(commands[i + 2].w1 & 0xFFFF)});
+            }
+        }
+        if (rects.empty()) {
+            return;
+        }
+        int top = BOTTOM, lowest = 0;
+        for (const Rect& rect : rects) {
+            top = std::min(top, rect.top);
+            lowest = std::max(lowest, rect.bottom);
+        }
+        if ((top > 0) || (lowest >= BOTTOM) || (BOTTOM - lowest > SHORT)) {
+            return;
+        }
+        // The lowest strips, side by side, must reach across the screen.
+        int left = SCREEN_W * 4, right = 0;
+        for (const Rect& rect : rects) {
+            if (rect.bottom == lowest) {
+                if ((rect.dtdy <= 0) || (rect.bottom - rect.top < BOTTOM - lowest)) {
+                    return;
+                }
+                left = std::min(left, rect.left);
+                right = std::max(right, rect.right);
+            }
+        }
+        if ((left > 0) || (right < SCREEN_W * 4)) {
+            return;
+        }
+        for (const Rect& rect : rects) {
+            if (rect.bottom == lowest) {
+                int tall = rect.bottom - rect.top;
+                int taller = BOTTOM - rect.top;
+                int dtdy = (rect.dtdy * tall) / taller;
+                MEM_W(rect.at * 8, start) = (int32_t)((commands[rect.at].w0 & ~0xFFFu) | (uint32_t)BOTTOM);
+                MEM_W((rect.at + 2) * 8 + 4, start) =
+                    (int32_t)((commands[rect.at + 2].w1 & 0xFFFF0000u) | ((uint32_t)dtdy & 0xFFFFu));
+            }
+        }
+    }
+
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
     // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
@@ -1874,6 +1963,34 @@ namespace {
 }
 
 namespace {
+    // Flips the mirror bits of every tile the texture rectangles (gSPTextureRectangle and its flipped kin) from start to
+    // end are drawn with, in their gDPSetTiles there: s's alone, or (free) s's and t's where each has no mask.
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, bool free) {
+        int count = (int)((end - start) / 8);
+        uint32_t drawn = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            if (((w0 >> 24) == 0xE4) || ((w0 >> 24) == 0xE5)) {
+                drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
+                continue;
+            }
+            if (!free) {
+                w1 ^= MIRROR_S;
+            } else {
+                w1 ^= (((w1 & MASK_S) == 0) ? MIRROR_S : 0) | (((w1 & MASK_T) == 0) ? MIRROR_T : 0);
+            }
+            MEM_W(i * 8 + 4, start) = (int32_t)w1;
+        }
+    }
+
     // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with has its mirror
     // bit for s flipped in every other game frame (a tint drawn again starts the next), all tints the same frame, so
     // RT64 pairs none of a tint's rectangles with one of the frame before. Its texels are all of one colour, so every
@@ -1890,23 +2007,16 @@ namespace {
         if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
-        int count = (int)((end - start) / 8);
-        uint32_t drawn = 0;
-        for (int i = 0; i < count; i++) {
-            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
-            if (((w0 >> 24) == 0xE4) || ((w0 >> 24) == 0xE5)) {
-                drawn |= 1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7);
-            }
+        flip_drawn_tiles(rdram, start, end, false);
+    }
+
+    // A sprite drawn in a game frame a list's cursor leapt in (mp_hud_cursor_at), its commands from start to end:
+    // unpaired from the frame before (see the header).
+    void unpair_leapt(uint8_t* rdram, gpr start, gpr end) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
         }
-        for (int i = 0; i < count; i++) {
-            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
-                continue;
-            }
-            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
-            if ((drawn & (1u << ((w1 >> 24) & 7))) != 0) {
-                MEM_W(i * 8 + 4, start) = (int32_t)(w1 ^ MIRROR_S);
-            }
-        }
+        flip_drawn_tiles(rdram, start, end, true);
     }
 }
 
@@ -1914,6 +2024,25 @@ namespace {
 // unpaired from the frame before each time it moves far (see the header).
 extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
     sprite_unpair_moved = true;
+}
+
+// mp_hud_cursor_at(key, row), from a game's hook where a list's cursor is placed: a cursor more than a row from the last
+// time leapt, and the sprites drawn in this game frame are unpaired from the frame before (see the header).
+extern "C" void mp_hud_cursor_at(uint8_t* rdram, gpr key, int32_t row) {
+    auto [found, fresh] = cursor_rows.emplace(key, row);
+    if (fresh) {
+        return;
+    }
+    if (std::abs(row - found->second) > 1) {
+        leap_unpairing = true;
+        leap_seen.clear();
+    }
+    found->second = row;
+}
+
+// recomp_hud_cursor_at(key, row), a native the patches call: mp_hud_cursor_at.
+extern "C" void recomp_hud_cursor_at(uint8_t* rdram, recomp_context* ctx) {
+    mp_hud_cursor_at(rdram, (gpr)(int32_t)ctx->r4, (int32_t)ctx->r5);
 }
 
 // recomp_hud_sprite_nudge(sprite, quarters, jumped), a native the patches call: the sprite at sprite has its texels
@@ -1988,6 +2117,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_drawn = sprite;
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
+    sprite_leapt = false;
+    if (leap_unpairing) {
+        if (leap_seen.insert(sprite).second) {
+            sprite_leapt = true;
+        } else {
+            leap_unpairing = false;
+            leap_seen.clear();
+        }
+    }
     sprite_reach_pending = false;
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
@@ -2614,6 +2752,10 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         unpair_moved(rdram, gfx, sprite_start, sprite_drawn);
     }
+    if (sprite_leapt) {
+        sprite_leapt = false;
+        unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+    }
     gpr drawn_from = sprite_start;
     sprite_start = 0;
     sprite_drawn = 0;
@@ -2661,6 +2803,8 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             }
             unpair_tint(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), picture_tint);
             picture_tint = 0;
+        } else {
+            picture_to_bottom(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
         }
         if (sprite_front) {
             sprite_front = false;
