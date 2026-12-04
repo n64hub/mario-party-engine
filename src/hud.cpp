@@ -268,11 +268,14 @@
 //   sprites that look alike moving together: a game frame in which one of those sprites draws one of its texture
 //   rectangles half its width or height or more from where it drew it the last time (a corner of it moved that far),
 //   or more than a pixel wider or narrower, taller or shorter (at another scale), or draws another number of them, is
-//   unpaired from the frame before, every marked sprite in it that moved at all, those drawn before that one too (the
+//   unpaired from the frame before, every marked sprite in it, still or moved, those drawn before that one too (the
 //   game is still building the display list). It is unpaired the way mp_hud_rescaled_end unpairs a scene: the
 //   sprites' tiles take the mirror bit for s in one game frame and the one for t in the next, so they pair with
 //   nothing the frame before drew, and all of them at once, so a sprite paired again the frame after pairs with no
-//   look-alike that stayed paired. In a frame where every sprite moved less, its own place still nearer than a
+//   look-alike that stayed paired. A still sprite is unpaired too: left paired, it paired with a look-alike beside it
+//   that stood still the frame before while it moved (Mario Party 3's Story Mode setup, a puff on the middle cloud's
+//   top edge drawn halfway to its neighbour's place, a notch in the cloud for a frame), and unpaired it is drawn where
+//   it stands, as paired. In a frame where every sprite moved less, its own place still nearer than a
 //   look-alike's, they are left paired, and a rectangle drawn a pixel wider or narrower, taller or shorter than the
 //   last time keeps the last time's size: RT64 pairs a rectangle only with one of its size, so a puff the game rounded
 //   to 47 pixels from 48 paired with the puff beside it. A game frame starts when a sprite is drawn a second time.
@@ -1741,7 +1744,7 @@ namespace {
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked. When one of its texture
     // rectangles was drawn half its width or height or more from where it was the last time or more than a pixel wider
     // or narrower, taller or shorter, or it drew another number of them, this game frame unpairs: the tiles of every
-    // marked sprite that moved in it at all, drawn before this one or after, take this frame's mirror bit, so RT64
+    // marked sprite drawn in it, before this one or after, still or moved, take this frame's mirror bit, so RT64
     // pairs none of them with the frame before's. Otherwise a rectangle a pixel off the last time's size keeps that
     // size. See the header.
     void unpair_moved(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
@@ -1774,12 +1777,8 @@ namespace {
         if (drawn == 0) {
             return;
         }
-        auto found = moved_sprites.find(sprite);
-        if (found == moved_sprites.end()) {
-            moved_sprites.emplace(sprite, std::move(rects));
-            return;
-        }
-        std::vector<uint64_t>& last = found->second;
+        // A sprite seen for the first time counts as drawn where it was the last time: it moved no distance.
+        std::vector<uint64_t>& last = moved_sprites.try_emplace(sprite, rects).first->second;
         // Corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
         auto at = [](uint64_t rect, int shift) { return (int32_t)((rect >> shift) & 0xFFF); };
         bool far = last.size() != rects.size();
@@ -1816,14 +1815,10 @@ namespace {
                 rects[r] = ((uint64_t)w0 << 32) | (rects[r] & 0xFFFFFFFFull);
             }
         }
-        bool moved = far || (rects != last);
         last = std::move(rects);
-        if (!moved) {
-            return;
-        }
         if (far && !moved_unpairing) {
-            // The sprites that moved before this one this frame, left paired till now: their commands are still in
-            // the display list the game is building.
+            // The sprites drawn before this one this frame, left paired till now: their commands are still in the
+            // display list the game is building.
             moved_unpairing = true;
             for (gpr tile : moved_tiles) {
                 unpair_tile(rdram, tile);
