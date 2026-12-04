@@ -2092,7 +2092,39 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
     view_strips = (int32_t)MEM_W(0, gfx);
 }
 
+namespace {
+    // The texture rectangles (gSPTextureRectangle: E4, E1 and F1) from start to end with each one's right edge moved to
+    // where its texture coordinates reach a whole texel, the nearest, a pixel at most, where that is short of right (the
+    // scissor's right edge, 10.2): see the header. One drawn backwards (a negative dsdx) or flipped is left as it is.
+    void whole_texel_edges(uint8_t* rdram, gpr start, gpr end, int32_t right) {
+        for (gpr at = start; at + 24 <= end; at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            if (((w0 >> 24) != 0xE4) || (((uint32_t)MEM_W(8, at) >> 24) != 0xE1) ||
+                (((uint32_t)MEM_W(16, at) >> 24) != 0xF1)) {
+                continue;
+            }
+            int32_t xh = (w0 >> 12) & 0xFFF;
+            int32_t xl = ((uint32_t)MEM_W(4, at) >> 12) & 0xFFF;
+            double s = (int16_t)((uint32_t)MEM_W(12, at) >> 16) / (double)TEXEL;
+            int32_t dsdx = (int16_t)((uint32_t)MEM_W(20, at) >> 16);
+            at += 16;
+            if ((dsdx <= 0) || (xh <= xl) || (xh >= right)) {
+                continue;
+            }
+            double texel_at_edge = s + ((double)dsdx / STEP_ONE) * ((xh - xl) / 4.0);
+            int32_t moved = xl + (int32_t)std::lround((std::round(texel_at_edge) - s) * 4.0 * STEP_ONE / dsdx);
+            if ((moved == xh) || (std::abs(moved - xh) > 4) || (moved <= xl) || (moved >= right)) {
+                continue;
+            }
+            MEM_W(0, at - 16) = (int32_t)((w0 & 0xFF000FFFu) | ((uint32_t)moved << 12));
+        }
+    }
+}
+
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
+    if ((view_moved != 0) && (view_strips != 0) && (((uint32_t)MEM_W(0, view_scissor) >> 24) == 0xED)) {
+        whole_texel_edges(rdram, view_strips, (int32_t)MEM_W(0, gfx), ((uint32_t)MEM_W(4, view_scissor) >> 12) & 0xFFF);
+    }
     join_strips(rdram, gfx, view_strips, strips_key, true);
     view_strips = 0;
     strips_key = 0;
