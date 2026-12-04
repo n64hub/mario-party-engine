@@ -123,12 +123,17 @@
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
-//   0x38 to 0x3E). One from the screen's side (or past it) to its middle is a split screen's half's picture, behind
-//   that half's scene, and drawn as one as wide as the screen is: stretched over the window, so each half's over its
-//   half widened to the window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to
-//   160 and 160 to 321, x 0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their
-//   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
-//   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
+//   0x38 to 0x3E). One on the screen that reaches its side (or past it) is a picture behind the scene, and drawn as
+//   one as wide as the screen is: stretched over the window, so a split screen's half's over its half widened to the
+//   window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to 160 and 160 to 321, x
+//   0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their rectangles don't
+//   follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the right half's top
+//   right black past it (from 1436 of 1920). Its intro's vine wipe draws the halves in boxes that follow the vine (0 to
+//   312 as it opens), which were kept to 4:3. Its zoom onto the Thwomp's drop draws the sky through a matrix (turned a
+//   whole turn, a box of -240 to 560 shown at 1/1.4 its size down to its own), which RT64 fits to 4:3 and no rectangle
+//   aspect stretches: mp_hud_sprite_reach widens its box about the screen's centre as far as the picture is wider than
+//   4:3 (widen_picture), and mp_hud_sprite_end gives it back. Without, the sky came in from the window's sides through
+//   the zoom, 79 of 569 columns black at each at its smallest. Any other boxed sprite reaches past 4:3 by its box, and
 //   mp_hud_sprite_reach never moves it.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
