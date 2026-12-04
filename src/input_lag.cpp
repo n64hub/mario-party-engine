@@ -1,17 +1,26 @@
-// Input Lag on the Graphics tab, the same in every game. The games read the controllers at a retrace and draw the frame
-// right after it: its display lists reach RT64 within a millisecond, and the game swaps it in (osViSwapBuffer) a
-// millisecond or two later. The runtime queues the screen update that shows a swapped-in framebuffer at the VI after
-// the swap, as the console's VI scans it out from that retrace on, so every frame waited most of a retrace (17 ms at
-// NTSC's 60) between being drawn and being presented.
+// Input Lag on the Graphics tab, the same in every game. The games run at 30 frames a second, two retraces a frame. At
+// a retrace the main thread reads the controllers and works out the frame, and the graphics thread (the decomps'
+// swap-chain loop: Mario Party's func_8001A7DC, Mario Party 2's func_8001CCDC, Mario Party 3's func_8000EBEC) hands
+// its display lists to RT64 a few milliseconds later. On the console three waits followed before the frame was seen:
+// - The graphics thread waits out the frame's other retrace (for (i = 1; i < retraces a frame; i++)
+//   osRecvMesg(retrace)) before it swaps the frame in (osViSwapBuffer), which kept the RDP's drawing clear of the
+//   scanout. RT64 draws into its own buffers, so here that only held each frame back.
+// - The runtime queues the screen update that shows a swapped-in framebuffer at the VI after the swap, as the
+//   console's VI scans it out from that retrace on.
+// - RT64 interpolates the game's 30 frames up to the display's rate, and showed a new frame only once the frames
+//   interpolated from the one before had all been shown, each at its own refresh.
 //
-// Reduced queues it at the swap instead (ultramodern::set_present_at_swap), and the VI after doesn't queue it again.
-// The games keep their pace, 30 frames a second, and draw in the same order; each frame is presented a retrace sooner.
-// Measured from the swap to RT64's present of the frame, in Mario Party's Bumper Balls on one host: 28.8 ms on
-// average with Original, 15.5 with Reduced, the rest the wait for the display's next refresh. Original presents at the
-// VI, as before.
+// Reduced cuts all three: each game's us.toml hooks its loop's test and has it wait out no retraces
+// (mp_input_lag_reduced), the runtime queues the screen update at the swap (ultramodern::set_present_at_swap), and
+// RT64 presents a newly drawn frame at the display's next refresh in place of the last ones from the frame before
+// (recompui::renderer::set_newest_frame_first). The loop's top still starts a frame only every two retraces, so the
+// games keep their pace and draw in the same order. From the read of the controllers to RT64's present of the frame
+// that used it, in Mario Party's Bumper Balls on a 60 Hz display: 36.5 ms on average with Original, 15.7 with Reduced,
+// most of it RT64's drawing and the wait for the display's next refresh. Original keeps the console's waits.
 //
 // Desktop builds only: a page keeps the VI's timing, its presents paced by the browser's animation frames.
 
+#include <atomic>
 #include <string>
 #include <variant>
 #include <vector>
@@ -34,7 +43,11 @@ namespace {
     const std::string input_lag_option = "input_lag";
     constexpr InputLag default_input_lag = InputLag::Reduced;
 
+    // Read by the game's graphics thread each frame, set by the menu's thread. A page never sets it.
+    std::atomic<bool> reduced{false};
+
     void set(InputLag input_lag) {
+        reduced.store(input_lag == InputLag::Reduced, std::memory_order_relaxed);
         ultramodern::set_present_at_swap(input_lag == InputLag::Reduced);
         recompui::renderer::set_newest_frame_first(input_lag == InputLag::Reduced);
     }
@@ -47,8 +60,9 @@ void mp_input_lag::add(recomp::config::Config& graphics) {
         "Input Lag",
         "How soon what you press shows on screen."
         "<br/>"
-        "<b>Reduced:</b> each frame is shown as soon as the game has drawn it, 17 ms sooner. "
-        "<b>Original:</b> each frame waits for the console's next screen refresh, as on the console.",
+        "<b>Reduced:</b> each frame is shown at the screen's next refresh after the game has drawn it, about 20 ms "
+        "sooner. "
+        "<b>Original:</b> each frame waits for the console's screen refreshes, as on the console.",
         input_lag_options,
         default_input_lag
     );
@@ -65,4 +79,8 @@ void mp_input_lag::add(recomp::config::Config& graphics) {
 #else
     (void)graphics;
 #endif
+}
+
+extern "C" int mp_input_lag_reduced(void) {
+    return reduced.load(std::memory_order_relaxed) ? 1 : 0;
 }

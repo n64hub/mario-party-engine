@@ -155,9 +155,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   the filter each draw chose, which mixes sharp and smoothed art (most sprites and backgrounds sharp, some, and most
   models, smoothed); Nearest samples every texture, 3D models' too, at its nearest texel. RecompFrontend's
   `set_texture_filter` gives it to RT64.
-- `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, presents each frame as
-  the game swaps it in (the runtime's `ultramodern::set_present_at_swap`); Original presents it at the retrace after
-  the swap, as the console's VI shows it, most of a retrace (17 ms) later.
+- `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
+  display's next refresh after RT64 has drawn it: the graphics thread swaps it in as soon as it is drawn (a game's
+  us.toml hooks the test of its loop's retrace wait and asks `mp_input_lag_reduced()` whether to skip it), the
+  runtime presents it at the swap (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last
+  frames interpolated from the one before (RecompFrontend's `set_newest_frame_first`). Original keeps the console's
+  waits, about 20 ms more.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
