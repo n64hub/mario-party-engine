@@ -234,12 +234,17 @@
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
 #include "display_list.h"
 
 namespace {
+    // DEBUG (to be removed): MP_MODEL_OWN logs each part drawn at its own matrix and why.
+    const bool debug_own = std::getenv("MP_MODEL_OWN") != nullptr;
+    int dbg_far = 0, dbg_blink = 0, dbg_sign = 0, dbg_copy = 0;
     constexpr int32_t SLOTS = 128;
     constexpr int32_t CAMERAS = 8;
     // The parts of a model told apart, the copies of a part in one walk, and the queue's places kept.
@@ -710,6 +715,7 @@ namespace {
         }
         int32_t best = -1;
         bool matched = false;
+        dbg_copy = 4;
         // The copy of the frame before its step is taken from, or -1 for none (a step of 0, not stepped).
         int32_t from = -1;
         if ((c.walked <= 1) && ((c.had & (c.had - 1u)) == 0)) {
@@ -742,6 +748,7 @@ namespace {
                 matched = !stepped || same_distance || !blink_far(was.origin, origin) || !blink_far(to, origin);
             }
             best = matched ? from : -1;
+            dbg_copy = (one < 0) ? 1 : ((from < 0) ? 2 : (matched ? 0 : 3));
         }
         else {
             float reach = 0.0f;
@@ -883,6 +890,7 @@ namespace {
             }
         }
         bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked);
+        dbg_far = far; dbg_blink = blinked; dbg_sign = (it != seen.end()) && (it->second.pose.sign != now.sign);
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -905,6 +913,9 @@ extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) 
         return;
     }
     if (slot_data[slot] != data) {
+        if (debug_own) {
+            fprintf(stderr, "MPGEN cam %d slot %d data %08x -> %08x gen %u\n", camera, slot, (uint32_t)slot_data[slot], (uint32_t)data, slot_generation[slot] + 1);
+        }
         slot_data[slot] = data;
         slot_generation[slot]++;
     }
@@ -1321,6 +1332,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool moved = false;
     uint8_t jumped = STILL;
     bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
+    const bool debug_keep0 = keep;
+    if (is_course(id)) { dbg_copy = 0; }
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
@@ -1417,6 +1430,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     at += 8;
     here.group = at;
     here.keep = keep;
+    if (debug_own && (here.own || ((dbg_copy != 0) && (dbg_copy != 4)))) {
+        fprintf(stderr, "MPOWN f %d place %d cam %u gen %u slot %u copy %u part %u own %d paired %d keep0 %d far %d blink %d sign %d/%d cut %d went_on %d copyrule %d mbefore %d at %.1f %.1f %.1f%s\n",
+                frame, place, camera, (id >> GENERATION_SHIFT) & 7, (id >> MODEL_SHIFT) & 127, (id >> COPY_SHIFT) & 31, id & 0xFFF,
+                here.own ? 1 : 0, paired ? 1 : 0, debug_keep0 ? 1 : 0, dbg_far, dbg_blink, dbg_sign, (int)now.sign, cut[camera] ? 1 : 0,
+                went_on ? 1 : 0, dbg_copy, model_before ? 1 : 0, origin[0], origin[1], origin[2], (paired && debug_keep0 && here.own) ? " SPREAD" : "");
+    }
     group(rdram, at, id, keep, position_of(keep, turning_camera[camera], jumped));
     at += 16;
     if (placed_count < PLACED) {
