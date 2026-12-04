@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "librecomp/config.hpp"
+#include "recompui/renderer.h"
 #include "ultramodern/ultramodern.hpp"
 #include "input_lag.h"
 
@@ -35,6 +36,7 @@ namespace {
 
     void set(InputLag input_lag) {
         ultramodern::set_present_at_swap(input_lag == InputLag::Reduced);
+        recompui::renderer::set_newest_frame_first(input_lag == InputLag::Reduced);
     }
 }
 
