@@ -2021,8 +2021,10 @@ namespace {
             gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, 0,
                           FRONT_WIDE + HALF, SCREEN_H);
             add(out, open, 4);
-            // Drawn from 0 to 1, so from the centre less the window's reach to 4:3's left edge.
-            side(out, rect, FIRST_COLUMN, (-FRONT_WIDE - HALF) * 4, (-HALF - 1) * 4);
+            // Drawn from 0 to 1, so from the centre less the window's reach to 4:3's left edge. RT64 places that
+            // rectangle's right edge from the centre by its offset alone, not its own 1 more: with -HALF - 1 a column
+            // of the window's pixels (a game pixel's) was left black at 4:3's left edge.
+            side(out, rect, FIRST_COLUMN, (-FRONT_WIDE - HALF) * 4, -HALF * 4);
             // And from 4:3's right edge to the centre plus the window's reach.
             side(out, rect, LAST_COLUMN, HALF * 4, (FRONT_WIDE + HALF - 1) * 4);
             GfxCommand close[3];
