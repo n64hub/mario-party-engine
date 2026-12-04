@@ -109,6 +109,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
   the bridge at a join between its ice blocks).
+  A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
+  keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
+  were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
+  intro's camera pans, Yoshi's shoe sunk into the board).
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
