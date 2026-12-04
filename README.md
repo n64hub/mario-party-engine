@@ -156,11 +156,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   models, smoothed); Nearest samples every texture, 3D models' too, at its nearest texel. RecompFrontend's
   `set_texture_filter` gives it to RT64.
 - `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
-  display's next refresh after RT64 has drawn it: the graphics thread swaps it in as soon as it is drawn (a game's
-  us.toml hooks the test of its loop's retrace wait and asks `mp_input_lag_reduced()` whether to skip it), the
-  runtime presents it at the swap (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last
-  frames interpolated from the one before (RecompFrontend's `set_newest_frame_first`). Original keeps the console's
-  waits, about 20 ms more.
+  display's next refresh after RT64 has drawn it: the graphics thread takes the frame's display lists as soon as the
+  game sends them and swaps the frame in as soon as it is drawn (a game's us.toml hooks the tests of its loop's two
+  retrace waits and asks `mp_input_lag_reduced()` whether to skip them), the runtime presents it at the swap
+  (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last frames interpolated from the one
+  before (RecompFrontend's `set_newest_frame_first`). From the game's read of the controllers to the present, a
+  median of 14 ms in each game's minigames on a 60 Hz display; Original keeps the console's waits, 20-53 ms.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an

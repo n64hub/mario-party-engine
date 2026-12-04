@@ -9,6 +9,6 @@ namespace mp_input_lag {
     void add(recomp::config::Config& graphics);
 }
 
-// Whether a game's graphics thread swaps a frame in as soon as it is drawn: a game's us.toml hook asks it at its loop's
-// retrace wait. Never on a page.
+// Whether a game's graphics thread skips its loop's retrace waits, taking a frame as soon as the game sends it and
+// swapping it in as soon as it is drawn: a game's us.toml hooks ask it at the waits' tests. Never on a page.
 extern "C" int mp_input_lag_reduced(void);
