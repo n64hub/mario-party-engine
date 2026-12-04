@@ -108,7 +108,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   place by RT64's own rule on the part's own steps, but a part has to move 5 units before its turn counts: RT64
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
-  the bridge at a join between its ice blocks).
+  the bridge at a join between its ice blocks). A part whose move is only its model's, as where the model snaps back to
+  its size about another of its parts drawn before it, jumped as that part did: Mario Party 3's file select put its
+  chest's lid at its new place and drew the body partway as a file was picked, the sky through a gap between them.
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
