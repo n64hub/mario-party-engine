@@ -1435,7 +1435,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.group = at;
     here.keep = keep;
     if (debug_own && !is_course(id) && ((id & 0xFFF) == 0)) {
-        fprintf(stderr, "MPTR f %d slot %u gen %u copy %u own %d keep %d turn %.1f going %d at %.1f %.1f %.1f\n", frame, (id >> MODEL_SHIFT) & 127, (id >> GENERATION_SHIFT) & 7, (id >> COPY_SHIFT) & 31, here.own ? 1 : 0, keep ? 1 : 0, std::acos(std::fmax(-1.0f, std::fmin(1.0f, (dbg_trace - 1.0f) / 2.0f))) * 57.2958f, dbg_going, origin[0], origin[1], origin[2]);
+        fprintf(stderr, "MPTR f %d slot %u gen %u copy %u own %d keep %d turn %.1f going %d at %.1f %.1f %.1f\n", frame, (id >> MODEL_SHIFT) & 127, (id >> GENERATION_SHIFT) & 7, (id >> COPY_SHIFT) & 31, here.own ? 1 : 0, keep ? 1 : 0, std::acos(std::fmax(-1.0f, std::fmin(1.0f, (dbg_trace - 1.0f) / 2.0f))) * 57.2958f, dbg_going, origin[0], origin[1], origin[2]);
     }
     if (debug_own && (here.own || ((dbg_copy != 0) && (dbg_copy != 4)))) {
         fprintf(stderr, "MPOWN f %d place %d cam %u gen %u slot %u copy %u part %u own %d paired %d keep0 %d far %d blink %d sign %d/%d cut %d went_on %d copyrule %d mbefore %d at %.1f %.1f %.1f%s\n",
