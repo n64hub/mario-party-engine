@@ -245,6 +245,7 @@ namespace {
     // DEBUG (to be removed): MP_MODEL_OWN logs each part drawn at its own matrix and why.
     const bool debug_own = std::getenv("MP_MODEL_OWN") != nullptr;
     int dbg_far = 0, dbg_blink = 0, dbg_sign = 0, dbg_copy = 0;
+    float dbg_trace = 3.0f; int dbg_going = 0;
     constexpr int32_t SLOTS = 128;
     constexpr int32_t CAMERAS = 8;
     // The parts of a model told apart, the copies of a part in one walk, and the queue's places kept.
@@ -831,6 +832,7 @@ namespace {
             seen_frame = frame;
         }
         auto it = seen.find(id);
+        dbg_trace = 3.0f; dbg_going = 0;
         paired = (it != seen.end()) && (it->second.frame == frame - 1);
         turned = paired && turning(it->second.pose, now);
         went_on = false;
@@ -877,11 +879,13 @@ namespace {
                       same_place(it->second.before, origin);
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
+            dbg_trace = trace;
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
             const float* spin = it->second.spin;
             bool going_on = (trace > FLIP_TRACE) && (length >= SPIN_AXIS) &&
                             ((axis[0] * spin[0] + axis[1] * spin[1] + axis[2] * spin[2]) >= (SPIN_SAME * length));
             far = (trace < TURN_TRACE) && !going_on;
+            dbg_going = going_on;
             went_on = (trace < TURN_TRACE) && going_on;
             if (!far && (length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
                 for (int c = 0; c < 3; c++) {
@@ -1430,6 +1434,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     at += 8;
     here.group = at;
     here.keep = keep;
+    if (debug_own && !is_course(id) && ((id & 0xFFF) == 0)) {
+        fprintf(stderr, "MPTR f %d slot %u gen %u copy %u own %d keep %d turn %.1f going %d at %.1f %.1f %.1f
+", frame, (id >> MODEL_SHIFT) & 127, (id >> GENERATION_SHIFT) & 7, (id >> COPY_SHIFT) & 31, here.own ? 1 : 0, keep ? 1 : 0, std::acos(std::fmax(-1.0f, std::fmin(1.0f, (dbg_trace - 1.0f) / 2.0f))) * 57.2958f, dbg_going, origin[0], origin[1], origin[2]);
+    }
     if (debug_own && (here.own || ((dbg_copy != 0) && (dbg_copy != 4)))) {
         fprintf(stderr, "MPOWN f %d place %d cam %u gen %u slot %u copy %u part %u own %d paired %d keep0 %d far %d blink %d sign %d/%d cut %d went_on %d copyrule %d mbefore %d at %.1f %.1f %.1f%s\n",
                 frame, place, camera, (id >> GENERATION_SHIFT) & 7, (id >> MODEL_SHIFT) & 127, (id >> COPY_SHIFT) & 31, id & 0xFFF,
