@@ -119,6 +119,9 @@
 // The matrix group ID of a split screen's piece's projection, the camera's index added (camera_view_projection): clear
 // of G_EX_ID_IGNORE, G_EX_ID_AUTO and the model IDs' ranges (src/model_ids.cpp, 0x08000000 and up).
 #define SPLIT_PROJECTION_ID 0x04000000
+// The matrix group ID of every other camera's projection, the camera's index added (camera_view_projection), past the
+// split pieces' IDs, so that a camera's split piece and its whole view are never paired.
+#define CAMERA_PROJECTION_ID (SPLIT_PROJECTION_ID + CAMERAS)
 // The depth image every Mario Party draws its 3D with (Mario Party's gameman.c, Mario Party 2's and 3's
 // func_8001BF90).
 #define DEPTH_IMAGE 0x003D0800
@@ -492,7 +495,18 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     u8 interpolate = G_EX_COMPONENT_AUTO;
     u16 origin = G_EX_ORIGIN_NONE;
     u32 id = G_EX_ID_AUTO;
-    u8 mode = G_EX_INTERPOLATE_DECOMPOSE;
+    u8 mode = G_EX_INTERPOLATE_SIMPLE;
+
+    // Every camera's projection in a group of its own camera's (CAMERA_PROJECTION_ID), interpolated as RT64 does one of
+    // no ID (simply, each component as it is), so that it is paired with its own of the frame before alone. With no ID,
+    // RT64 paired each scene with whichever of the frame before's differed least, and in a frame where the game drew
+    // one camera and not another, it could draw the one halfway to the other's: in Mario Party's Mario's Rainbow Castle,
+    // as the camera leaves the host's box for the castle's tower, a frame between the game's drew Toad, the host in the
+    // screen's corner, halfway to the board camera's projection, several times his size in the screen's middle.
+    if ((camera >= 0) && (camera < CAMERAS)) {
+        id = CAMERA_PROJECTION_ID + (u32)camera;
+        interpolate = G_EX_COMPONENT_INTERPOLATE;
+    }
 
     // A piece of a split screen on a viewport from the window's centre (G_EX_ORIGIN_CENTER), which RT64 draws at the
     // window's scale without narrowing it to 4:3, SPLIT_VIEW quarter pixels to each side, past any window's edges. Its
@@ -519,7 +533,6 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
         // quarter halfway to another quarter's camera and its place on the screen: the course's start seen from lower
         // down, with black over the quarter's top quarter.
         id = SPLIT_PROJECTION_ID + (u32)camera;
-        mode = G_EX_INTERPOLATE_SIMPLE;
         interpolate = G_EX_COMPONENT_INTERPOLATE;
         if (cut(camera, viewport)) {
             interpolate = G_EX_COMPONENT_SKIP;

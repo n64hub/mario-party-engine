@@ -138,6 +138,11 @@
 // in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
 // front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12 degrees apart,
 // and the frame between showed a second outline and the dial's pink rim.
+// But a part new to a model drawn in the frame before is drawn at its own matrix alone: the model showed a part it
+// hadn't (one come into view, or one it hid), and didn't go anywhere. Mario Party 3's Frigid Bridges draws each
+// quarter's scenery as models whose parts are all at one place, and as a camera went along, a part coming into view
+// drew the whole quarter's scenery at its own matrix with it: the quarter held still for the frames between and then
+// stepped a game frame's move, about 160 times in a minute and a half of play at 120 frames a second.
 //
 // Nor is any part where its camera cut to another shot. A part's matrix holds the camera's view (the engine multiplies
 // it in as it walks the model), so a part interpolated across a cut was drawn with the camera partway from one shot to
@@ -420,6 +425,28 @@ namespace {
     constexpr float TURNING = 3.81e-5f;
     std::unordered_map<uint32_t, Seen> seen;
     int32_t seen_frame = 0;
+    // Each model's last frame drawn in (its ID's bits from MODEL_SHIFT up), and whether it was drawn in the frame before
+    // that one.
+    struct ModelSeen {
+        int32_t frame;
+        bool before;
+    };
+    std::unordered_map<uint32_t, ModelSeen> models_seen;
+
+    // Whether the part's model was drawn in the frame before, its frame now noted.
+    bool model_drawn_before(uint32_t id, int32_t frame) {
+        if (models_seen.size() > SLOTS * 64) {
+            for (auto it = models_seen.begin(); it != models_seen.end();) {
+                it = ((frame - it->second.frame) > 60) ? models_seen.erase(it) : std::next(it);
+            }
+        }
+        auto [it, added] = models_seen.try_emplace(id >> MODEL_SHIFT, ModelSeen{ frame, false });
+        if (!added && (it->second.frame != frame)) {
+            it->second.before = (it->second.frame == frame - 1);
+            it->second.frame = frame;
+        }
+        return it->second.before;
+    }
 
     // A part's copies (its ID less the copy): how many its model's last walk queued, and those drawn in a frame, each
     // number's origin and its step from the frame before (where its number was drawn then), and those of the frame
@@ -462,6 +489,8 @@ namespace {
         bool went_on;
         uint8_t jumped;
         bool course;
+        // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
+        bool spreads;
         uint8_t agains;
         gpr again[AGAINS];
     };
@@ -1313,6 +1342,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.agains = 0;
     here.jumped = jumped;
     here.own = (now.sign != 0) && (!keep || !paired);
+    // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
+    const bool model_before = model_drawn_before(id, frame);
+    here.spreads = here.own && !(keep && !paired && model_before);
     here.went_on = went_on && keep;
     // A course's part is never one thing with another part at its place (the header says why).
     here.course = is_course(id);
@@ -1327,10 +1359,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         if (here.went_on && !here.own) {
             here.own = true;
+            here.spreads = true;
             keep = false;
         }
         if (other.went_on && !other.own) {
             other.own = true;
+            other.spreads = true;
             other.keep = false;
             regroup(rdram, other, false, STILL);
         }
@@ -1341,13 +1375,18 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             !same_place(other.origin, here.origin)) {
             continue;
         }
+        if (here.own ? !here.spreads : !other.spreads) {
+            continue;
+        }
         if (here.own) {
             other.own = true;
+            other.spreads = true;
             other.keep = false;
             regroup(rdram, other, false, STILL);
         }
         else {
             here.own = true;
+            here.spreads = true;
             keep = false;
         }
     }
