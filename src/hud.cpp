@@ -164,7 +164,10 @@
 //   stop up to 8 lines short of the bottom edge has its lowest strips go on to that edge, drawing the same rows of the
 //   picture over more lines: Shy Guy Says' sea, 160 by 118 drawn at twice its size, covers 236 of the 240 lines, and
 //   in the 4 under it the game's dark fill showed through the waves drawn over it, a dark blue band along the bottom
-//   of the screen, across all of it in widescreen. mp_hud_group_killed and mp_hud_reset forget a window.
+//   of the screen, across all of it in widescreen. So does one from one side of the screen whose strips stop up to 8
+//   pixels short of the other, to that side: Abandon Ship's sky, 320 wide, moved to x -6 in its finish shot, stopped at
+//   314, and the frame's clear showed past it, a dark blue band down a wide window's right edge (picture_to_sides).
+//   mp_hud_group_killed and mp_hud_reset forget a window.
 // - mp_hud_picture_start and mp_hud_picture_end, from a game's hooks around a function that draws a picture behind
 //   the scene in its own code, not through its sprite manager, with the address of the display list's pointer it
 //   draws through: in a 4:3 picture its rectangles are kept to 4:3 (G_EX_ASPECT_ADJUST) until its end, as a sprite's
@@ -1839,6 +1842,83 @@ namespace {
         }
     }
 
+    // A picture as wide as the screen moved a few pixels along it (Mario Party 2's Abandon Ship's sky, which follows
+    // the camera in its finish shot from x 0 to -6) stops that far short of the screen's other side, where the frame's
+    // clear showed: stretched over a wide window, a dark blue band down the window's right edge, through the sea drawn
+    // over it. One from one side of the screen whose strips stop up to 8 pixels short of the other has the strips at
+    // that end go on to it, their texture coordinates stepping as much less a pixel as they now cover more pixels, so
+    // they draw the same columns of the picture, none past them. The strips at that end must cover the picture's whole
+    // height, as the strips across it of a picture drawn in rows do.
+    void picture_to_sides(uint8_t* rdram, gpr start, gpr end) {
+        constexpr int RIGHT = SCREEN_W * 4;
+        constexpr int SHORT = 8 * 4;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
+            return;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        struct Rect {
+            int at, top, bottom, left, right, s, dsdx;
+        };
+        std::vector<Rect> rects;
+        for (int i = 0; i + 2 < count; i++) {
+            if (((commands[i].w0 >> 24) == 0xE4) && ((commands[i + 1].w0 >> 24) == 0xE1) &&
+                ((commands[i + 2].w0 >> 24) == 0xF1)) {
+                rects.push_back({i, (int)(commands[i].w1 & 0xFFF), (int)(commands[i].w0 & 0xFFF),
+                                 (int)((commands[i].w1 >> 12) & 0xFFF), (int)((commands[i].w0 >> 12) & 0xFFF),
+                                 (int16_t)(commands[i + 1].w1 >> 16), (int16_t)(commands[i + 2].w1 >> 16)});
+            }
+        }
+        if (rects.empty()) {
+            return;
+        }
+        int top = INT32_MAX, bottom = 0, left = INT32_MAX, right = 0;
+        for (const Rect& rect : rects) {
+            top = std::min(top, rect.top);
+            bottom = std::max(bottom, rect.bottom);
+            left = std::min(left, rect.left);
+            right = std::max(right, rect.right);
+        }
+        bool to_right = (left <= 0) && (right < RIGHT) && (RIGHT - right <= SHORT);
+        bool to_left = (right >= RIGHT) && (left > 0) && (left <= SHORT);
+        if (!to_right && !to_left) {
+            return;
+        }
+        int edge = to_right ? right : left;
+        int gap = to_right ? (RIGHT - right) : left;
+        int high = INT32_MAX, low = 0;
+        for (const Rect& rect : rects) {
+            if ((to_right ? rect.right : rect.left) == edge) {
+                if ((rect.dsdx <= 0) || (rect.right - rect.left < gap)) {
+                    return;
+                }
+                high = std::min(high, rect.top);
+                low = std::max(low, rect.bottom);
+            }
+        }
+        if ((high > top) || (low < bottom)) {
+            return;
+        }
+        for (const Rect& rect : rects) {
+            if ((to_right ? rect.right : rect.left) != edge) {
+                continue;
+            }
+            int wide = rect.right - rect.left;
+            int dsdx = (rect.dsdx * wide) / (wide + gap);
+            if (to_right) {
+                MEM_W(rect.at * 8, start) =
+                    (int32_t)((commands[rect.at].w0 & ~(0xFFFu << 12)) | ((uint32_t)RIGHT << 12));
+            } else {
+                MEM_W(rect.at * 8 + 4, start) = (int32_t)(commands[rect.at].w1 & ~(0xFFFu << 12));
+            }
+            MEM_W((rect.at + 2) * 8 + 4, start) =
+                (int32_t)((commands[rect.at + 2].w1 & 0xFFFFu) | ((uint32_t)(dsdx & 0xFFFF) << 16));
+        }
+    }
+
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
     // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
@@ -2971,6 +3051,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             picture_tint = 0;
         } else {
             picture_to_bottom(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
+            picture_to_sides(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
         }
         if (sprite_front) {
             sprite_front = false;
