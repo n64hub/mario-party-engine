@@ -192,7 +192,9 @@
 //   (func_801054D4_10EAE4_GrabBag): at any size but its own a thin dark line ran across the window at many of its
 //   strips' edges, and, joined, still in a frame between the game's now and then as it zoomed or moved, where RT64
 //   paired some of its strips and joins with the frame before's and not others (a strip whose height changed pairs with
-//   nothing).
+//   nothing). mp_hud_wide_strips_picture_start does the same for a picture that fills the screen, and stretches it over
+//   the window in a picture wider than 4:3 until mp_hud_view_picture_end: Mario Party 2's Bowl Over draws its backdrop
+//   in strips short of the scissor's right edge, which RT64 by itself left 4:3 (func_80105EE4_140274_BowlOver).
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
