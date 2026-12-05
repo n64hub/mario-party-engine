@@ -1943,6 +1943,25 @@ namespace {
             }
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
         }
+        // DEBUG (not for commit): each marked sprite's pairing and its rects with their texcoords and scale.
+        static FILE* dbg = getenv("MP_HUD_LOG") ? fopen(getenv("MP_HUD_LOG"), "w") : nullptr;
+        if (dbg != nullptr) {
+            static uint32_t frame_no = 0;
+            static gpr last_gfx = 0;
+            if (start < last_gfx) frame_no++;
+            last_gfx = start;
+            fprintf(dbg, "%u g %08x s %08x p %u%s", frame_no, (uint32_t)start, (uint32_t)sprite, own.pairing, jumped ? " J" : "");
+            for (int i = 0; i < count; i++) {
+                uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+                uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+                uint32_t op = w0 >> 24;
+                if ((op == 0xE4) || (op == 0xE5) || (op == 0xE1) || (op == 0xF1) || (op == 0xF5) || (op == 0xF2) || (op == 0xFD)) {
+                    fprintf(dbg, " %02x:%08x:%08x", op, w0, w1);
+                }
+            }
+            fprintf(dbg, "\n");
+            fflush(dbg);
+        }
     }
 }
 
