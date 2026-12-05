@@ -2472,6 +2472,8 @@ namespace {
     // Where the picture's strips start in the display list, after the scissor its code writes, for join_strips at
     // mp_hud_view_picture_end: 0 for none.
     gpr view_strips = 0;
+    // Whether mp_hud_wide_strips_picture_start set the rectangles' aspect, for mp_hud_view_picture_end to put back.
+    bool strips_wide = false;
 }
 
 extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
@@ -2519,10 +2521,31 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
     view_strips = (int32_t)MEM_W(0, gfx);
 }
 
+// mp_hud_wide_strips_picture_start: mp_hud_strips_picture_start for a picture that fills the screen, stretched over
+// the window in a picture wider than 4:3 (kept to 4:3 in a 4:3 one) until mp_hud_view_picture_end. RT64 by itself
+// stretches only a rectangle reaching the pass's scissor's right edge, and Mario Party 2's Bowl Over draws its
+// backdrop, 320 by 240, in rectangles ending at x 319 (func_80105EE4_140274_BowlOver): with its views widened, it stayed
+// in the 4:3 middle, black beside it.
+extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    GfxCommand commands[2];
+    gEXEnable(&commands[0]);
+    gEXSetRectAspect(&commands[1], picture_4x3 ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_STRETCH);
+    emit(rdram, gfx, commands, 2);
+    mp_hud_strips_picture_start(rdram, gfx, key);
+    strips_wide = true;
+}
+
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, view_strips, strips_key, true);
     view_strips = 0;
     strips_key = 0;
+    if (strips_wide) {
+        strips_wide = false;
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
+        emit(rdram, gfx, commands, 2);
+    }
     if (view_moved == 0) {
         return;
     }
