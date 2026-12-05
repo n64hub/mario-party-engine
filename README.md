@@ -108,7 +108,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   place by RT64's own rule on the part's own steps, but a part has to move 5 units before its turn counts: RT64
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
-  the bridge at a join between its ice blocks).
+  the bridge at a join between its ice blocks). A part whose move is only its model's, as where the model snaps back to
+  its size about another of its parts drawn before it, jumped as that part did: Mario Party 3's file select put its
+  chest's lid at its new place and drew the body partway as a file was picked, the sky through a gap between them.
   A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
   keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
   were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
