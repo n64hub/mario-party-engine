@@ -237,8 +237,12 @@
 //   game puts it and cut off at the window's edges: Shell Game's coins, poured from past the screen's top-left corner
 //   into the player, were cut off at 4:3's left edge, and those wholly past it not drawn. Only one that reaches past
 //   4:3's edges (by its x from mp_hud_sprite_at or mp_hud_sprite_reach, and its width), since each one drawn this way
-//   adds up to 15 commands to the game's display list: every one in the middle drawn so ran a board's list (4,096
+//   adds up to 16 commands to the game's display list: every one in the middle drawn so ran a board's list (4,096
 //   commands in Mario Party) past its end into the game's heap as the minigame roulette came up, and crashed it.
+//   One that did reaches once more in the game frame after it is back inside 4:3, since RT64 draws the frames between
+//   two game frames under the later one's scissor (Mini-Game Land's apples, turning back in past 4:3's edge with the
+//   camera, were cut off at it in those). Its scissor is placed from the screen's centre, not aligned to the window's
+//   edges, which RT64 puts at the HUD's aspect (16:9 by default): in a window wider still, they were cut off there.
 //   A sprite drawn through a matrix (two triangles: turned, or flipped, rects 0 to mp_hud_sprite_reach and
 //   mp_hud_sprite_reach_float, whose y is the s16 or float after its x) is grouped under an ID of its own
 //   (gEXMatrixGroup) until mp_hud_sprite_end, from the sprite's address, so RT64 pairs it only with itself in the frame
@@ -505,7 +509,7 @@ namespace {
     bool sprite_moved_float = false;
     uint32_t sprite_moved_word = 0;
     // A sprite in the 4:3 middle (not a message's letter) whose reach waits on its x, from mp_hud_sprite_reach, and how
-    // wide it is: it reaches only if it reaches past 4:3's edges. A sprite reaching adds up to 15 commands to the game's
+    // wide it is: it reaches only if it reaches past 4:3's edges. A sprite reaching adds up to 16 commands to the game's
     // display list, which the game sizes for its own (Mario Party's boards 4,096 commands, 32 KB): every sprite in the
     // middle reaching ran it past its end into the game's heap, which crashed the game as a board's minigame roulette
     // came up in a window wider than 4:3.
@@ -515,6 +519,11 @@ namespace {
     // word there before.
     gpr sprite_lifted = 0;
     uint32_t sprite_lifted_word = 0;
+    // The sprites (by address) that reached past 4:3's edges the last time they were drawn: one reaches once more after
+    // it is back inside, since RT64 draws the frames between two game frames under the later one's scissor, and a
+    // sprite crossing 4:3's edge back in between them, past it in the earlier, was cut off at 4:3's edge in those
+    // frames (Mini-Game Land's apples, as the camera turns between its trees).
+    std::unordered_set<gpr> sprite_drawn_past;
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
     // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
@@ -1184,6 +1193,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     leap_seen.clear();
     sprite_leapt = false;
     turned_sprites.clear();
+    sprite_drawn_past.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -2135,15 +2145,18 @@ static void close_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int 
 }
 
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
-// reaches past 4:3, so the game's own code doesn't cut it off at 4:3's edges.
+// reaches past 4:3, so the game's own code doesn't cut it off at 4:3's edges. The scissor is placed from the screen's
+// centre (scissor_whole_window), since one aligned to the window's edges reaches only the HUD's aspect's: Mini-Game
+// Land's apples, in a 17:9 window, were cut off at 16:9's edges. Any scissor the game sets itself while it draws is
+// still aligned to the window's edges.
 static void reach_start(uint8_t* rdram, gpr gfx) {
     sprite_reaching = true;
     sprite_reach = reach_past_4x3();
-    GfxCommand commands[5];
+    GfxCommand commands[6];
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
-    whole_screen(&commands[4]);
-    open_emit(rdram, gfx, commands, 5);
+    scissor_whole_window(&commands[4]);
+    open_emit(rdram, gfx, commands, 6);
 }
 
 // Whether a sprite at x, as wide as width, reaches past 4:3's edges: anywhere from x less its width to x plus it, so
@@ -2390,7 +2403,15 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
         return sprite_reaching;
     }
     sprite_reach_pending = false;
-    if ((rects != 0) && !reaches_past_4x3(x, sprite_reach_width)) {
+    bool past = (rects == 0) || reaches_past_4x3(x, sprite_reach_width);
+    bool was_past = false;
+    if (sprite_drawn != 0) {
+        was_past = (sprite_drawn_past.erase(sprite_drawn) != 0);
+        if (past) {
+            sprite_drawn_past.insert(sprite_drawn);
+        }
+    }
+    if (!past && !was_past) {
         return false;
     }
     reach_start(rdram, gfx);
