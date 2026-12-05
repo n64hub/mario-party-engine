@@ -141,10 +141,17 @@
 // field's near fence, and they seemed to warp. A player's every part blinks so, 0.4 of its distance or more, while the
 // parts that go back and forth otherwise there (a coin bag bouncing, a part shaking) move under 0.05.
 //
-// And a part drawn at its own matrix (new, mirrored, turned far or blinking) draws every other part at the same place (its
-// origin within a hundredth of its distance from the eye, the same camera) at its own too, in that frame, those tagged
-// before it (their group rewritten in the list) and after it: what the game draws as one thing in two models stays
-// in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
+// Nor is a part that shrank to a third of its size or less in a frame (its axes' lengths added): the game put it back
+// to start over. Mario Party 2's Bobsled Run sprays snow behind each sled in puffs, a few models each of which grows to
+// about five times its size and is then put back by the sled, small again; the frame between drew the new puff at
+// about half its old size, near the eye and with the new puff's look, and washed a player's view white. A puff grows
+// at most three times in a frame, and is put back from four or five times bigger; no other part there shrank to under
+// half its size in a frame.
+//
+// And a part drawn at its own matrix (new, mirrored, turned far, blinking or shrunk) draws every other part at the
+// same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
+// frame, those tagged before it (their group rewritten in the list) and after it: what the game draws as one thing in
+// two models stays in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
 // front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12 degrees apart,
 // and the frame between showed a second outline and the dial's pink rim.
 // But a part new to a model drawn in the frame before is drawn at its own matrix alone: the model showed a part it
@@ -429,6 +436,8 @@ namespace {
     struct Pose {
         float axes[3][3];
         int8_t sign;
+        // Its axes' lengths added: how big it draws what it draws.
+        float size;
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
@@ -453,6 +462,8 @@ namespace {
     // How far a part moved in a frame, at least, for its move back to where it was the frame before to be a blink: a tenth
     // of its distance from the eye.
     constexpr float BLINK = 0.1f;
+    // How much a part shrank in a frame, at least, to be one the game put back to start over: to a third of its size.
+    constexpr float SHRANK = 3.0f;
     // 4 (1 - cos(0.25 degrees)): the sum of a pose's axes' squared differences from one turned a quarter of a degree
     // from it.
     constexpr float TURNING = 3.81e-5f;
@@ -635,8 +646,10 @@ namespace {
                     m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         Pose result;
         result.sign = (det > 0.0f) ? 1 : ((det < 0.0f) ? -1 : 0);
+        result.size = 0.0f;
         for (int r = 0; r < 3; r++) {
             float length = std::sqrt(m[r][0] * m[r][0] + m[r][1] * m[r][1] + m[r][2] * m[r][2]);
+            result.size += length;
             for (int c = 0; c < 3; c++) {
                 result.axes[r][c] = (length > 0.0f) ? (m[r][c] / length) : 0.0f;
             }
@@ -936,8 +949,9 @@ namespace {
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
-    // eye or more since the frame before, back to its place of the frame before that. Whether it turned at all since
-    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
+    // eye or more since the frame before, back to its place of the frame before that, or it shrank to a third of its
+    // size or less since the frame before (the header says how). Whether it turned at all since the frame before goes in
+    // turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
     // whether it moved 5 units or more since the frame before in moved, and whether it jumped (the header says how) in
     // jumped.
     // IDs not drawn for a second are forgotten.
@@ -1010,7 +1024,8 @@ namespace {
                 }
             }
         }
-        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked);
+        bool shrank = paired && ((now.size * SHRANK) <= it->second.pose.size);
+        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !shrank);
         seen[id] = next;
         return same && (now.sign != 0);
     }
