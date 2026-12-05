@@ -108,7 +108,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   place by RT64's own rule on the part's own steps, but a part has to move 5 units before its turn counts: RT64
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
-  the bridge at a join between its ice blocks).
+  the bridge at a join between its ice blocks). A part whose move is only its model's, as where the model snaps back to
+  its size about another of its parts drawn before it, jumped as that part did: Mario Party 3's file select put its
+  chest's lid at its new place and drew the body partway as a file was picked, the sky through a gap between them.
   A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
   keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
   were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
@@ -209,7 +211,8 @@ Anything else the games share comes here when a change needs it in more than one
 
   `HuPrcCall`, `HuPrcSleep`, `HuPrcTerminate`, `HuPrcCurrentGet`, `Process` and its fields, and the `EXEC_PROCESS_*`
   values have the same names in every game.
-- The game's `patches/syms.ld` has the natives (`docs/processes.md`, and `src/hud.cpp`'s `recomp_hud_widest`), and its
+- The game's `patches/syms.ld` has the natives (`docs/processes.md`, and `src/hud.cpp`'s `recomp_hud_widest` and, for a game
+  whose minigame draws a picture in front of its scene, `recomp_hud_front_pictures`), and its
   `patches/survey.c` a `survey_tick`, which the scheduler calls once a frame.
 - The game's `us.toml` hooks the sprite manager (with each sprite's width and place on the screen, from its own layout
   of a sprite), its board's panels, its message module's letters, a minigame's corner HUD and Bobsled Run's bar for `src/hud.cpp`, and
