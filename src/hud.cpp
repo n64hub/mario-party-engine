@@ -212,7 +212,17 @@
 //   mp_hud_sprite_end), and aligns its rectangles from the screen's centre as far back left (gEXSetRectAlign): it is
 //   drawn where it was, and cut off at the window's edge, not 4:3's. mp_hud_sprite_reach_float does the same for a
 //   game whose sprite's x is a float (Mario Party 2's SprDisp, whose PutSprite cuts a rectangle off at x 0 too: Game
-//   Setup's cards, sliding in from past the screen's left edge, were cut off at 4:3's). mp_hud_sprite_left and
+//   Setup's cards, sliding in from past the screen's left edge, were cut off at 4:3's). PutSprite cuts a rectangle off
+//   at y 0 the same way, and a sprite drawn in strips (a texture rectangle a few rows each) cut there changes from one
+//   game frame to the next: the strip at the cut shorter each frame, and the ones under it joined (join_strips) at
+//   rows that move with it, so RT64 paired none of them across the game frames (matchRectScrolls pairs a rect with
+//   one of the same size and texels). mp_hud_sprite_lift_float, from the hook after mp_hud_sprite_reach_float, moves
+//   such a sprite (drawn as rectangles, up to the screen's height tall, starting above its top and reaching into it)
+//   down by whole pixels till its top is in the screen (its y, a float at the address given, its centre, put back by
+//   mp_hud_sprite_end), and aligns its rectangles as far back up (gEXSetRectAlign, x as mp_hud_sprite_reach_float
+//   aligned it): drawn where it was, whole, and cut off at the window's top edge by its scissor. Mario Party 2's Mario
+//   Land menu slides its wooden sign up past the screen's top, 15 strips 10 rows each, and the frames between the
+//   game's drew it torn into strips, stretched rows and gaps. mp_hud_sprite_left and
 //   mp_hud_sprite_right, from a game's hook where the sprite manager drops a sprite wholly off the screen (its left
 //   past 320, its right before 0), say where the window's edges are in the sprite's x, moved or not, so one in the
 //   window's sides is drawn.
@@ -488,6 +498,10 @@ namespace {
     // came up in a window wider than 4:3.
     bool sprite_reach_pending = false;
     float sprite_reach_width = 0.0f;
+    // A sprite mp_hud_sprite_lift_float moved down so the game draws it whole: where its y is (0 for none), and the
+    // word there before.
+    gpr sprite_lifted = 0;
+    uint32_t sprite_lifted_word = 0;
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
     // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
@@ -2450,6 +2464,56 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
     reach_align(rdram, gfx);
 }
 
+// mp_hud_sprite_lift_float(gfx, y, height, rects): the sprite mp_hud_sprite_start began has its y, its centre, as a
+// float at y, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header. After
+// mp_hud_sprite_reach_float, whose x it keeps.
+extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float height, int32_t rects) {
+    if ((rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar || sprite_clipped ||
+        sprite_turned || !(height > 0.0f) || (height > (float)SCREEN_H)) {
+        return;
+    }
+    union {
+        uint32_t u;
+        float f;
+    } value;
+    value.u = (uint32_t)MEM_W(0, y);
+    float top = value.f - height * 0.5f;
+    if (!(top < 0.0f) || !((top + height) > 0.0f)) {
+        return;
+    }
+    // Down by whole pixels, so it lands as far between them as it was.
+    int32_t lift = (int32_t)std::ceil(-top);
+    sprite_lifted = y;
+    sprite_lifted_word = value.u;
+    value.f += (float)lift;
+    MEM_W(0, y) = (int32_t)value.u;
+    // Its rectangles drawn as far back up, and as far back left as mp_hud_sprite_reach_float moved them right.
+    bool moved = sprite_reaching && (sprite_moved != 0);
+    int32_t offset = moved ? -(HALF + sprite_reach) * 4 : 0;
+    uint32_t origin = moved ? G_EX_ORIGIN_CENTER : G_EX_ORIGIN_NONE;
+    GfxCommand commands[3];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], origin, origin, offset, -lift * 4, offset, -lift * 4);
+    open_emit(rdram, gfx, commands, 3);
+}
+
+// The y of a sprite mp_hud_sprite_lift_float moved put back, and its rectangles' alignment, but for a reaching sprite's,
+// whose end puts that back after.
+static void lift_end(uint8_t* rdram, gpr gfx) {
+    if (sprite_lifted == 0) {
+        return;
+    }
+    MEM_W(0, sprite_lifted) = (int32_t)sprite_lifted_word;
+    sprite_lifted = 0;
+    if (sprite_reaching && (sprite_moved != 0)) {
+        return;
+    }
+    GfxCommand commands[3];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    close_emit(rdram, gfx, commands, 3);
+}
+
 // Where the window's left and right edges are in the x of the sprite being drawn: 0 and 320 but for one reaching past 4:3.
 extern "C" float mp_hud_sprite_left(uint8_t* rdram) {
     if (!sprite_reaching) {
@@ -2756,6 +2820,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_leapt = false;
         unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
     }
+    lift_end(rdram, gfx);
     gpr drawn_from = sprite_start;
     sprite_start = 0;
     sprite_drawn = 0;
