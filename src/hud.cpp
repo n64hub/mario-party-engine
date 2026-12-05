@@ -302,18 +302,17 @@
 //   another number of strips as it grows or shrinks keeps its own, the box around them having moved as little. Mario
 //   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
 //   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come, and
-//   drop clouds of puffs in and shrink them away: paired with look-alikes beside them, a
-//   menu's border stood apart from it in the frames between, a column of its stars out of line, a white line through
-//   it, a cloud's puff out of its outline and a notch in the middle cloud's top edge. Unpairing such a game frame
-//   instead stepped its sprites at the game's frame rate, and as the Lakitus carrying the clouds glided on every
-//   frame, a few pixels of sky opened between each and its cloud in the frames between. mp_hud_reset forgets every
-//   sprite's pairing.
+//   drop clouds of puffs in and shrink them away: paired with look-alikes beside them, a menu's border stood apart
+//   from it in the frames between, a column of its stars out of line, a white line through it, a cloud's puff out of
+//   its outline and a notch in the middle cloud's top edge. Unpairing such a game frame instead stepped its sprites at
+//   the game's frame rate, and as the Lakitus carrying the clouds glided on every frame, a few pixels of sky opened
+//   between each and its cloud in the frames between. mp_hud_reset forgets every sprite's pairing.
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor more than a row from where it was the last time (wrapped from the last row to the first) leapt, and every
 //   sprite drawn in that game frame (from the call until a sprite is drawn a second time) is unpaired from the frame
-//   before, its tiles' mirror bits flipped where they have no mask, s's and t's both (so a tint's flip of s, or a
-//   marked sprite's pairing, never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
+//   before, its tiles' mirror bits flipped where they have no mask, s's and t's both (so a tint's flip of s, or an
+//   own_sprite pairing, never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
 //   steps its hand and green highlight down its list of names a row (20 lines) at a time, which reads fine slid in the
 //   frames between, and wraps from the last name to the first: RT64 paired the hand with itself and the highlighted
 //   name's window with the one highlighted the frame before (drawn unlike the others), and in the frames between drew
@@ -1945,25 +1944,6 @@ namespace {
                 w1 ^= MIRROR_T;
             }
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
-        }
-        // DEBUG (not for commit): each marked sprite's pairing and its rects with their texcoords and scale.
-        static FILE* dbg = getenv("MP_HUD_LOG") ? fopen(getenv("MP_HUD_LOG"), "w") : nullptr;
-        if (dbg != nullptr) {
-            static uint32_t frame_no = 0;
-            static gpr last_gfx = 0;
-            if (start < last_gfx) frame_no++;
-            last_gfx = start;
-            fprintf(dbg, "%u g %08x s %08x p %u%s", frame_no, (uint32_t)start, (uint32_t)sprite, own.pairing, jumped ? " J" : "");
-            for (int i = 0; i < count; i++) {
-                uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
-                uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
-                uint32_t op = w0 >> 24;
-                if ((op == 0xE4) || (op == 0xE5) || (op == 0xE1) || (op == 0xF1) || (op == 0xF5) || (op == 0xF2) || (op == 0xFD)) {
-                    fprintf(dbg, " %02x:%08x:%08x", op, w0, w1);
-                }
-            }
-            fprintf(dbg, "\n");
-            fflush(dbg);
         }
     }
 }
