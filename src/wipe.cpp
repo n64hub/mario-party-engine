@@ -602,11 +602,14 @@ static void diag_frame(uint8_t* rdram, gpr at) {
     fprintf(stderr, "DIAG frame list %08X to %08X\n", (uint32_t)start, (uint32_t)at);
     if (start != 0) {
         diag_walk(rdram, start, at, 0);
+        for (gpr p = start + 0xFB0; (diag_branch != 0) && (p < diag_branch); p += 8) {
+            fprintf(stderr, "DIAG pre %08X: %08X %08X\n", (uint32_t)p, (uint32_t)MEM_W(0, p), (uint32_t)MEM_W(4, p));
+        }
         for (gpr p = diag_branch; (p != 0) && (p < at); p += 8) {
             uint32_t w0 = (uint32_t)MEM_W(0, p);
             uint32_t w1 = (uint32_t)MEM_W(4, p);
             uint32_t o = w0 >> 24;
-            if ((o != 0xE4) && (o != 0xE1) && (o != 0xF1) && (o != 0x05) && (o != 0x06) && (o != 0x07)) {
+            if ((p >= at - 0x500) || ((o != 0xE4) && (o != 0xE1) && (o != 0xF1) && (o != 0x05) && (o != 0x06) && (o != 0x07))) {
                 fprintf(stderr, "DIAG lin %08X: %08X %08X\n", (uint32_t)p, w0, w1);
             }
         }
