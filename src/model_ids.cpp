@@ -237,6 +237,13 @@
 // Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a dark line of 40 pixels or
 // more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge where a block meets the
 // bridge. A minigame's effects (below) keep RT64's AUTO.
+// A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
+// part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
+// as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
+// Mario Party 3's file select grows a file's chest as it is pointed at and snaps it back to its size as it is picked:
+// the lid, hung from its hinge above the body's origin, moved far enough to have jumped and the body didn't, and the
+// frame between drew the lid at its new place and the body partway, the sky showing through a gap 3 rows high between
+// them at 1440x1080.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
@@ -425,7 +432,7 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that.
+    // in before that. And its matrix's first three rows in that frame, as they are.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -433,6 +440,7 @@ namespace {
         float origin[3];
         int32_t before_frame;
         float before[3];
+        float rows[9];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -520,6 +528,12 @@ namespace {
         bool spreads;
         // Whether it seemed to blink (copy_number): drawn at its own matrix unless its camera flew.
         bool doubt;
+        // Whether it was drawn in the frame before, its origin then, and its matrix's first three rows then and now,
+        // for the parts of its model drawn after it (the header says why).
+        bool stepped;
+        float was[3];
+        float was_rows[9];
+        float rows[9];
         uint8_t agains;
         gpr again[AGAINS];
     };
@@ -561,6 +575,37 @@ namespace {
     constexpr uint8_t LEAPT = 2;
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
+
+    // Whether a part's move since the frame before is its model's part by's: where by's matrix of the frame before put
+    // the part's origin of then, by's matrix now puts it within 5 units of its origin now.
+    bool carried(const Placed& by, const Placed& part) {
+        const float* a = by.was_rows;
+        float inv[9] = {
+            a[4] * a[8] - a[5] * a[7], a[2] * a[7] - a[1] * a[8], a[1] * a[5] - a[2] * a[4],
+            a[5] * a[6] - a[3] * a[8], a[0] * a[8] - a[2] * a[6], a[2] * a[3] - a[0] * a[5],
+            a[3] * a[7] - a[4] * a[6], a[1] * a[6] - a[0] * a[7], a[0] * a[4] - a[1] * a[3],
+        };
+        float det = a[0] * inv[0] + a[1] * inv[3] + a[2] * inv[6];
+        if (!std::isfinite(det) || (det == 0.0f)) {
+            return false;
+        }
+        float local[3];
+        for (int c = 0; c < 3; c++) {
+            local[c] = 0.0f;
+            for (int r = 0; r < 3; r++) {
+                local[c] += (part.was[r] - by.was[r]) * inv[r * 3 + c] / det;
+            }
+        }
+        float d = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            float to = by.origin[c];
+            for (int r = 0; r < 3; r++) {
+                to += local[r] * by.rows[r * 3 + c];
+            }
+            d += (part.origin[c] - to) * (part.origin[c] - to);
+        }
+        return std::isfinite(d) && (d < (MOVING * MOVING));
+    }
 
     // Whether two origins are one place: within a hundredth of their distance from the eye.
     bool same_place(const float a[3], const float b[3]) {
@@ -1436,12 +1481,25 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         id |= (uint32_t)copy << COPY_SHIFT;
     }
     uint32_t camera = camera_of(id);
+    Placed here;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            here.rows[r * 3 + c] = element(rdram, mtx, r * 4 + c);
+        }
+    }
+    auto last_seen = seen.find(id);
+    here.stepped = (last_seen != seen.end()) && (last_seen->second.frame == frame - 1);
+    if (here.stepped) {
+        std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
+        std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
+    }
     bool paired = false;
     bool turned = false;
     bool went_on = false;
     bool moved = false;
     uint8_t jumped = STILL;
     bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
+    std::memcpy(seen[id].rows, here.rows, sizeof(here.rows));
     // Whether it flew: moved a fortieth of its distance from the eye or more since the frame before.
     bool flew = false;
     if (paired) {
@@ -1468,7 +1526,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             turning_camera[c] = STILL;
         }
     }
-    Placed here;
     here.id = id;
     for (int c = 0; c < 3; c++) {
         here.origin[c] = origin[c];
@@ -1484,6 +1541,16 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A course's part is never one thing with another part at its place (the header says why).
     here.course = is_course(id);
     size_t others = here.course ? 0 : placed_count;
+    // A part whose move is that of a part of its model's copy drawn before it, as where the model only grew or shrank
+    // about that part, jumped as that part did (the header says why).
+    for (size_t i = 0; keep && paired && here.stepped && (i < others); i++) {
+        const Placed& by = placed[i];
+        if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
+            (by.jumped != here.jumped) && carried(by, here)) {
+            here.jumped = by.jumped;
+            break;
+        }
+    }
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part, is drawn at
     // its own matrix after all (the header says why), and so are the parts at its place, below.
     for (size_t i = 0; i < others; i++) {
@@ -1557,7 +1624,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.group = at;
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
-    group(rdram, at, id, kept, position_of(kept, turning_camera[camera], jumped));
+    group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped));
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
