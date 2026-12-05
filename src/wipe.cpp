@@ -508,7 +508,76 @@ extern "C" gpr mp_wipe_shape_scale(uint8_t* rdram, gpr scale) {
     return (gpr)(int32_t)bits;
 }
 
+// DIAG (to be dropped): one frame's display list, MP_DL_LOG seconds after the first frame.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+static void diag_walk(uint8_t* rdram, gpr at, gpr end, int depth) {
+    for (int n = 0; (n < 20000) && (at != end); n++, at += 8) {
+        uint32_t w0 = (uint32_t)MEM_W(0, at);
+        uint32_t w1 = (uint32_t)MEM_W(4, at);
+        uint32_t op = w0 >> 24;
+        if (op == 0xDF) {
+            return;
+        }
+        bool show = (op == 0xED) || (op == 0xE4) || (op == 0xE5) || (op == 0xF6) || (op == 0xF7) || (op == 0xDC) ||
+                    (op == 0x64) || (op == 0xDE) || (op == 0xFF) || (op == 0xF8) || (op == 0xFE);
+        if (show) {
+            fprintf(stderr, "DIAG dl %d %08X: %08X %08X", depth, (uint32_t)at, w0, w1);
+            if ((op == 0xE4) || (op == 0xF6) || (op == 0xED)) {
+                fprintf(stderr, "  (%.2f,%.2f)-(%.2f,%.2f)", ((op == 0xED) ? ((w0 >> 12) & 0xFFF) : ((w1 >> 12) & 0xFFF)) / 4.0,
+                        ((op == 0xED) ? (w0 & 0xFFF) : (w1 & 0xFFF)) / 4.0,
+                        ((op == 0xED) ? ((w1 >> 12) & 0xFFF) : ((w0 >> 12) & 0xFFF)) / 4.0,
+                        ((op == 0xED) ? (w1 & 0xFFF) : (w0 & 0xFFF)) / 4.0);
+            }
+            if (op == 0xDC) {
+                gpr v = (gpr)(int32_t)w1;
+                if ((w1 >> 24) == 0x80) {
+                    fprintf(stderr, "  vp %d %d %d %d", (int16_t)MEM_H(0, v), (int16_t)MEM_H(2, v), (int16_t)MEM_H(8, v),
+                            (int16_t)MEM_H(10, v));
+                }
+            }
+            fprintf(stderr, "\n");
+        }
+        if ((op == 0xE4) || (op == 0xE5)) {
+            at += 8;  // its texture words (F3DEX2: E1 and F1 follow)
+            at += 8;
+        }
+        if ((op == 0xDE) && ((w1 >> 24) == 0x80) && (depth < 4)) {
+            diag_walk(rdram, (gpr)(int32_t)w1, 0, depth + 1);
+            if ((w0 >> 16) & 1) {
+                return;
+            }
+        }
+    }
+}
+static void diag_frame(uint8_t* rdram, gpr at) {
+    static const char* env = getenv("MP_DL_LOG");
+    static auto t0 = std::chrono::steady_clock::now();
+    static bool done = false;
+    if ((env == nullptr) || done) {
+        return;
+    }
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < atof(env)) {
+        return;
+    }
+    done = true;
+    gpr start = 0;
+    int count = MEM_BU(0, (gpr)(int32_t)0x800FDBCA);
+    for (int i = 0; i < count && i < 8; i++) {
+        gpr s = (gpr)(int32_t)MEM_W(i * 4, (gpr)(int32_t)0x800FD810);
+        if ((s <= at) && (s > start)) {
+            start = s;
+        }
+    }
+    fprintf(stderr, "DIAG frame list %08X to %08X\n", (uint32_t)start, (uint32_t)at);
+    if (start != 0) {
+        diag_walk(rdram, start, at, 0);
+    }
+}
+
 extern "C" gpr mp_wipe_picture_sides(uint8_t* rdram, gpr at) {
+    diag_frame(rdram, at);
     // How far the picture reaches each side of the screen's middle, in the screen's pixels and in quarter pixels.
     float half = picture_is_4x3() ? HALF : picture_short_half();
     if (half <= 0.0f) {
