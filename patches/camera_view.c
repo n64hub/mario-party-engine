@@ -73,6 +73,16 @@
 //   origin at the window's centre), so its 3D ends there, with black past it. A scissor that closes the border, as a
 //   wipe does, is kept for board_back.c (camera_view_wipe): on a console the game draws a board's background under it
 //   too, and the wipe takes the board's map away with its 3D.
+// - The 3D past 4:3 alone. RT64 skips a task (a display list the game hands the RSP) whose triangles together cover
+//   nothing it counts as drawn: each triangle's box, in the console's pixels, cut to the screen's 4:3 and the scissor.
+//   Mario Party 3 draws a board's layers as tasks of their own, each calling the camera's list first, and its View Map
+//   draws the characters standing on the board in one: in Chilly Waters, panned so that Peach stood just past 4:3's
+//   right edge and the others further right, the whole task was skipped, and she and Yoshi went from the window's right
+//   side while their shadows, in a task of their own with something inside 4:3, stayed. A widened camera's list draws a
+//   triangle of no area after the list it ends with (camera_view_span_after), put a quarter pixel from the screen's
+//   middle (MARK_X, MARK_Y; a triangle of no area on a whole pixel covers nothing), so each task that calls it counts as
+//   drawn. Under a sideways wipe the triangle under the open border (span_width) is put there too, as the middle may
+//   be past the wipe's edge.
 // - The viewport. A board pans its 3D by moving its camera's viewport, as large as the map, by as much as it scrolls
 //   the background, and RT64 widens a viewport about the screen's middle: what the viewport moved by was widened too,
 //   so a pan moved the board's spaces and characters a third further than the board under them, and a viewport is
@@ -151,9 +161,18 @@ static s32 border_bottom;
 static s32 spanning;
 static u16 span_origins[2];
 static s32 span_edges[2];
+// Whether the last camera's scissor is a widened camera's in a picture wider than 4:3, whose 3D RT64 may draw only past
+// 4:3 (camera_view_span_after).
+static s32 marking;
 // The triangle of no area under a sideways wipe's open border: its one corner in front of the camera, on the identity.
 static Mtx identity = { { { 0x00010000, 0, 0x00000001, 0 }, { 0, 0x00010000, 0, 0x00000001 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } } };
 static Vtx in_front = { { { 0, 0, -1 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
+// Where a triangle of no area is put on the screen (gSPModifyVertex's G_MWO_POINT_XYSCREEN, in quarter pixels): a
+// quarter pixel right of and below the screen's middle. RT64 draws a task's 3D only where its triangles, each cut to the
+// screen's 4:3 and the scissor, cover some of it, and a triangle of no area on a whole pixel, as the screen's middle
+// is, covers none (camera_view_span_after).
+#define MARK_X (SCREEN_W / 2 * 4 + 1)
+#define MARK_Y (SCREEN_H / 2 * 4 + 1)
 // The triangle of no area under a split screen's whole screen (split_whole): its one corner at the screen's middle,
 // on the identity for its projection as for its model.
 static Vtx at_middle = { { { 0, 0, 0 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
@@ -227,6 +246,26 @@ static void keep_wipe(s32 left, s32 top, s32 right, s32 bottom, u16 left_origin,
     wipe_edges[3] = wipe_bottom;
 }
 
+// A triangle of no area, which draws nothing, at a point RT64 counts as drawn (MARK_X, MARK_Y), under the camera's
+// projection and the scissor set. The modes it changes are put back after it.
+static void no_area(Gfx** gfx) {
+    gDPPipeSync((*gfx)++);
+    gEXPushOtherMode((*gfx)++);
+    gEXPushGeometryMode((*gfx)++);
+    gDPSetCycleType((*gfx)++, G_CYC_1CYCLE);
+    gSPClearGeometryMode((*gfx)++, G_CULL_BOTH);
+    gEXMatrixGroupNoInterpolate((*gfx)++, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE);
+    gSPMatrix((*gfx)++, &identity, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH);
+    gSPVertex((*gfx)++, &in_front, 1, 0);
+    gSPModifyVertex((*gfx)++, 0, G_MWO_POINT_XYSCREEN, (MARK_X << 16) | MARK_Y);
+    gSP1Triangle((*gfx)++, 0, 0, 0, 0);
+    gSPPopMatrix((*gfx)++, G_MTX_MODELVIEW);
+    gEXPopMatrixGroup((*gfx)++, G_MTX_MODELVIEW);
+    gDPPipeSync((*gfx)++);
+    gEXPopGeometryMode((*gfx)++);
+    gEXPopOtherMode((*gfx)++);
+}
+
 // A triangle of no area under the scissor the border has open (its left and right edges' origins and offsets), so that
 // the scissors of the projection it is drawn under span the frame's width. The scissor is put back after it.
 static void span_width(Gfx** gfx, u16 left_origin, s32 left_x, u16 right_origin, s32 right_x) {
@@ -237,20 +276,7 @@ static void span_width(Gfx** gfx, u16 left_origin, s32 left_x, u16 right_origin,
     span_edges[1] = right_x;
     gEXPushScissor((*gfx)++);
     gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, 0, right_x, SCREEN_H);
-    gDPPipeSync((*gfx)++);
-    gEXPushOtherMode((*gfx)++);
-    gEXPushGeometryMode((*gfx)++);
-    gDPSetCycleType((*gfx)++, G_CYC_1CYCLE);
-    gSPClearGeometryMode((*gfx)++, G_CULL_BOTH);
-    gEXMatrixGroupNoInterpolate((*gfx)++, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE);
-    gSPMatrix((*gfx)++, &identity, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH);
-    gSPVertex((*gfx)++, &in_front, 1, 0);
-    gSP1Triangle((*gfx)++, 0, 0, 0, 0);
-    gSPPopMatrix((*gfx)++, G_MTX_MODELVIEW);
-    gEXPopMatrixGroup((*gfx)++, G_MTX_MODELVIEW);
-    gDPPipeSync((*gfx)++);
-    gEXPopGeometryMode((*gfx)++);
-    gEXPopOtherMode((*gfx)++);
+    no_area(gfx);
     gEXPopScissor((*gfx)++);
 }
 
@@ -298,6 +324,7 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     s32 sideways = (left > BORDER_LEFT) || ((left != 0) && (right < BORDER_RIGHT));
 
     spanning = FALSE;
+    marking = FALSE;
     if (board_back_4x3() && (left == INSET_LEFT) && (top == INSET_TOP) && (right == INSET_RIGHT) &&
         (bottom == INSET_BOTTOM)) {
         left = 0;
@@ -326,6 +353,7 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
             f32 width = SCREEN_H * widest;
             s32 left_x = (s32)(width * ((f32)left_origin / G_EX_ORIGIN_RIGHT - 0.5f));
             s32 right_x = (s32)(width * ((f32)right_origin / G_EX_ORIGIN_RIGHT - 0.5f));
+            marking = TRUE;
             if (sideways) {
                 span_width(gfx, G_EX_ORIGIN_CENTER, (s32)(width * -0.5f), G_EX_ORIGIN_CENTER, (s32)(width * 0.5f));
             }
@@ -467,6 +495,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         right_x = split_centre_x(right, times);
     }
     spanning = FALSE;
+    marking = FALSE;
     new_pass(gfx);
     if (split_half(top, bottom)) {
         split_whole(gfx);
@@ -483,9 +512,13 @@ void camera_view_span(Gfx** gfx) {
 }
 
 void camera_view_span_after(Gfx** gfx, Gfx* list) {
-    if (spanning) {
+    if (spanning || marking) {
         gSPDisplayList((*gfx)++, list);
-        camera_view_span(gfx);
+        if (spanning) {
+            camera_view_span(gfx);
+        } else {
+            no_area(gfx);
+        }
         gSPEndDisplayList((*gfx)++);
     }
 }
