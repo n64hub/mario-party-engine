@@ -123,12 +123,17 @@
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
-//   0x38 to 0x3E). One from the screen's side (or past it) to its middle is a split screen's half's picture, behind
-//   that half's scene, and drawn as one as wide as the screen is: stretched over the window, so each half's over its
-//   half widened to the window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to
-//   160 and 160 to 321, x 0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their
-//   rectangles don't follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the
-//   right half's top right black past it (from 1436 of 1920). Any other boxed sprite reaches past 4:3 by its box, and
+//   0x38 to 0x3E). One on the screen that reaches its side (or past it) is a picture behind the scene, and drawn as
+//   one as wide as the screen is: stretched over the window, so a split screen's half's over its half widened to the
+//   window's side. Mario Party's Desert Dash draws each player's sky so (two sprites, boxes 0 to 160 and 160 to 321, x
+//   0 both): mp_hud_sprite_reach moved their x by as far as the window reaches past 4:3, which their rectangles don't
+//   follow, and aligned them back as far, so the sky was drawn that far left of the 4:3 middle, the right half's top
+//   right black past it (from 1436 of 1920). Its intro's vine wipe draws the halves in boxes that follow the vine (0 to
+//   312 as it opens), which were kept to 4:3. Its zoom onto the Thwomp's drop draws the sky through a matrix (turned a
+//   whole turn, a box of -240 to 560 shown at 1/1.4 its size down to its own), which RT64 fits to 4:3 and no rectangle
+//   aspect stretches: mp_hud_sprite_reach widens its box about the screen's centre as far as the picture is wider than
+//   4:3 (widen_picture), and mp_hud_sprite_end gives it back. Without, the sky came in from the window's sides through
+//   the zoom, 79 of 569 columns black at each at its smallest. Any other boxed sprite reaches past 4:3 by its box, and
 //   mp_hud_sprite_reach never moves it.
 // - mp_hud_sprite_height, from a game's hook just before mp_hud_sprite_start, how tall the sprite is on the screen (its
 //   frame's height by its scale). One half the screen wide (mp_hud_sprite_width) and at least as tall as it is a half's
@@ -418,6 +423,9 @@ namespace {
     constexpr int SPRITE_Y = 0x06;
     constexpr int SPRITE_SCALE_X = 0x14;
     constexpr int SPRITE_DATA = 0x4C;
+    // The left and right of the box a sprite with the first of its two crop bits is drawn in, s16s at 0x38 and 0x3C.
+    constexpr int SPRITE_BOX_LEFT = 0x38;
+    constexpr int SPRITE_BOX_RIGHT = 0x3C;
     // A sprite of Mario Party 2's sprite manager (mp_hud_bar_float): its x and y, floats at 4 and 8, its centre, its
     // scale across, a float at 0x18, and its picture's data, a pointer at 0x84.
     constexpr int FLOAT_SPRITE_X = 0x04;
@@ -585,6 +593,12 @@ namespace {
     float box_left = 0.0f, box_right = 0.0f;
     bool sprite_box = false;
     bool sprite_boxed = false;
+    // A boxed picture drawn through a matrix, widened until its end (widen_picture): the sprite, 0 for none, and the
+    // x and box it had.
+    gpr picture_widened = 0;
+    int16_t picture_x = 0;
+    int16_t picture_box_left = 0;
+    int16_t picture_box_right = 0;
     // How tall the next sprite is on the screen, from mp_hud_sprite_height (0 for a game whose hook doesn't say).
     float sprite_height = 0.0f;
     // The sprite manager's table of groups' addresses, from mp_hud_sprite_groups (0 for a game whose hook doesn't say),
@@ -2159,15 +2173,14 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_at = false;
     float height = sprite_height;
     sprite_height = 0.0f;
-    // A sprite drawn in a box: one from the screen's side (or past it: Desert Dash's right sky's box ends at 321) to
-    // its middle is a split screen's half's picture, and any other's reach is from its box. One half the screen wide
-    // and as tall as it is a half's picture too, wherever it is (a menu's half-page sliding with it).
+    // A sprite drawn in a box: one on the screen that reaches its side (or past it: Desert Dash's right sky's box ends
+    // at 321, its zoom's sky's is -240 to 560) is a picture, and any other's reach is from its box. One half the screen
+    // wide and as tall as it is a half's picture too, wherever it is (a menu's half-page sliding with it).
     sprite_boxed = sprite_box;
     sprite_box = false;
-    bool half_picture = (sprite_boxed && (((box_left <= 0.0f) && (box_right == HALF)) ||
-                                          ((box_left == HALF) && (box_right >= SCREEN_W)))) ||
-                        ((width == HALF) && (height >= SCREEN_H));
-    sprite_picture = (width >= SCREEN_W) || half_picture;
+    bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
+                       ((box_left <= 0.0f) || (box_right >= SCREEN_W));
+    sprite_picture = (width >= SCREEN_W) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
     picture_tint = 0;
     gpr texels = sprite_texels;
@@ -2393,6 +2406,27 @@ static void reach_align(uint8_t* rdram, gpr gfx) {
     open_emit(rdram, gfx, commands, 3);
 }
 
+// A boxed picture drawn through a matrix (turned, flipped or scaled: two triangles, which RT64 draws through a
+// projection fitted to 4:3 in the window's middle and gEXSetRectAspect doesn't stretch), widened as its rectangles
+// would be stretched: its box's edges from the screen's centre as many times as the picture is wider than 4:3, given
+// back at its end (mp_hud_sprite_end) with the x the game puts from them. Mario Party's sprite manager draws a boxed
+// sprite's quad from its box alone, its x put at the box's left and its scale not used (func_80069394).
+static void widen_picture(uint8_t* rdram, gpr x) {
+    float half = picture_short_half();
+    float wide = (half > 0.0f) ? half * 2.0f : SCREEN_H * picture_aspect();
+    float widening = wide / SCREEN_W;
+    if (widening <= 1.0f) {
+        return;
+    }
+    gpr sprite = x - SPRITE_X;
+    picture_widened = sprite;
+    picture_x = MEM_H(SPRITE_X, sprite);
+    picture_box_left = MEM_H(SPRITE_BOX_LEFT, sprite);
+    picture_box_right = MEM_H(SPRITE_BOX_RIGHT, sprite);
+    MEM_H(SPRITE_BOX_LEFT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_left - HALF) * widening);
+    MEM_H(SPRITE_BOX_RIGHT, sprite) = (int16_t)std::lround(HALF + ((float)picture_box_right - HALF) * widening);
+}
+
 // A sprite drawn through a matrix (rects 0), at x and y, grouped under its own ID till mp_hud_sprite_end: see the header.
 static void turned_start(uint8_t* rdram, gpr gfx, float x, float y, int32_t rects) {
     if ((rects != 0) || (sprite_drawn == 0)) {
@@ -2442,6 +2476,10 @@ static void turned_end(uint8_t* rdram, gpr gfx) {
 // texture rectangles (rects, not 0) or not.
 extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
     turned_start(rdram, gfx, (float)(int16_t)MEM_H(0, x), (float)(int16_t)MEM_H(SPRITE_Y - SPRITE_X, x), rects);
+    if (sprite_picture && sprite_boxed && (rects == 0) && !picture_4x3) {
+        widen_picture(rdram, x);
+        return;
+    }
     if (!reach_resolve(rdram, gfx, (float)(int16_t)MEM_H(0, x), rects) || !reach_moves(rects)) {
         return;
     }
@@ -2868,6 +2906,12 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     if (sprite_picture) {
         sprite_picture = false;
+        if (picture_widened != 0) {
+            MEM_H(SPRITE_X, picture_widened) = picture_x;
+            MEM_H(SPRITE_BOX_LEFT, picture_widened) = picture_box_left;
+            MEM_H(SPRITE_BOX_RIGHT, picture_widened) = picture_box_right;
+            picture_widened = 0;
+        }
         // Where the game drew a window's tint, to cut the window's other sprites to.
         if (picture_tint != 0) {
             for (Window& window : windows) {
