@@ -55,7 +55,20 @@
 //   of the triangles of a second of the flight new numbers, and its turn inside 28%, a frame here and there or every
 //   frame of the turn (a part that got a new number went on to take the several copies' way, and took another every
 //   frame), each such part drawn at the new frame's place in the frames between: the picture stepping at the game's
-//   30 frames a second on a 120 Hz screen (n64hub/mario-party-recomp#272). Past 32 copies, a part is left untagged.
+//   30 frames a second on a 120 Hz screen (n64hub/mario-party-recomp#272). Nor where its camera flew: a camera that
+//   sets off from rest moves its near parts a tenth of their distance and more in its first frame, with no step of the
+//   frame before to tell that from a blink. So a part that seemed to blink keeps its number all the same, and is drawn
+//   at its own matrix only where most of its camera's parts didn't fly, each moving under a fortieth of its distance
+//   from the eye since the frame before (mp_model_push, its parts tagged before it rewritten as that count tips). Mario
+//   Party 3's Hey, Batter, Batter! opens with its camera sweeping onto the batter, then panning and zooming onto Baby
+//   Bowser, then pulling back, each from rest at 3 to 20% of its 59 parts' distance a frame: in the first frame of
+//   each, 6, 47 and 37 of them got new numbers, drawn at the new frame's place in the frames between, and there the
+//   picture held for a frame, all of it or the clouds and the ground apart (n64hub/mario-party-3-recomp#231). At
+//   1280x720 with 60 frames a second shown, the pan's start held the whole moving picture (113 of 113 tiles at the new
+//   frame) and the pullback's 54 of its 152; at 640x360, of 40-pixel tiles, the pan's held 46 of 46. Kept and drawn
+//   between, in three runs at 640x360, the sweep's start drew 51 of 51 and 53 of 54 moving tiles partway, the pan's 44
+//   of 46 (the other two a flag and a line that barely change) and the pullback's 51 of 51, the in-between 0.48 to 0.57
+//   of the way by the whole picture. Past 32 copies, a part is left untagged.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -141,12 +154,20 @@
 // field's near fence, and they seemed to warp. A player's every part blinks so, 0.4 of its distance or more, while the
 // parts that go back and forth otherwise there (a coin bag bouncing, a part shaking) move under 0.05.
 //
-// And a part drawn at its own matrix (new, mirrored, turned far or blinking) draws every other part at the same place (its
-// origin within a hundredth of its distance from the eye, the same camera) at its own too, in that frame, those tagged
-// before it (their group rewritten in the list) and after it: what the game draws as one thing in two models stays
-// in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
-// front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12 degrees apart,
-// and the frame between showed a second outline and the dial's pink rim.
+// Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
+// as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
+// where the game drew it before the eye and then past it. Mario Party 2's Bobsled Run has banks of mist on its course,
+// a few models below and ahead of the eye that come 80 units nearer each frame and are put back far ahead once they
+// pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between filled
+// the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out of the
+// view in the frame between, as it is in the frame after.
+//
+// And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
+// the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
+// frame, those tagged before it (their group rewritten in the list) and after it: what the game draws as one thing in
+// two models stays in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model,
+// put there at the front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12
+// degrees apart, and the frame between showed a second outline and the dial's pink rim.
 // But a part new to a model drawn in the frame before is drawn at its own matrix alone: the model showed a part it
 // hadn't (one come into view, or one it hid), and didn't go anywhere. Mario Party 3's Frigid Bridges draws each
 // quarter's scenery as models whose parts are all at one place, and as a camera went along, a part coming into view
@@ -500,6 +521,8 @@ namespace {
         Copy before[COPIES];
     };
     std::unordered_map<uint32_t, Copies> copies;
+    // Whether the last copy numbered was a part drawn once that seemed to blink (copy_number), its number kept.
+    bool copy_blinked = false;
     // How far a copy may lie from where its step of the frame before puts it, to take that copy's number: a fiftieth of
     // its distance from the eye, and a quarter of it from where a copy first drawn in the frame before was.
     constexpr float COPY_NEAR = 0.02f;
@@ -524,6 +547,8 @@ namespace {
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
+        // Whether it seemed to blink (copy_number): drawn at its own matrix unless its camera flew.
+        bool doubt;
         // Whether it was drawn in the frame before, its origin then, and its matrix's first three rows then and now,
         // for the parts of its model drawn after it (the header says why).
         bool stepped;
@@ -537,11 +562,13 @@ namespace {
     Placed placed[PLACED];
     size_t placed_count = 0;
     int32_t placed_frame = 0;
-    // Each camera's parts interpolated and paired in the frame so far, how many of them turned and how many moved 5
-    // units or more since the frame before, and whether either is most of them, which their groups say.
+    // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
+    // units or more since the frame before and how many flew, and whether either of the first two is most of them,
+    // which their groups say.
     int32_t paired_parts[CAMERAS];
     int32_t turned_parts[CAMERAS];
     int32_t moved_parts[CAMERAS];
+    int32_t flown_parts[CAMERAS];
     uint8_t turning_camera[CAMERAS];
     // How far a part moved in a frame, at least, for RT64 to put it at its new place where it had no step before, and
     // to have jumped (the header says how), and how many times its step of the frame before, along its way, at least.
@@ -553,6 +580,15 @@ namespace {
     // How far a part moved in a frame, at least, to have leapt onto another's place (the header says how): a
     // hundredth of its distance from the eye.
     constexpr float TAKING = 0.01f;
+    // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
+    // its distance from the eye.
+    constexpr float FLYING = 0.025f;
+
+    // Whether a part is drawn interpolated: kept, and where it seemed to blink, its camera flew (most of its parts
+    // flew).
+    bool drawn_kept(const Placed& p, uint32_t camera) {
+        return p.keep && (!p.doubt || ((flown_parts[camera] * 2) > paired_parts[camera]));
+    }
     // How far a part jumped, and how far its camera turned or moved (the header says how), each the same three steps:
     // a part is put at its new place where it jumped further than its camera turned or moved.
     constexpr uint8_t STILL = 0;
@@ -760,6 +796,7 @@ namespace {
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
     int32_t copy_number(uint32_t part_id, const float origin[3], int32_t frame) {
+        copy_blinked = false;
         auto found = copies.find(part_id);
         if (found == copies.end()) {
             found = copies.emplace(part_id, Copies{}).first;
@@ -811,7 +848,10 @@ namespace {
                 bool same_distance = std::fabs(reach - was_reach) < (SAME_DISTANCE * std::fmax(reach, was_reach));
                 matched = !stepped || same_distance || !blink_far(was.origin, origin) || !blink_far(to, origin);
             }
-            best = matched ? from : -1;
+            // One that seemed to blink keeps its number all the same, drawn at its own matrix unless its camera flew
+            // (mp_model_push): a camera that sets off from rest moves its near parts that far in its first frame.
+            copy_blinked = (from >= 0) && !matched;
+            best = from;
         }
         else {
             float reach = 0.0f;
@@ -936,10 +976,10 @@ namespace {
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
-    // eye or more since the frame before, back to its place of the frame before that. Whether it turned at all since
-    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
-    // whether it moved 5 units or more since the frame before in moved, and whether it jumped (the header says how) in
-    // jumped.
+    // eye or more since the frame before, back to its place of the frame before that, or it passed the eye (the header
+    // says how). Whether it turned at all since the frame before goes in turned, whether it turned more than 75
+    // degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before in moved,
+    // and whether it jumped (the header says how) in jumped.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
                       bool& went_on, bool& moved, uint8_t& jumped) {
@@ -961,6 +1001,7 @@ namespace {
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
         bool blinked = false;
+        bool passed = false;
         if (it != seen.end()) {
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
@@ -996,6 +1037,7 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
+            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1010,7 +1052,7 @@ namespace {
                 }
             }
         }
-        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked);
+        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !passed);
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -1445,11 +1487,13 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     for (int c = 0; c < 3; c++) {
         origin[c] = element(rdram, mtx, 12 + c);
     }
+    bool seemed_blink = false;
     if (!is_course(id)) {
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
         }
         int32_t copy = copy_number(id, origin, frame);
+        seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
             copies[id].walk = walk_number;
@@ -1479,6 +1523,18 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     uint8_t jumped = STILL;
     bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
     std::memcpy(seen[id].rows, here.rows, sizeof(here.rows));
+    // Whether it flew: moved a fortieth of its distance from the eye or more since the frame before.
+    bool flew = false;
+    if (paired) {
+        const Seen& was = seen[id];
+        float d = 0.0f;
+        float reach = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            d += (origin[c] - was.before[c]) * (origin[c] - was.before[c]);
+            reach += origin[c] * origin[c];
+        }
+        flew = std::sqrt(d) >= (FLYING * std::sqrt(reach));
+    }
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
@@ -1489,6 +1545,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             paired_parts[c] = 0;
             turned_parts[c] = 0;
             moved_parts[c] = 0;
+            flown_parts[c] = 0;
             turning_camera[c] = STILL;
         }
     }
@@ -1497,6 +1554,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         here.origin[c] = origin[c];
     }
     here.agains = 0;
+    here.doubt = false;
     here.jumped = jumped;
     here.own = (now.sign != 0) && (!keep || !paired);
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
@@ -1558,20 +1616,24 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
     }
 
-    // Whether the camera turned or moved, by most of its parts (the header says why), its parts tagged before this one
-    // rewritten where that changed.
+    // Whether the camera turned or moved, and whether it flew, by most of its parts (the header says why), its parts
+    // tagged before this one rewritten where that changed.
+    here.doubt = seemed_blink && keep && paired;
     if (keep && paired) {
+        bool flying = (flown_parts[camera] * 2) > paired_parts[camera];
         paired_parts[camera]++;
         turned_parts[camera] += turned ? 1 : 0;
         moved_parts[camera] += moved ? 1 : 0;
+        flown_parts[camera] += flew ? 1 : 0;
         uint8_t turning_now = ((turned_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_TURNED :
                               (((moved_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_MOVED : STILL);
-        if (turning_now != turning_camera[camera]) {
+        bool flying_now = (flown_parts[camera] * 2) > paired_parts[camera];
+        if ((turning_now != turning_camera[camera]) || (flying_now != flying)) {
             turning_camera[camera] = turning_now;
             for (size_t i = 0; i < placed_count; i++) {
                 Placed& other = placed[i];
                 if ((camera_of(other.id) == camera) && other.keep) {
-                    regroup(rdram, other, true, turning_now);
+                    regroup(rdram, other, drawn_kept(other, camera), turning_now);
                 }
             }
         }
@@ -1584,7 +1646,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     at += 8;
     here.group = at;
     here.keep = keep;
-    group(rdram, at, id, keep, position_of(keep, turning_camera[camera], here.jumped));
+    const bool kept = drawn_kept(here, camera);
+    group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped));
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
@@ -1943,7 +2006,8 @@ namespace {
             MEM_W(4, at) = enable.values.word1;
             at += 8;
             p.again[p.agains++] = at;
-            group(rdram, at, id, p.keep, position_of(p.keep, turning_camera[camera_of(p.id)], p.jumped));
+            const bool kept = drawn_kept(p, camera_of(p.id));
+            group(rdram, at, id, kept, position_of(kept, turning_camera[camera_of(p.id)], p.jumped));
             at += 16;
             again_pushed = true;
             return at;
