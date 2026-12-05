@@ -236,9 +236,6 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 
 #include "display_list.h"
 
@@ -496,11 +493,6 @@ namespace {
         bool spreads;
         uint8_t agains;
         gpr again[AGAINS];
-        // DEBUG
-        bool d_paired, d_keep0, d_model_before, d_cut, d_went_on;
-        int d_sign;
-        uint8_t d_jumped;
-        uint32_t d_model;
     };
     constexpr size_t PLACED = 512;
     Placed placed[PLACED];
@@ -1333,32 +1325,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
     if (frame != placed_frame) {
-        static const bool debug_log = std::getenv("MP_MODEL_DLOG") != nullptr;
-        if (debug_log && (placed_count > 0)) {
-            long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            for (int c = 0; c < CAMERAS; c++) {
-                int n = 0, kept = 0, owns = 0, paired_n = 0, spreads = 0, cuts = 0;
-                for (size_t i = 0; i < placed_count; i++) {
-                    const Placed& p = placed[i];
-                    if ((int)camera_of(p.id) != c) continue;
-                    n++; kept += p.keep ? 1 : 0; owns += p.own ? 1 : 0; paired_n += p.d_paired ? 1 : 0;
-                    spreads += p.spreads ? 1 : 0; cuts += p.d_cut ? 1 : 0;
-                }
-                if (n == 0) continue;
-                std::fprintf(stderr, "DLOG ms %lld f %d cam %d n %d keep %d own %d paired %d spreads %d cut %d turning %d
-",
-                             ms, placed_frame, c, n, kept, owns, paired_n, spreads, cuts, (int)turning_camera[c]);
-                for (size_t i = 0; i < placed_count; i++) {
-                    const Placed& p = placed[i];
-                    if (((int)camera_of(p.id) != c) || (!p.own && p.keep)) continue;
-                    std::fprintf(stderr, "DOWN f %d cam %d id %08x model %08x own %d keep %d keep0 %d paired %d mb %d sp %d sign %d wo %d j %d cut %d at %.1f %.1f %.1f
-",
-                                 placed_frame, c, p.id, p.d_model, p.own, p.keep, p.d_keep0, p.d_paired, p.d_model_before,
-                                 p.spreads, p.d_sign, p.d_went_on, (int)p.d_jumped, p.d_cut, p.origin[0], p.origin[1], p.origin[2]);
-                }
-            }
-        }
         placed_count = 0;
         placed_frame = frame;
         for (int c = 0; c < CAMERAS; c++) {
@@ -1375,17 +1341,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     here.agains = 0;
     here.jumped = jumped;
-    here.d_paired = paired;
-    here.d_keep0 = keep;
-    here.d_cut = cut[camera];
-    here.d_went_on = went_on;
-    here.d_sign = (int)now.sign;
-    here.d_jumped = jumped;
-    here.d_model = (uint32_t)queued_model[place];
     here.own = (now.sign != 0) && (!keep || !paired);
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
     const bool model_before = model_drawn_before(id, frame);
-    here.d_model_before = model_before;
     here.spreads = here.own && !(keep && !paired && model_before);
     here.went_on = went_on && keep;
     // A course's part is never one thing with another part at its place (the header says why).
