@@ -282,11 +282,14 @@
 //   sprites that look alike moving together: a game frame in which one of those sprites draws one of its texture
 //   rectangles half its width or height or more from where it drew it the last time (a corner of it moved that far),
 //   or more than a pixel wider or narrower, taller or shorter (at another scale), or draws another number of them, is
-//   unpaired from the frame before, every marked sprite in it that moved at all, those drawn before that one too (the
+//   unpaired from the frame before, every marked sprite in it, still or moved, those drawn before that one too (the
 //   game is still building the display list). It is unpaired the way mp_hud_rescaled_end unpairs a scene: the
 //   sprites' tiles take the mirror bit for s in one game frame and the one for t in the next, so they pair with
 //   nothing the frame before drew, and all of them at once, so a sprite paired again the frame after pairs with no
-//   look-alike that stayed paired. In a frame where every sprite moved less, its own place still nearer than a
+//   look-alike that stayed paired. A still sprite is unpaired too: left paired, it paired with a look-alike beside it
+//   that stood still the frame before while it moved (Mario Party 3's Story Mode setup, a puff on the middle cloud's
+//   top edge drawn halfway to its neighbour's place, a notch in the cloud for a frame), and unpaired it is drawn where
+//   it stands, as paired. In a frame where every sprite moved less, its own place still nearer than a
 //   look-alike's, they are left paired, and a rectangle drawn a pixel wider or narrower, taller or shorter than the
 //   last time keeps the last time's size: RT64 pairs a rectangle only with one of its size, so a puff the game rounded
 //   to 47 pixels from 48 paired with the puff beside it. A game frame starts when a sprite is drawn a second time.
@@ -1870,7 +1873,7 @@ namespace {
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked. When one of its texture
     // rectangles was drawn half its width or height or more from where it was the last time or more than a pixel wider
     // or narrower, taller or shorter, or it drew another number of them, this game frame unpairs: the tiles of every
-    // marked sprite that moved in it at all, drawn before this one or after, take this frame's mirror bit, so RT64
+    // marked sprite drawn in it, before this one or after, still or moved, take this frame's mirror bit, so RT64
     // pairs none of them with the frame before's. Otherwise a rectangle a pixel off the last time's size keeps that
     // size. See the header.
     void unpair_moved(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
@@ -1903,12 +1906,8 @@ namespace {
         if (drawn == 0) {
             return;
         }
-        auto found = moved_sprites.find(sprite);
-        if (found == moved_sprites.end()) {
-            moved_sprites.emplace(sprite, std::move(rects));
-            return;
-        }
-        std::vector<uint64_t>& last = found->second;
+        // A sprite seen for the first time counts as drawn where it was the last time: it moved no distance.
+        std::vector<uint64_t>& last = moved_sprites.try_emplace(sprite, rects).first->second;
         // Corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
         auto at = [](uint64_t rect, int shift) { return (int32_t)((rect >> shift) & 0xFFF); };
         bool far = last.size() != rects.size();
@@ -1931,11 +1930,27 @@ namespace {
             // on its own, so a cloud's puff is drawn 48 pixels wide one frame and 47 the next) keeps the last time's
             // size from its top left corner: RT64 pairs a rectangle only with one of the same size, and paired the
             // puff with a look-alike beside it instead. A pixel more or less of a puff's soft edge doesn't show.
+            // An edge where the next strip of a picture starts (a rectangle of the same sprite as wide, or as tall,
+            // starting at that edge or a pixel before it) stays where the game put it: kept a line short, a strip
+            // leaves a line of nothing before the next, the cloud showing through (Mario Party 3's Story Mode setup,
+            // a line across the portraits on the left cloud).
+            const std::vector<uint64_t> drawn = rects;
+            auto meets = [&](size_t r, bool right) {
+                int32_t xh = at(drawn[r], 44), yh = at(drawn[r], 32), xl = at(drawn[r], 12), yl = at(drawn[r], 0);
+                for (size_t o = 0; o < drawn.size(); o++) {
+                    int32_t oxh = at(drawn[o], 44), oyh = at(drawn[o], 32), oxl = at(drawn[o], 12), oyl = at(drawn[o], 0);
+                    if ((o != r) && (right ? ((oyl == yl) && (oyh == yh) && (oxl <= xh) && (oxl >= xh - 4))
+                                           : ((oxl == xl) && (oxh == xh) && (oyl <= yh) && (oyl >= yh - 4)))) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             for (size_t r = 0; r < rects.size(); r++) {
                 int32_t xh = at(rects[r], 44), yh = at(rects[r], 32), xl = at(rects[r], 12), yl = at(rects[r], 0);
                 int32_t width = at(last[r], 44) - at(last[r], 12), height = at(last[r], 32) - at(last[r], 0);
-                int32_t new_xh = (std::abs(xh - xl - width) <= 4) ? (xl + width) : xh;
-                int32_t new_yh = (std::abs(yh - yl - height) <= 4) ? (yl + height) : yh;
+                int32_t new_xh = ((std::abs(xh - xl - width) <= 4) && !meets(r, true)) ? (xl + width) : xh;
+                int32_t new_yh = ((std::abs(yh - yl - height) <= 4) && !meets(r, false)) ? (yl + height) : yh;
                 if (((new_xh == xh) && (new_yh == yh)) || (new_xh > 0xFFF) || (new_yh > 0xFFF)) {
                     continue;
                 }
@@ -1945,14 +1960,10 @@ namespace {
                 rects[r] = ((uint64_t)w0 << 32) | (rects[r] & 0xFFFFFFFFull);
             }
         }
-        bool moved = far || (rects != last);
         last = std::move(rects);
-        if (!moved) {
-            return;
-        }
         if (far && !moved_unpairing) {
-            // The sprites that moved before this one this frame, left paired till now: their commands are still in
-            // the display list the game is building.
+            // The sprites drawn before this one this frame, left paired till now: their commands are still in the
+            // display list the game is building.
             moved_unpairing = true;
             for (gpr tile : moved_tiles) {
                 unpair_tile(rdram, tile);
