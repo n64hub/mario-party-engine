@@ -1801,11 +1801,27 @@ namespace {
             // on its own, so a cloud's puff is drawn 48 pixels wide one frame and 47 the next) keeps the last time's
             // size from its top left corner: RT64 pairs a rectangle only with one of the same size, and paired the
             // puff with a look-alike beside it instead. A pixel more or less of a puff's soft edge doesn't show.
+            // An edge where the next strip of a picture starts (a rectangle of the same sprite as wide, or as tall,
+            // starting at that edge or a pixel before it) stays where the game put it: kept a line short, a strip
+            // leaves a line of nothing before the next, the cloud showing through (Mario Party 3's Story Mode setup,
+            // a line across the portraits on the left cloud).
+            const std::vector<uint64_t> drawn = rects;
+            auto meets = [&](size_t r, bool right) {
+                int32_t xh = at(drawn[r], 44), yh = at(drawn[r], 32), xl = at(drawn[r], 12), yl = at(drawn[r], 0);
+                for (size_t o = 0; o < drawn.size(); o++) {
+                    int32_t oxh = at(drawn[o], 44), oyh = at(drawn[o], 32), oxl = at(drawn[o], 12), oyl = at(drawn[o], 0);
+                    if ((o != r) && (right ? ((oyl == yl) && (oyh == yh) && (oxl <= xh) && (oxl >= xh - 4))
+                                           : ((oxl == xl) && (oxh == xh) && (oyl <= yh) && (oyl >= yh - 4)))) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             for (size_t r = 0; r < rects.size(); r++) {
                 int32_t xh = at(rects[r], 44), yh = at(rects[r], 32), xl = at(rects[r], 12), yl = at(rects[r], 0);
                 int32_t width = at(last[r], 44) - at(last[r], 12), height = at(last[r], 32) - at(last[r], 0);
-                int32_t new_xh = (std::abs(xh - xl - width) <= 4) ? (xl + width) : xh;
-                int32_t new_yh = (std::abs(yh - yl - height) <= 4) ? (yl + height) : yh;
+                int32_t new_xh = ((std::abs(xh - xl - width) <= 4) && !meets(r, true)) ? (xl + width) : xh;
+                int32_t new_yh = ((std::abs(yh - yl - height) <= 4) && !meets(r, false)) ? (yl + height) : yh;
                 if (((new_xh == xh) && (new_yh == yh)) || (new_xh > 0xFFF) || (new_yh > 0xFFF)) {
                     continue;
                 }
