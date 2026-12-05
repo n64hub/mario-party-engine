@@ -50,6 +50,18 @@ namespace mp_display_list {
         gEXSetScissorAlign(commands, G_EX_ORIGIN_LEFT, G_EX_ORIGIN_RIGHT, 0, 0, -SCREEN_W, 0, 0, 0, SCREEN_W, SCREEN_H);
     }
 
+    // gEXSetScissor of the whole window however wide, placed from the screen's centre: from 4 screens left of 4:3's
+    // left edge to 4 right of its right edge. One aligned to the window's edges (scissor_to_window) stops short of them
+    // in a window wider than the HUD's aspect: RT64 places LEFT and RIGHT at the HUD's (16:9 by default, RecompFrontend's
+    // HUD Ratio), and gEXSetScissorAlign's bounds go no further left than x 0. Two commands.
+    inline void scissor_whole_window(GfxCommand* commands) {
+        constexpr int32_t WIDE = SCREEN_W * 4;
+        constexpr int32_t HALF = SCREEN_W / 2;
+        constexpr uint32_t NON_INTERLACE = 0; // gbi.h's G_SC_NON_INTERLACE
+        gEXSetScissor(commands, NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -WIDE - HALF, 0, WIDE + HALF,
+                      SCREEN_H);
+    }
+
     // gEXSetScissorAlign back to RT64's own, which has no bounds; these are the furthest the command holds. Three
     // commands.
     inline void scissor_own(GfxCommand* commands) {
