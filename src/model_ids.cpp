@@ -55,7 +55,20 @@
 //   of the triangles of a second of the flight new numbers, and its turn inside 28%, a frame here and there or every
 //   frame of the turn (a part that got a new number went on to take the several copies' way, and took another every
 //   frame), each such part drawn at the new frame's place in the frames between: the picture stepping at the game's
-//   30 frames a second on a 120 Hz screen (n64hub/mario-party-recomp#272). Past 32 copies, a part is left untagged.
+//   30 frames a second on a 120 Hz screen (n64hub/mario-party-recomp#272). Nor where its camera flew: a camera that
+//   sets off from rest moves its near parts a tenth of their distance and more in its first frame, with no step of the
+//   frame before to tell that from a blink. So a part that seemed to blink keeps its number all the same, and is drawn
+//   at its own matrix only where most of its camera's parts didn't fly, each moving under a fortieth of its distance
+//   from the eye since the frame before (mp_model_push, its parts tagged before it rewritten as that count tips). Mario
+//   Party 3's Hey, Batter, Batter! opens with its camera sweeping onto the batter, then panning and zooming onto Baby
+//   Bowser, then pulling back, each from rest at 3 to 20% of its 59 parts' distance a frame: in the first frame of
+//   each, 6, 47 and 37 of them got new numbers, drawn at the new frame's place in the frames between, and there the
+//   picture held for a frame, all of it or the clouds and the ground apart (n64hub/mario-party-3-recomp#231). At
+//   1280x720 with 60 frames a second shown, the pan's start held the whole moving picture (113 of 113 tiles at the new
+//   frame) and the pullback's 54 of its 152; at 640x360, of 40-pixel tiles, the pan's held 46 of 46. Kept and drawn
+//   between, in three runs at 640x360, the sweep's start drew 51 of 51 and 53 of 54 moving tiles partway, the pan's 44
+//   of 46 (the other two a flag and a line that barely change) and the pullback's 51 of 51, the in-between 0.48 to 0.57
+//   of the way by the whole picture. Past 32 copies, a part is left untagged.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
