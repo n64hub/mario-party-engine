@@ -154,12 +154,20 @@
 // field's near fence, and they seemed to warp. A player's every part blinks so, 0.4 of its distance or more, while the
 // parts that go back and forth otherwise there (a coin bag bouncing, a part shaking) move under 0.05.
 //
-// And a part drawn at its own matrix (new, mirrored, turned far or blinking) draws every other part at the same place (its
-// origin within a hundredth of its distance from the eye, the same camera) at its own too, in that frame, those tagged
-// before it (their group rewritten in the list) and after it: what the game draws as one thing in two models stays
-// in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
-// front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12 degrees apart,
-// and the frame between showed a second outline and the dial's pink rim.
+// Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
+// as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
+// where the game drew it before the eye and then past it. Mario Party 2's Bobsled Run has banks of mist on its course,
+// a few models below and ahead of the eye that come 80 units nearer each frame and are put back far ahead once they
+// pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between filled
+// the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out of the
+// view in the frame between, as it is in the frame after.
+//
+// And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
+// the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
+// frame, those tagged before it (their group rewritten in the list) and after it: what the game draws as one thing in
+// two models stays in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model,
+// put there at the front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12
+// degrees apart, and the frame between showed a second outline and the dial's pink rim.
 // But a part new to a model drawn in the frame before is drawn at its own matrix alone: the model showed a part it
 // hadn't (one come into view, or one it hid), and didn't go anywhere. Mario Party 3's Frigid Bridges draws each
 // quarter's scenery as models whose parts are all at one place, and as a camera went along, a part coming into view
@@ -968,10 +976,10 @@ namespace {
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
-    // eye or more since the frame before, back to its place of the frame before that. Whether it turned at all since
-    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
-    // whether it moved 5 units or more since the frame before in moved, and whether it jumped (the header says how) in
-    // jumped.
+    // eye or more since the frame before, back to its place of the frame before that, or it passed the eye (the header
+    // says how). Whether it turned at all since the frame before goes in turned, whether it turned more than 75
+    // degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before in moved,
+    // and whether it jumped (the header says how) in jumped.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
                       bool& went_on, bool& moved, uint8_t& jumped) {
@@ -993,6 +1001,7 @@ namespace {
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
         bool blinked = false;
+        bool passed = false;
         if (it != seen.end()) {
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
@@ -1028,6 +1037,7 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
+            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1042,7 +1052,7 @@ namespace {
                 }
             }
         }
-        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked);
+        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !passed);
         seen[id] = next;
         return same && (now.sign != 0);
     }
