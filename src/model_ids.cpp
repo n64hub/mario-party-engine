@@ -1346,12 +1346,14 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                     spreads += p.spreads ? 1 : 0; cuts += p.d_cut ? 1 : 0;
                 }
                 if (n == 0) continue;
-                std::fprintf(stderr, "DLOG ms %lld f %d cam %d n %d keep %d own %d paired %d spreads %d cut %d turning %d\n",
+                std::fprintf(stderr, "DLOG ms %lld f %d cam %d n %d keep %d own %d paired %d spreads %d cut %d turning %d
+",
                              ms, placed_frame, c, n, kept, owns, paired_n, spreads, cuts, (int)turning_camera[c]);
                 for (size_t i = 0; i < placed_count; i++) {
                     const Placed& p = placed[i];
                     if (((int)camera_of(p.id) != c) || (!p.own && p.keep)) continue;
-                    std::fprintf(stderr, "DOWN f %d cam %d id %08x model %08x own %d keep %d keep0 %d paired %d mb %d sp %d sign %d wo %d j %d cut %d at %.1f %.1f %.1f\n",
+                    std::fprintf(stderr, "DOWN f %d cam %d id %08x model %08x own %d keep %d keep0 %d paired %d mb %d sp %d sign %d wo %d j %d cut %d at %.1f %.1f %.1f
+",
                                  placed_frame, c, p.id, p.d_model, p.own, p.keep, p.d_keep0, p.d_paired, p.d_model_before,
                                  p.spreads, p.d_sign, p.d_went_on, (int)p.d_jumped, p.d_cut, p.origin[0], p.origin[1], p.origin[2]);
                 }
