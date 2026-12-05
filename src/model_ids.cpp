@@ -247,8 +247,6 @@
 #include <unordered_map>
 
 #include "display_list.h"
-#include <cstdio>
-extern "C" bool mp_diag_log();
 
 namespace {
     constexpr int32_t SLOTS = 128;
@@ -980,7 +978,6 @@ extern "C" void mp_model_camera(uint8_t* rdram, recomp_context* ctx) {
     if ((camera < 0) || (camera >= CAMERAS)) {
         return;
     }
-    if (mp_diag_log()) fprintf(stderr, "DIAG camera %d\n", camera);
     cut[camera] = camera_cut(rdram, ctx->r5, ctx->r6, views[camera]);
     drawing_camera = camera;
 }
