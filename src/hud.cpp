@@ -298,10 +298,11 @@
 //   for s and the one for t (read only with a mask). Sprites take them in turn as they are first drawn, so look-alikes
 //   drawn side by side take different ones, and each keeps its own while it moves less than its longer side each way
 //   from one game frame to the next, so RT64 draws it between its own two places, at whatever scale. One that moves
-//   farther (a pool's sprite put somewhere else), or draws another number of rectangles, takes the next, and is drawn
-//   where the game puts it. Mario Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a
-//   puff, a green border and a row of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame
-//   and growing as they come, and drop clouds of puffs in and shrink them away: paired with look-alikes beside them, a
+//   farther (a pool's sprite put somewhere else) takes the next, and is drawn where the game puts it; one cut into
+//   another number of strips as it grows or shrinks keeps its own, the box around them having moved as little. Mario
+//   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
+//   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come, and
+//   drop clouds of puffs in and shrink them away: paired with look-alikes beside them, a
 //   menu's border stood apart from it in the frames between, a column of its stars out of line, a white line through
 //   it, a cloud's puff out of its outline and a notch in the middle cloud's top edge. Unpairing such a game frame
 //   instead stepped its sprites at the game's frame rate, and as the Lakitus carrying the clouds glided on every
@@ -537,11 +538,11 @@ namespace {
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
     bool sprite_unpairing = false;
-    // A sprite mp_hud_sprite_unpair_moved marked, by its address: where its texture rectangles were drawn the last time
-    // own_sprite saw it, each its first and second words (gSPTextureRectangle's corners), and its pairing (1 to
-    // PAIRINGS - 1). The pairing the next sprite to take one takes, counted on.
+    // A sprite mp_hud_sprite_unpair_moved marked, by its address: the box around its texture rectangles the last time
+    // own_sprite saw it (left, top, right, bottom, in quarter pixels), and its pairing (1 to PAIRINGS - 1). The pairing
+    // the next sprite to take one takes, counted on.
     struct Owned {
-        std::vector<uint64_t> rects;
+        int32_t box[4] = {};
         uint32_t pairing = 0;
     };
     std::unordered_map<gpr, Owned> own_sprites;
@@ -1880,18 +1881,19 @@ namespace {
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
     // rectangles are drawn with takes the sprite's pairing in the bits RT64 compares and the console doesn't read (the
     // palette of a tile that isn't 4-bit colour indices; the mirror bit for an axis with no mask), so RT64 pairs its
-    // rectangles only with its own of the frame before. It keeps its pairing while it moves less than its longer side
-    // each way between game frames, and takes the next when it moves farther, draws another number of rectangles, or is
-    // drawn for the first time. See the header.
+    // rectangles only with its own of the frame before. It keeps its pairing while the box around its rectangles moves
+    // less than its longer side each way between game frames, and takes the next when it moves farther or is drawn for
+    // the first time. See the header.
     void own_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
         int count = (int)((end - start) / 8);
-        // The tiles its texture rectangles (gSPTextureRectangle and its flipped kin) are drawn with, and where.
+        // The tiles its texture rectangles (gSPTextureRectangle and its flipped kin) are drawn with, and the box around
+        // them, from their corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
         uint32_t drawn = 0;
-        std::vector<uint64_t> rects;
+        int32_t box[4] = { INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN };
         for (int i = 0; i < count; i++) {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             if (((w0 >> 24) != 0xE4) && ((w0 >> 24) != 0xE5)) {
@@ -1899,27 +1901,28 @@ namespace {
             }
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
             drawn |= 1u << ((w1 >> 24) & 7);
-            rects.push_back(((uint64_t)w0 << 32) | w1);
+            box[0] = std::min(box[0], (int32_t)((w1 >> 12) & 0xFFF));
+            box[1] = std::min(box[1], (int32_t)(w1 & 0xFFF));
+            box[2] = std::max(box[2], (int32_t)((w0 >> 12) & 0xFFF));
+            box[3] = std::max(box[3], (int32_t)(w0 & 0xFFF));
         }
         if (drawn == 0) {
             return;
         }
-        // Corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
-        auto at = [](uint64_t rect, int shift) { return (int32_t)((rect >> shift) & 0xFFF); };
+        // The box, not each rectangle: a picture drawn in strips is cut into another number of them as it grows or
+        // shrinks, and is the same sprite moved as little.
         auto found = own_sprites.find(sprite);
-        bool jumped = (found == own_sprites.end()) || (found->second.rects.size() != rects.size());
-        for (size_t r = 0; !jumped && (r < rects.size()); r++) {
-            const uint64_t last = found->second.rects[r];
-            int32_t side = std::max(at(rects[r], 44) - at(rects[r], 12), at(rects[r], 32) - at(rects[r], 0));
-            if ((std::abs(at(rects[r], 12) - at(last, 12)) >= side) || (std::abs(at(rects[r], 0) - at(last, 0)) >= side)) {
-                jumped = true;
-            }
+        bool jumped = (found == own_sprites.end());
+        if (!jumped) {
+            const int32_t* last = found->second.box;
+            int32_t side = std::max(box[2] - box[0], box[3] - box[1]);
+            jumped = (std::abs(box[0] - last[0]) >= side) || (std::abs(box[1] - last[1]) >= side);
         }
         if (found == own_sprites.end()) {
             found = own_sprites.emplace(sprite, Owned{}).first;
         }
         Owned& own = found->second;
-        own.rects = std::move(rects);
+        std::copy(box, box + 4, own.box);
         if (jumped) {
             own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
         }
