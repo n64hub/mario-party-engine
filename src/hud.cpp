@@ -293,33 +293,29 @@
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
 //   frame rate while it zooms, as on the console, and is paired again once the scale holds.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
-//   sprites that look alike moving together: a game frame in which one of those sprites draws one of its texture
-//   rectangles half its width or height or more from where it drew it the last time (a corner of it moved that far),
-//   or more than a pixel wider or narrower, taller or shorter (at another scale), or draws another number of them, is
-//   unpaired from the frame before, every marked sprite in it, still or moved, those drawn before that one too (the
-//   game is still building the display list). It is unpaired the way mp_hud_rescaled_end unpairs a scene: the
-//   sprites' tiles take the mirror bit for s in one game frame and the one for t in the next, so they pair with
-//   nothing the frame before drew, and all of them at once, so a sprite paired again the frame after pairs with no
-//   look-alike that stayed paired. A still sprite is unpaired too: left paired, it paired with a look-alike beside it
-//   that stood still the frame before while it moved (Mario Party 3's Story Mode setup, a puff on the middle cloud's
-//   top edge drawn halfway to its neighbour's place, a notch in the cloud for a frame), and unpaired it is drawn where
-//   it stands, as paired. In a frame where every sprite moved less, its own place still nearer than a
-//   look-alike's, they are left paired, and a rectangle drawn a pixel wider or narrower, taller or shorter than the
-//   last time keeps the last time's size: RT64 pairs a rectangle only with one of its size, so a puff the game rounded
-//   to 47 pixels from 48 paired with the puff beside it. A game frame starts when a sprite is drawn a second time.
-//   Mario Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green
-//   border and a row of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing
-//   as they come, drop clouds of puffs in and shrink them away: RT64 paired many of those rectangles with a
-//   look-alike beside them, so in the frames between the game's a menu's border stood apart from it, a column of its
-//   stars out of line, a white line through it and a cloud's puff out of its outline. A sprite steps at the game's
-//   frame rate while something moves that fast or changes scale, as on the console, and glides again once all
-//   slow; a cloud's puffs that bob a few pixels a frame glide. mp_hud_reset forgets every sprite's.
+//   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
+//   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
+//   nearer its new place, and in the frames between the game's was drawn sliding from there. Every tile the sprite's
+//   rectangles are drawn with takes a pairing of the sprite's own, one of 63, in the tile bits RT64 compares and the
+//   console and RT64 don't draw by: its palette (read only for 4-bit colour indices, which keep theirs), its mirror bit
+//   for s and the one for t (read only with a mask). Sprites take them in turn as they are first drawn, so look-alikes
+//   drawn side by side take different ones, and each keeps its own while it moves less than its longer side each way
+//   from one game frame to the next, so RT64 draws it between its own two places, at whatever scale. One that moves
+//   farther (a pool's sprite put somewhere else) takes the next, and is drawn where the game puts it; one cut into
+//   another number of strips as it grows or shrinks keeps its own, the box around them having moved as little. Mario
+//   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
+//   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come, and
+//   drop clouds of puffs in and shrink them away: paired with look-alikes beside them, a menu's border stood apart
+//   from it in the frames between, a column of its stars out of line, a white line through it, a cloud's puff out of
+//   its outline and a notch in the middle cloud's top edge. Unpairing such a game frame instead stepped its sprites at
+//   the game's frame rate, and as the Lakitus carrying the clouds glided on every frame, a few pixels of sky opened
+//   between each and its cloud in the frames between. mp_hud_reset forgets every sprite's pairing.
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor more than a row from where it was the last time (wrapped from the last row to the first) leapt, and every
 //   sprite drawn in that game frame (from the call until a sprite is drawn a second time) is unpaired from the frame
 //   before, its tiles' mirror bits flipped where they have no mask, s's and t's both (so a tint's flip of s, or an
-//   unpair_moved one's, never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
+//   own_sprite pairing, never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
 //   steps its hand and green highlight down its list of names a row (20 lines) at a time, which reads fine slid in the
 //   frames between, and wraps from the last name to the first: RT64 paired the hand with itself and the highlighted
 //   name's window with the one highlighted the frame before (drawn unlike the others), and in the frames between drew
@@ -544,17 +540,15 @@ namespace {
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
     bool sprite_unpairing = false;
-    // Where the texture rectangles of a sprite mp_hud_sprite_unpair_moved marked were drawn the last time unpair_moved
-    // saw it (after it kept their sizes), each its first and second words (gSPTextureRectangle's corners), by the
-    // sprite's address.
-    std::unordered_map<gpr, std::vector<uint64_t>> moved_sprites;
-    // The sprites unpair_moved saw this game frame, and the mirror bit this frame's moving sprites take when it
-    // unpairs: s's (1) or t's (2), in turn frame by frame. Whether it unpairs yet, and till then the gDPSetTiles
-    // (their second words) of the sprites that moved in it, to unpair if it comes to.
-    std::unordered_set<gpr> moved_seen;
-    uint32_t moved_tag = 1;
-    bool moved_unpairing = false;
-    std::vector<gpr> moved_tiles;
+    // A sprite mp_hud_sprite_unpair_moved marked, by its address: the box around its texture rectangles the last time
+    // own_sprite saw it (left, top, right, bottom, in quarter pixels), and its pairing (1 to PAIRINGS - 1). The pairing
+    // the next sprite to take one takes, counted on.
+    struct Owned {
+        int32_t box[4] = {};
+        uint32_t pairing = 0;
+    };
+    std::unordered_map<gpr, Owned> own_sprites;
+    uint32_t own_next = 0;
     // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether a cursor
     // leapt, so the sprites drawn now are unpaired, those drawn since (the first drawn a second time ends the game
     // frame), and whether the sprite being drawn is one, for mp_hud_sprite_end.
@@ -1187,10 +1181,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     }
     hand_read = -1;
     nudges.clear();
-    moved_sprites.clear();
-    moved_seen.clear();
-    moved_tiles.clear();
-    moved_unpairing = false;
+    own_sprites.clear();
     cursor_rows.clear();
     leap_unpairing = false;
     leap_seen.clear();
@@ -1555,8 +1546,8 @@ namespace {
                 continue;
             }
             if ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)) {
-                // A sprite mp_hud_sprite_unpair_moved marked has its mirror bits from unpair_moved alone, which
-                // unpairs it at a new scale too: flipped here as well, the two would cancel out.
+                // A sprite mp_hud_sprite_unpair_moved marked has its mirror bits from own_sprite alone, which
+                // pairs it only with itself at any scale.
                 if (sprite_unpairing || !flip_mirror(c.w1)) {
                     continue;
                 }
@@ -1959,46 +1950,29 @@ namespace {
         }
     }
 
-    // The most commands of a sprite unpair_moved looks at.
+    // The most commands of a sprite own_sprite, a tint or a leapt sprite's unpairing looks at.
     constexpr int MOVED_COMMANDS = 4096;
 
-    // Gives the tile whose gDPSetTile's second word is at w1 this game frame's mirror bit: s's, or t's where s has a
-    // mask (moved_tag 1); t's, or s's where t has one (2).
-    void unpair_tile(uint8_t* rdram, gpr w1_at) {
-        uint32_t w1 = (uint32_t)MEM_W(0, w1_at);
-        bool free_s = (w1 & MASK_S) == 0;
-        bool free_t = (w1 & MASK_T) == 0;
-        if (moved_tag == 1) {
-            w1 ^= free_s ? MIRROR_S : (free_t ? MIRROR_T : 0);
-        } else {
-            w1 ^= free_t ? MIRROR_T : (free_s ? MIRROR_S : 0);
-        }
-        MEM_W(0, w1_at) = (int32_t)w1;
-    }
+    // How many pairings own_sprite gives out in turn, from 1: one of 16 palettes, with or without the mirror bit for s,
+    // with or without the one for t (pairing 0 is a sprite as the game draws it).
+    constexpr uint32_t PAIRINGS = 64;
 
-    // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked. When one of its texture
-    // rectangles was drawn half its width or height or more from where it was the last time or more than a pixel wider
-    // or narrower, taller or shorter, or it drew another number of them, this game frame unpairs: the tiles of every
-    // marked sprite drawn in it, before this one or after, still or moved, take this frame's mirror bit, so RT64
-    // pairs none of them with the frame before's. Otherwise a rectangle a pixel off the last time's size keeps that
-    // size. See the header.
-    void unpair_moved(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
-        if (!moved_seen.insert(sprite).second) {
-            moved_seen.clear();
-            moved_seen.insert(sprite);
-            moved_tag = (moved_tag == 1) ? 2 : 1;
-            moved_unpairing = false;
-            moved_tiles.clear();
-        }
+    // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
+    // rectangles are drawn with takes the sprite's pairing in the bits RT64 compares and the console doesn't read (the
+    // palette of a tile that isn't 4-bit colour indices; the mirror bit for an axis with no mask), so RT64 pairs its
+    // rectangles only with its own of the frame before. It keeps its pairing while the box around its rectangles moves
+    // less than its longer side each way between game frames, and takes the next when it moves farther or is drawn for
+    // the first time. See the header.
+    void own_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
         int count = (int)((end - start) / 8);
-        // The tiles its texture rectangles (gSPTextureRectangle and its flipped kin) are drawn with, and where.
+        // The tiles its texture rectangles (gSPTextureRectangle and its flipped kin) are drawn with, and the box around
+        // them, from their corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
         uint32_t drawn = 0;
-        std::vector<uint64_t> rects;
-        std::vector<int> commands;
+        int32_t box[4] = { INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN };
         for (int i = 0; i < count; i++) {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             if (((w0 >> 24) != 0xE4) && ((w0 >> 24) != 0xE5)) {
@@ -2006,89 +1980,50 @@ namespace {
             }
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
             drawn |= 1u << ((w1 >> 24) & 7);
-            rects.push_back(((uint64_t)w0 << 32) | w1);
-            commands.push_back(i);
+            box[0] = std::min(box[0], (int32_t)((w1 >> 12) & 0xFFF));
+            box[1] = std::min(box[1], (int32_t)(w1 & 0xFFF));
+            box[2] = std::max(box[2], (int32_t)((w0 >> 12) & 0xFFF));
+            box[3] = std::max(box[3], (int32_t)(w0 & 0xFFF));
         }
         if (drawn == 0) {
             return;
         }
-        // A sprite seen for the first time counts as drawn where it was the last time: it moved no distance.
-        std::vector<uint64_t>& last = moved_sprites.try_emplace(sprite, rects).first->second;
-        // Corners in 10.2 fixed point: xh and yh in the first word, xl and yl in the second.
-        auto at = [](uint64_t rect, int shift) { return (int32_t)((rect >> shift) & 0xFFF); };
-        bool far = last.size() != rects.size();
-        for (size_t r = 0; !far && (r < rects.size()); r++) {
-            int32_t half = std::min(at(rects[r], 44) - at(rects[r], 12), at(rects[r], 32) - at(rects[r], 0)) / 2;
-            for (int shift : {44, 32, 12, 0}) {
-                if (std::abs(at(rects[r], shift) - at(last[r], shift)) >= std::max(half, 4)) {
-                    far = true;
-                }
-            }
-            // Or drawn at another scale: more than a pixel wider or narrower, taller or shorter.
-            int32_t wider = (at(rects[r], 44) - at(rects[r], 12)) - (at(last[r], 44) - at(last[r], 12));
-            int32_t taller = (at(rects[r], 32) - at(rects[r], 0)) - (at(last[r], 32) - at(last[r], 0));
-            if ((std::abs(wider) > 4) || (std::abs(taller) > 4)) {
-                far = true;
-            }
+        // The box, not each rectangle: a picture drawn in strips is cut into another number of them as it grows or
+        // shrinks, and is the same sprite moved as little.
+        auto found = own_sprites.find(sprite);
+        bool jumped = (found == own_sprites.end());
+        if (!jumped) {
+            const int32_t* last = found->second.box;
+            int32_t side = std::max(box[2] - box[0], box[3] - box[1]);
+            jumped = (std::abs(box[0] - last[0]) >= side) || (std::abs(box[1] - last[1]) >= side);
         }
-        if (!far) {
-            // A rectangle a pixel wider or narrower, taller or shorter than the last time (the game rounds each edge
-            // on its own, so a cloud's puff is drawn 48 pixels wide one frame and 47 the next) keeps the last time's
-            // size from its top left corner: RT64 pairs a rectangle only with one of the same size, and paired the
-            // puff with a look-alike beside it instead. A pixel more or less of a puff's soft edge doesn't show.
-            // An edge where the next strip of a picture starts (a rectangle of the same sprite as wide, or as tall,
-            // starting at that edge or a pixel before it) stays where the game put it: kept a line short, a strip
-            // leaves a line of nothing before the next, the cloud showing through (Mario Party 3's Story Mode setup,
-            // a line across the portraits on the left cloud).
-            const std::vector<uint64_t> drawn = rects;
-            auto meets = [&](size_t r, bool right) {
-                int32_t xh = at(drawn[r], 44), yh = at(drawn[r], 32), xl = at(drawn[r], 12), yl = at(drawn[r], 0);
-                for (size_t o = 0; o < drawn.size(); o++) {
-                    int32_t oxh = at(drawn[o], 44), oyh = at(drawn[o], 32), oxl = at(drawn[o], 12), oyl = at(drawn[o], 0);
-                    if ((o != r) && (right ? ((oyl == yl) && (oyh == yh) && (oxl <= xh) && (oxl >= xh - 4))
-                                           : ((oxl == xl) && (oxh == xh) && (oyl <= yh) && (oyl >= yh - 4)))) {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            for (size_t r = 0; r < rects.size(); r++) {
-                int32_t xh = at(rects[r], 44), yh = at(rects[r], 32), xl = at(rects[r], 12), yl = at(rects[r], 0);
-                int32_t width = at(last[r], 44) - at(last[r], 12), height = at(last[r], 32) - at(last[r], 0);
-                int32_t new_xh = ((std::abs(xh - xl - width) <= 4) && !meets(r, true)) ? (xl + width) : xh;
-                int32_t new_yh = ((std::abs(yh - yl - height) <= 4) && !meets(r, false)) ? (yl + height) : yh;
-                if (((new_xh == xh) && (new_yh == yh)) || (new_xh > 0xFFF) || (new_yh > 0xFFF)) {
-                    continue;
-                }
-                uint32_t w0 = (uint32_t)(rects[r] >> 32);
-                w0 = (w0 & 0xFF000000u) | ((uint32_t)new_xh << 12) | (uint32_t)new_yh;
-                MEM_W(commands[r] * 8, start) = (int32_t)w0;
-                rects[r] = ((uint64_t)w0 << 32) | (rects[r] & 0xFFFFFFFFull);
-            }
+        if (found == own_sprites.end()) {
+            found = own_sprites.emplace(sprite, Owned{}).first;
         }
-        last = std::move(rects);
-        if (far && !moved_unpairing) {
-            // The sprites drawn before this one this frame, left paired till now: their commands are still in the
-            // display list the game is building.
-            moved_unpairing = true;
-            for (gpr tile : moved_tiles) {
-                unpair_tile(rdram, tile);
-            }
-            moved_tiles.clear();
+        Owned& own = found->second;
+        std::copy(box, box + 4, own.box);
+        if (jumped) {
+            own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
         }
         for (int i = 0; i < count; i++) {
-            if (((uint32_t)MEM_W(i * 8, start) >> 24) != 0xF5) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            if ((w0 >> 24) != 0xF5) {
                 continue;
             }
-            if ((drawn & (1u << (((uint32_t)MEM_W(i * 8 + 4, start) >> 24) & 7))) == 0) {
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
                 continue;
             }
-            gpr tile = start + i * 8 + 4;
-            if (moved_unpairing) {
-                unpair_tile(rdram, tile);
-            } else {
-                moved_tiles.push_back(tile);
+            if (!((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B))) {
+                w1 ^= (own.pairing & 0xFu) << 20;
             }
+            if (((own.pairing & 0x10u) != 0) && ((w1 & MASK_S) == 0)) {
+                w1 ^= MIRROR_S;
+            }
+            if (((own.pairing & 0x20u) != 0) && ((w1 & MASK_T) == 0)) {
+                w1 ^= MIRROR_T;
+            }
+            MEM_W(i * 8 + 4, start) = (int32_t)w1;
         }
     }
 }
@@ -2152,7 +2087,7 @@ namespace {
 }
 
 // mp_hud_sprite_unpair_moved, from a game's hook just before mp_hud_sprite_start: the sprite about to be drawn is
-// unpaired from the frame before each time it moves far (see the header).
+// paired only with itself (see the header).
 extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
     sprite_unpair_moved = true;
 }
@@ -2989,7 +2924,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
     if (sprite_unpairing) {
         sprite_unpairing = false;
-        unpair_moved(rdram, gfx, sprite_start, sprite_drawn);
+        own_sprite(rdram, gfx, sprite_start, sprite_drawn);
     }
     if (sprite_leapt) {
         sprite_leapt = false;
