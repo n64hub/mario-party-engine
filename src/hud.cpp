@@ -401,6 +401,12 @@ namespace {
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
     // letter is less than 320 wide.
     constexpr int32_t REACH_MOST = SCREEN_W;
+    // How far past the window's edges a reaching sprite is still drawn, out of sight, in the screen's pixels: the game
+    // drops a sprite left of the screen's x 0, so one moved only as far as the window reaches is dropped as it leaves
+    // the window's left edge, and RT64 has nothing to pair it with as it enters, and draws it where the game put it
+    // while the rest slide. Mini-Game Land's tree room turns its trees up to 45 pixels a game frame, and an apple is 24
+    // wide.
+    constexpr int32_t REACH_SPARE = 64;
     // How far in from its corner the game moves a panel before it is drawn wholly in the 4:3 middle: as far as Mario
     // Party 2's 1 VS 3 teams move the lower right panel, 8 in and 2 up (a 2 VS 2 game moves the lower panels 16).
     // Further, that panel stopped half eased, out of line with the panels of its column.
@@ -2145,13 +2151,14 @@ static void close_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int 
 }
 
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
-// reaches past 4:3, so the game's own code doesn't cut it off at 4:3's edges. The scissor is placed from the screen's
-// centre (scissor_whole_window), since one aligned to the window's edges reaches only the HUD's aspect's: Mini-Game
-// Land's apples, in a 17:9 window, were cut off at 16:9's edges. Any scissor the game sets itself while it draws is
-// still aligned to the window's edges.
+// reaches past 4:3 and REACH_SPARE more, so the game's own code doesn't cut it off at 4:3's edges, nor drop it at the
+// window's. The scissor is placed from the screen's centre (scissor_whole_window), since one aligned to the window's
+// edges reaches only the HUD's aspect's: Mini-Game Land's apples, in a 17:9 window, were cut off at 16:9's edges. Any
+// scissor the game sets itself while it draws is still aligned to the window's edges.
 static void reach_start(uint8_t* rdram, gpr gfx) {
     sprite_reaching = true;
-    sprite_reach = reach_past_4x3();
+    const int32_t reach = reach_past_4x3();
+    sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
     GfxCommand commands[6];
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
@@ -2586,7 +2593,8 @@ static void lift_end(uint8_t* rdram, gpr gfx) {
     close_emit(rdram, gfx, commands, 3);
 }
 
-// Where the window's left and right edges are in the x of the sprite being drawn: 0 and 320 but for one reaching past 4:3.
+// Where the game cuts the sprite being drawn, in its x: 0 and 320 but for one reaching past 4:3, REACH_SPARE past the
+// window's left and right edges.
 extern "C" float mp_hud_sprite_left(uint8_t* rdram) {
     if (!sprite_reaching) {
         return 0.0f;
