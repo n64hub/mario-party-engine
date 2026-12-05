@@ -148,10 +148,18 @@
 // at most three times in a frame, and is put back from four or five times bigger; no other part there shrank to under
 // half its size in a frame.
 //
-// And a part drawn at its own matrix (new, mirrored, turned far, blinking or shrunk) draws every other part at the
-// same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
-// frame, those tagged before it (their group rewritten in the list) and after it: what the game draws as one thing in
-// two models stays in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
+// Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
+// as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
+// where the game drew it before the eye and then past it. Bobsled Run's course has banks of mist the camera goes
+// through, a few models below and ahead of the eye that come 80 units nearer each frame and are put back far ahead as
+// they pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between
+// filled the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out
+// of the view in the frame between, as it is in the frame after.
+//
+// And a part drawn at its own matrix (new, mirrored, turned far, blinking, shrunk or past the eye) draws every other
+// part at the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too,
+// in that frame, those tagged before it (their group rewritten in the list) and after it: what the game draws as one
+// thing in two models stays in one piece. The setup's star, turned face on, swaps its back for the BONUS dial, another model, put there at the
 // front's turn plus half a turn; the dial was drawn at its own turn and the front between its two, 12 degrees apart,
 // and the frame between showed a second outline and the dial's pink rim.
 // But a part new to a model drawn in the frame before is drawn at its own matrix alone: the model showed a part it
@@ -950,8 +958,8 @@ namespace {
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
     // eye or more since the frame before, back to its place of the frame before that, or it shrank to a third of its
-    // size or less since the frame before (the header says how). Whether it turned at all since the frame before goes in
-    // turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
+    // size or less since the frame before, or it passed the eye (the header says how). Whether it turned at all since
+    // the frame before goes in turned, whether it turned more than 75 degrees, going on with its turn, in went_on,
     // whether it moved 5 units or more since the frame before in moved, and whether it jumped (the header says how) in
     // jumped.
     // IDs not drawn for a second are forgotten.
@@ -975,6 +983,7 @@ namespace {
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
         bool blinked = false;
+        bool passed = false;
         if (it != seen.end()) {
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
@@ -1010,6 +1019,7 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
+            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1025,7 +1035,8 @@ namespace {
             }
         }
         bool shrank = paired && ((now.size * SHRANK) <= it->second.pose.size);
-        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !shrank);
+        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !shrank &&
+                                                !passed);
         seen[id] = next;
         return same && (now.sign != 0);
     }
