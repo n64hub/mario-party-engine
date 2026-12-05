@@ -512,18 +512,46 @@ extern "C" gpr mp_wipe_shape_scale(uint8_t* rdram, gpr scale) {
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+static int diag_tris = 0;
+static gpr diag_branch = 0;
 static void diag_walk(uint8_t* rdram, gpr at, gpr end, int depth) {
     for (int n = 0; (n < 20000) && (at != end); n++, at += 8) {
         uint32_t w0 = (uint32_t)MEM_W(0, at);
         uint32_t w1 = (uint32_t)MEM_W(4, at);
         uint32_t op = w0 >> 24;
         if (op == 0xDF) {
-            return;
+            fprintf(stderr, "DIAG dl %d %08X: DF (tris %d)\n", depth, (uint32_t)at, diag_tris);
+            diag_tris = 0;
+            if (depth > 0) {
+                return;
+            }
+            continue;
         }
-        bool show = (op == 0xED) || (op == 0xE4) || (op == 0xE5) || (op == 0xF6) || (op == 0xF7) || (op == 0xDC) ||
+        if (((w0 == 0xE0525464u) || (w0 == 0x00525464u)) && (((w1 >> 28) == 3) || ((w1 >> 28) == 4))) {
+            fprintf(stderr, "DIAG dl %d %08X: %08X %08X  ex %s (tris %d)\n", depth, (uint32_t)at, w0, w1,
+                    ((w1 >> 28) == 3) ? "call" : "branch", diag_tris);
+            diag_tris = 0;
+            if (depth < 6) {
+                diag_walk(rdram, (gpr)(int32_t)((w1 & 0x0FFFFFFFu) | 0x80000000u), 0, depth + 1);
+            }
+            if ((w1 >> 28) == 4) {
+                return;
+            }
+            continue;
+        }
+        if ((op == 0x05) || (op == 0x06) || (op == 0x07)) {
+            diag_tris++;
+        }
+        bool show = (op == 0xDA) || (op == 0xED) || (op == 0xE4) || (op == 0xE5) || (op == 0xF6) || (op == 0xF7) || (op == 0xDC) ||
                     (op == 0x64) || (op == 0xDE) || (op == 0xFF) || (op == 0xF8) || (op == 0xFE);
+        static int diag_raw = 0;
+        if (!show && (diag_raw < 8000) && (op != 0x05) && (op != 0x06) && (op != 0x07)) {
+            diag_raw++;
+            fprintf(stderr, "DIAG raw %d %08X: %08X %08X\n", depth, (uint32_t)at, w0, w1);
+        }
         if (show) {
-            fprintf(stderr, "DIAG dl %d %08X: %08X %08X", depth, (uint32_t)at, w0, w1);
+            fprintf(stderr, "DIAG dl %d %08X: %08X %08X (tris %d)", depth, (uint32_t)at, w0, w1, diag_tris);
+            diag_tris = 0;
             if ((op == 0xE4) || (op == 0xF6) || (op == 0xED)) {
                 fprintf(stderr, "  (%.2f,%.2f)-(%.2f,%.2f)", ((op == 0xED) ? ((w0 >> 12) & 0xFFF) : ((w1 >> 12) & 0xFFF)) / 4.0,
                         ((op == 0xED) ? (w0 & 0xFFF) : (w1 & 0xFFF)) / 4.0,
@@ -543,6 +571,7 @@ static void diag_walk(uint8_t* rdram, gpr at, gpr end, int depth) {
             at += 8;  // its texture words (F3DEX2: E1 and F1 follow)
             at += 8;
         }
+        if ((op == 0xDE) && (depth == 0) && ((w0 >> 16) & 1)) { diag_branch = (gpr)(int32_t)w1; }
         if ((op == 0xDE) && ((w1 >> 24) == 0x80) && (depth < 4)) {
             diag_walk(rdram, (gpr)(int32_t)w1, 0, depth + 1);
             if ((w0 >> 16) & 1) {
@@ -573,6 +602,14 @@ static void diag_frame(uint8_t* rdram, gpr at) {
     fprintf(stderr, "DIAG frame list %08X to %08X\n", (uint32_t)start, (uint32_t)at);
     if (start != 0) {
         diag_walk(rdram, start, at, 0);
+        for (gpr p = diag_branch; (p != 0) && (p < at); p += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, p);
+            uint32_t w1 = (uint32_t)MEM_W(4, p);
+            uint32_t o = w0 >> 24;
+            if ((o != 0xE4) && (o != 0xE1) && (o != 0xF1) && (o != 0x05) && (o != 0x06) && (o != 0x07)) {
+                fprintf(stderr, "DIAG lin %08X: %08X %08X\n", (uint32_t)p, w0, w1);
+            }
+        }
     }
 }
 
