@@ -444,6 +444,9 @@ namespace {
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
     gpr part_start = 0;
+    // The frame's display list and its length in bytes, as mp_model_push was given them, for banner_nearer.
+    gpr part_list = 0;
+    int32_t part_list_bytes = 0;
 
     // A part's matrix's axes (its first three rows, each made 1 long, or 0) and its determinant's sign (0 where it
     // collapses what it draws).
@@ -1350,6 +1353,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     part_start = at;
+    part_list = list;
+    part_list_bytes = list_bytes;
     through_matrix = 0;
     bool loaded_before = course_load.valid;
     course_load.valid = false;
@@ -1939,7 +1944,152 @@ namespace {
     }
 }
 
+// Mario Party 2's Filet Relay has a banner over its igloo's door, a quad strip with ropes at its top corners. The
+// igloo's list draws the face around the door and then the banner, on the same plane (their depths a float's rounding
+// apart). The N64 draws a pixel nearer than what is there by its depth's slope (dz), so the later banner always wins
+// over the face: the banner whole, with its bowed top and the ropes' ends. RT64 draws only what is strictly nearer, so
+// which of the two wins depends on that rounding, a little different each frame: the banner's top cut straight and
+// the ropes gone, the cut jumping from one frame to the next, and at a high resolution more so
+// (n64hub/mario-party-2-recomp#202). So the banner is drawn at a projection that puts it BANNER_NEARER nearer: the
+// game's own, but for its depth's column (as the Crane Game's shadow above). Its list is not one of its own, so the
+// part's call to the igloo's list calls a copy of it made in the frame's display list instead: the igloo's commands
+// up to the banner, then the banner's own in the igloo's list (to its end) at that projection, pushed and popped
+// around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
+// model loads them) and the banner's commands below.
+namespace {
+    // Each offset from the banner's first command, its gDPSetTextureImage (whose address is the model's).
+    constexpr Words IGLOO_BANNER[] = {
+        { 0x000, 0xFD100000, 0 },          { 0x068, 0x01010020, 0x010033D0 }, { 0x070, 0x07000204, 0x00000406 },
+        { 0x078, 0x07080A0C, 0x00080C0E }, { 0x080, 0x07101214, 0x00101416 }, { 0x088, 0x07181016, 0x0018161A },
+        { 0x090, 0x071C181A, 0x001C1A1E }, { 0x098, 0xD9FFFFFF, 0x00020000 }, { 0x0A0, 0xDF000000, 0x00000000 },
+    };
+    // The face's three vertex loads before it.
+    constexpr Words IGLOO_FACE[] = {
+        { 0x150, 0x0101D03A, 0x01002F60 }, { 0x0A0, 0x01020040, 0x01003130 }, { 0x048, 0x0100A014, 0x01003330 },
+    };
+    constexpr uint32_t BANNER_VERTICES = 0x068;
+    constexpr uint32_t BANNER_BYTES = 0x0A8;
+    // How far into the igloo's list the banner is looked for, in commands.
+    constexpr uint32_t IGLOO_COMMANDS = 128;
+    // Commands the copy takes after the igloo's: gEXEnable, the push, the load (2), the banner's call, the pop and the
+    // end; and the branch past the copy and the projection's floats (8).
+    constexpr int32_t BANNER_COMMANDS = 7 + 1 + 8;
+    // How much nearer the banner is put, in the projection's depth (-1 to 1): at the igloo, 200 away, a sixth of a unit.
+    constexpr float BANNER_NEARER = 1.0f / 32768.0f;
+
+    // Where the igloo's banner starts in the list at `list`, or 0.
+    uint32_t igloo_banner(uint8_t* rdram, uint32_t list) {
+        for (uint32_t i = 0; i < IGLOO_COMMANDS; i++) {
+            uint32_t at = list + 8 * i;
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)at);
+            if ((word0 >> 24) == 0xDF) {
+                return 0;
+            }
+            if ((word0 != IGLOO_BANNER[1].word0) || ((uint32_t)MEM_W(4, (gpr)(int32_t)at) != IGLOO_BANNER[1].word1) ||
+                (at < list + BANNER_VERTICES + IGLOO_FACE[0].offset)) {
+                continue;
+            }
+            uint32_t banner = at - BANNER_VERTICES;
+            for (const Words& command : IGLOO_BANNER) {
+                gpr c = (gpr)(int32_t)(banner + command.offset);
+                if (((uint32_t)MEM_W(0, c) != command.word0) ||
+                    ((command.word1 != 0) && ((uint32_t)MEM_W(4, c) != command.word1))) {
+                    return 0;
+                }
+            }
+            for (const Words& command : IGLOO_FACE) {
+                gpr c = (gpr)(int32_t)(banner - command.offset);
+                if (((uint32_t)MEM_W(0, c) != command.word0) || ((uint32_t)MEM_W(4, c) != command.word1)) {
+                    return 0;
+                }
+            }
+            return banner;
+        }
+        return 0;
+    }
+
+    // The part's call to the igloo's list, from `from` to *gfx, made a call to its copy as above, at *gfx.
+    void banner_nearer(uint8_t* rdram, gpr from, gpr gfx, gpr list, int32_t list_bytes) {
+        uint32_t start = (uint32_t)from, end = (uint32_t)MEM_W(0, gfx);
+        if (!kseg0(start, 0) || !kseg0(end, 0) || (end <= start) || ((end - start) > PART_BYTES) ||
+            ((uint32_t)list > start)) {
+            return;
+        }
+        gpr call = 0;
+        uint32_t igloo = 0, banner = 0;
+        for (uint32_t c = start; c < end; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 == G_DL) && kseg0(word1, IGLOO_COMMANDS * 8 + BANNER_BYTES) &&
+                ((banner = igloo_banner(rdram, word1)) != 0)) {
+                call = (gpr)(int32_t)c;
+                igloo = word1;
+                break;
+            }
+        }
+        if (call == 0) {
+            return;
+        }
+        int32_t head = (int32_t)(banner - igloo) / 8;
+        if (((int32_t)(list + list_bytes - end) - (head + BANNER_COMMANDS) * 8) < (list_bytes / 4)) {
+            return;
+        }
+        // The projection the part is drawn at: the last loaded before it, a physical address (as RT64 reads it).
+        uint32_t projection = 0;
+        for (uint32_t c = start; (c >= (uint32_t)list + 8) && (projection == 0);) {
+            c -= 8;
+            if ((uint32_t)MEM_W(0, (gpr)(int32_t)c) == G_MTX_PROJECTION_LOAD) {
+                projection = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            }
+        }
+        if ((projection == 0) || (projection >= 0x01000000u) || ((projection & 7) != 0)) {
+            return;
+        }
+        gpr matrix = (gpr)(int32_t)(0x80000000u | projection);
+        float elements[16];
+        for (int i = 0; i < 16; i++) {
+            elements[i] = element(rdram, matrix, i);
+        }
+        // A point v goes to v P (a row vector): its depth, z / w, made z / w - BANNER_NEARER.
+        for (int r = 0; r < 4; r++) {
+            elements[r * 4 + 2] -= BANNER_NEARER * elements[r * 4 + 3];
+        }
+        uint32_t copy = end + 8;
+        uint32_t floats = copy + (head + 7) * 8;
+        gpr at = (gpr)(int32_t)end;
+        auto put = [&](uint32_t word0, uint32_t word1) {
+            MEM_W(0, at) = (int32_t)word0;
+            MEM_W(4, at) = (int32_t)word1;
+            at += 8;
+        };
+        put(G_DL_BRANCH, floats + 8 * 8);
+        for (int32_t i = 0; i < head; i++) {
+            gpr c = (gpr)(int32_t)(igloo + 8 * i);
+            put((uint32_t)MEM_W(0, c), (uint32_t)MEM_W(4, c));
+        }
+        GfxCommand commands[4];
+        gEXEnable(&commands[0]);
+        gEXPushProjectionMatrix(&commands[1]);
+        gEXMatrixFloat(&commands[2], floats, PROJECTION_LOAD);
+        for (int i = 0; i < 4; i++) {
+            put(commands[i].values.word0, commands[i].values.word1);
+        }
+        put(G_DL, banner);
+        gEXPopProjectionMatrix(&commands[0]);
+        put(commands[0].values.word0, commands[0].values.word1);
+        put(0xDF000000u, 0);
+        for (int i = 0; i < 8; i++) {
+            uint32_t word0, word1;
+            std::memcpy(&word0, &elements[i * 2], 4);
+            std::memcpy(&word1, &elements[i * 2 + 1], 4);
+            put(word0, word1);
+        }
+        MEM_W(4, call) = (int32_t)copy;
+        MEM_W(0, gfx) = (int32_t)at;
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
+    banner_nearer(rdram, part_start, gfx, part_list, part_list_bytes);
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
     part_start = 0;
