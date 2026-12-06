@@ -24,7 +24,9 @@ s32 camera_view_wipe(u16 origins[2], s32 edges[4]);
 void camera_view_span(Gfx** gfx);
 // Where the last camera's scissor is a sideways wipe's, a list of the game's own that sets what RT64 counts as a new
 // projection (the clip ratio), the triangle again after it, and the display list's end: for a game whose code ends the
-// camera's list with a call of that list after the scissor, which follows these and is never read.
+// camera's list with a call of that list after the scissor, which follows these and is never read. Where it is any
+// other widened camera's, the list, a triangle of no area by the screen's middle, so that a task that calls the
+// camera's list and draws its 3D only past 4:3 is still drawn, and the end.
 void camera_view_span_after(Gfx** gfx, Gfx* list);
 // The camera's viewport, perspective normalization and projection, as the game sets them, with a widened camera's
 // viewport kept in the middle. The modelview is the game's own, after this. camera is the game's index of the camera.
