@@ -1965,7 +1965,7 @@ namespace {
     };
     // The face's three vertex loads before it.
     constexpr Words IGLOO_FACE[] = {
-        { 0x150, 0x0101D03A, 0x01002F60 }, { 0x0A0, 0x01020040, 0x01003130 }, { 0x048, 0x0100A014, 0x01003330 },
+        { 0x0E8, 0x0101D03A, 0x01002F60 }, { 0x098, 0x01020040, 0x01003130 }, { 0x048, 0x0100A014, 0x01003330 },
     };
     constexpr uint32_t BANNER_VERTICES = 0x068;
     constexpr uint32_t BANNER_BYTES = 0x0A8;
@@ -2033,7 +2033,8 @@ namespace {
         if (((int32_t)(list + list_bytes - end) - (head + BANNER_COMMANDS) * 8) < (list_bytes / 4)) {
             return;
         }
-        // The projection the part is drawn at: the last loaded before it, a physical address (as RT64 reads it).
+        // The projection the part is drawn at: the last loaded before it. Its address is segment 0's, as RT64 reads it (its
+        // low 24 bits): Mario Party 2's are KSEG0's, past the N64's 8 MB, where the recomp's memory goes on.
         uint32_t projection = 0;
         for (uint32_t c = start; (c >= (uint32_t)list + 8) && (projection == 0);) {
             c -= 8;
@@ -2041,10 +2042,10 @@ namespace {
                 projection = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
             }
         }
-        if ((projection == 0) || (projection >= 0x01000000u) || ((projection & 7) != 0)) {
+        if ((projection == 0) || ((projection & 0x0F000000u) != 0) || ((projection & 7) != 0)) {
             return;
         }
-        gpr matrix = (gpr)(int32_t)(0x80000000u | projection);
+        gpr matrix = (gpr)(int32_t)(0x80000000u | (projection & 0x00FFFFFFu));
         float elements[16];
         for (int i = 0; i < 16; i++) {
             elements[i] = element(rdram, matrix, i);
