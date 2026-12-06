@@ -266,9 +266,31 @@
 // frame between drew the lid at its new place and the body partway, the sky showing through a gap 3 rows high between
 // them at 1440x1080.
 //
+// A part the game puts back along its way, again and again, is drawn partway from a stand-in. Mario Party 2's Cake
+// Factory runs its two conveyor belts as four parts, each stepping about 4 units a frame along its belt and put back 44
+// units every 12 frames, a stripe's length, so the stripes seem to run on (later 6 units a frame, put back every 8,
+// then every 6 and 5 as the minigame speeds up). RT64 pairs the part with its own place of the frame before, 44 units
+// off: put at its new place (it moved 10 times its step), the frame between drew the belt a step on, and the frame
+// after held it; interpolated outright (where most of the camera's parts seemed to turn, as they do there frame to
+// frame), the frame between swept it 22 units back, halfway. Either way the belt stepped every 12 frames where it ran
+// smoothly otherwise (n64hub/mario-party-2-recomp#199). So a part that moved 5 units or more against its step of the
+// frame before, and more than twice as far, was put back by its move less that step (48 units there); from the frame
+// after that, until 150 frames pass without it put back again, it has a stand-in each frame: its matrix moved on by
+// that, loaded under an ID of its own with one vertex, which RT64 makes a transform of, drawing nothing. Where it is
+// put back by about as much again (within a quarter) and its stand-in was drawn in the frame before, it is drawn in the
+// stand-in's group, interpolated, so the frame between draws it partway from where the stand-in stood, a step behind,
+// and its own ID is loaded at its matrix, drawing nothing, so the frame after pairs it as itself. The belts' put-backs
+// are 4 to 11 times as far as their step, a ball bouncing back about as far: drawn from a stand-in, the frame between
+// would draw it past where it turned. And the frame after a put-back moves against its step too, but a quarter of it or
+// less. On the same play of the minigame (16:9, 533x300, 896 game frames of the belts running), 60 and 61 of the frames
+// shown swept the upper and the lower belts back, and 7 held the belts alone while the rest of the picture moved;
+// after, none, and the belts held only where the whole picture did (the host showing a game frame's second frame as its
+// first, 28 times, 67 before).
+//
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
-// commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
-// pair as before, so the tags never take the room the game draws the rest of its frame in.
+// commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
+// is left untagged, for RT64 to pair as before, so the tags never take the room the game draws the rest of its frame
+// in.
 
 #include <cmath>
 #include <cstring>
@@ -434,6 +456,9 @@ namespace {
     // A load of one vertex into the first (gSPVertex, F3DEX2), and gDPNoOp.
     constexpr uint32_t ONE_VERTEX = 0x01001002;
     constexpr uint32_t NOOP = 0x00000000;
+    // gSPDisplayList and gSPBranchList (F3DEX2).
+    constexpr uint32_t G_DL = 0xDE000000;
+    constexpr uint32_t G_DL_BRANCH = 0xDE010000;
     // Commands a part's ID's load takes: its group (two), the matrix, the vertex and the pop; and a gEXEnable first.
     constexpr int32_t LOAD_BYTES = 5 * 8;
     // Each place in the queue's ID, 0 for an untagged part.
@@ -557,6 +582,8 @@ namespace {
         float rows[9];
         uint8_t agains;
         gpr again[AGAINS];
+        // The stand-in's ID it is drawn in (put back, the header says how), or 0.
+        uint32_t wrap_id;
     };
     constexpr size_t PLACED = 512;
     Placed placed[PLACED];
@@ -583,6 +610,25 @@ namespace {
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
+    // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
+    // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
+    // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
+    struct Wrap {
+        uint32_t id;
+        float back[3];
+        int32_t wrapped;
+        int32_t stood;
+    };
+    constexpr int32_t WRAPS = 16;
+    Wrap wraps[WRAPS];
+    constexpr uint32_t WRAP_ID_BASE = 0x01000000;
+    // How long a part is kept as put back, not put back again: 5 seconds of the game's 30 frames.
+    constexpr int32_t WRAP_KEPT = 150;
+    // How far a move back may lie from the one before, at most, to be the same: a quarter of that one.
+    constexpr float WRAP_SAME = 0.25f;
+    // A stand-in's commands: its gEXEnable and group (three), a branch past its matrix (eight commands of floats), the
+    // matrix's load (two), one vertex and the pop; more than the part's own ID's load (wrap_tag) takes.
+    constexpr int32_t STAND_IN_BYTES = 16 * 8;
 
     // Whether a part is drawn interpolated: kept, and where it seemed to blink, its camera flew (most of its parts
     // flew).
@@ -1272,11 +1318,18 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 }
 
 // A part's group (above) written again, and those of its draws again with it.
+// A part in its stand-in's group (put back, the header says how) is drawn partway from the stand-in however its camera
+// turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     uint8_t position = position_of(keep, turned, p.jumped);
-    group(rdram, p.group, p.id, keep, position);
+    if (p.wrap_id != 0) {
+        group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
+    }
+    else {
+        group(rdram, p.group, p.id, keep, position);
+    }
     for (int i = 0; i < p.agains; i++) {
-        group(rdram, p.again[i], p.id | AGAIN_ID, keep, position);
+        group(rdram, p.again[i], p.id | AGAIN_ID, keep, (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position);
     }
 }
 
@@ -1344,6 +1397,117 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
         at += 24;
     }
     return at;
+}
+
+// A part put back along its way (the header says how): where the game put it back by about the move it was put back
+// by the time before, and its stand-in was drawn in the frame before, the part's own ID loaded at its matrix, drawing
+// nothing, and the part to be drawn in its stand-in's group (here.wrap_id); otherwise its stand-in, where it was put
+// back before, drawn at its matrix moved on by that move: its group, the matrix's floats in the list (branched past),
+// gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
+// was drawn in the two frames before, `was_step` its step of the frame before then. Nothing where the list hasn't room.
+static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
+                    int32_t frame, gpr list, int32_t list_bytes) {
+    here.wrap_id = 0;
+    float step[3] = {};
+    float back[3] = {};
+    float along = 0.0f;
+    float length = 0.0f;
+    float was_length = 0.0f;
+    for (int c = 0; steady && (c < 3); c++) {
+        step[c] = here.origin[c] - here.was[c];
+        back[c] = step[c] - was_step[c];
+        along += step[c] * was_step[c];
+        length += step[c] * step[c];
+        was_length += was_step[c] * was_step[c];
+    }
+    // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far (the header
+    // says why).
+    const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    int32_t index = -1;
+    int32_t free = -1;
+    for (int32_t i = 0; i < WRAPS; i++) {
+        const bool kept_now = (wraps[i].id != 0) && ((frame - wraps[i].wrapped) <= WRAP_KEPT) && (wraps[i].wrapped <= frame);
+        if (kept_now && (wraps[i].id == here.id)) {
+            index = i;
+        }
+        else if (!kept_now && (free < 0)) {
+            free = i;
+        }
+    }
+    const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
+    if (put_back && (index >= 0)) {
+        Wrap& w = wraps[index];
+        float off = 0.0f;
+        float size = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            off += (back[c] - w.back[c]) * (back[c] - w.back[c]);
+            size += w.back[c] * w.back[c];
+        }
+        const bool same = off <= (WRAP_SAME * WRAP_SAME * size);
+        const bool stood = (w.stood == frame - 1);
+        std::memcpy(w.back, back, sizeof(back));
+        w.wrapped = frame;
+        if (same && stood && kept && room) {
+            GfxCommand enable;
+            gEXEnable(&enable);
+            MEM_W(0, at) = enable.values.word0;
+            MEM_W(4, at) = enable.values.word1;
+            at += 8;
+            group(rdram, at, here.id, false, G_EX_COMPONENT_SKIP);
+            at += 16;
+            GfxCommand pop;
+            gEXPopMatrixGroup(&pop, MODELVIEW);
+            uint32_t words[6] = { (G_MTX_COMMAND << 24) | (((64 - 1) / 8) << 19) | MTX_MODELVIEW_LOAD, (uint32_t)mtx,
+                                  ONE_VERTEX, (uint32_t)mtx, pop.values.word0, pop.values.word1 };
+            for (int i = 0; i < 6; i++) {
+                MEM_W(i * 4, at) = words[i];
+            }
+            at += 24;
+            here.wrap_id = WRAP_ID_BASE | (uint32_t)index;
+            return at;
+        }
+    }
+    else if (put_back) {
+        if (free < 0) {
+            return at;
+        }
+        index = free;
+        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2 };
+    }
+    if ((index < 0) || !room) {
+        return at;
+    }
+    Wrap& w = wraps[index];
+    float elements[16];
+    for (int i = 0; i < 16; i++) {
+        elements[i] = element(rdram, mtx, i);
+    }
+    for (int c = 0; c < 3; c++) {
+        elements[12 + c] += w.back[c];
+    }
+    GfxCommand commands[STAND_IN_BYTES / 8];
+    gEXEnable(&commands[0]);
+    uint32_t floats = (uint32_t)at + 4 * 8;
+    commands[3].values.word0 = G_DL_BRANCH;
+    commands[3].values.word1 = floats + 8 * 8;
+    for (int i = 0; i < 8; i++) {
+        std::memcpy(&commands[4 + i].values.word0, &elements[i * 2], 4);
+        std::memcpy(&commands[4 + i].values.word1, &elements[i * 2 + 1], 4);
+    }
+    gEXMatrixFloat(&commands[12], floats, MTX_MODELVIEW_LOAD);
+    commands[14].values.word0 = ONE_VERTEX;
+    commands[14].values.word1 = floats;
+    gEXPopMatrixGroup(&commands[15], MODELVIEW);
+    for (int i = 0; i < STAND_IN_BYTES / 8; i++) {
+        if ((i == 1) || (i == 2)) {
+            continue;
+        }
+        MEM_W(i * 8, at) = commands[i].values.word0;
+        MEM_W(i * 8 + 4, at) = commands[i].values.word1;
+    }
+    group(rdram, at + 8, WRAP_ID_BASE | (uint32_t)index, false, G_EX_COMPONENT_SKIP);
+    w.stood = frame;
+    return at + STAND_IN_BYTES;
 }
 
 extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
@@ -1516,6 +1680,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
         std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
     }
+    // Its step of the frame before, where it was drawn in the two frames before, for a part put back (wrap_tag).
+    const bool steady = here.stepped && (last_seen->second.before_frame == frame - 2);
+    float was_step[3] = {};
+    for (int c = 0; steady && (c < 3); c++) {
+        was_step[c] = last_seen->second.origin[c] - last_seen->second.before[c];
+    }
     bool paired = false;
     bool turned = false;
     bool went_on = false;
@@ -1556,6 +1726,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.agains = 0;
     here.doubt = false;
     here.jumped = jumped;
+    here.wrap_id = 0;
     here.own = (now.sign != 0) && (!keep || !paired);
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
     const bool model_before = model_drawn_before(id, frame);
@@ -1639,15 +1810,23 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
     }
 
+    here.keep = keep;
+    const bool kept = drawn_kept(here, camera);
+    if (!here.course) {
+        at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
+    }
     GfxCommand enable;
     gEXEnable(&enable);
     MEM_W(0, at) = enable.values.word0;
     MEM_W(4, at) = enable.values.word1;
     at += 8;
     here.group = at;
-    here.keep = keep;
-    const bool kept = drawn_kept(here, camera);
-    group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped));
+    if (here.wrap_id != 0) {
+        group(rdram, at, here.wrap_id, kept, position_of(kept, STILL, STILL));
+    }
+    else {
+        group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped));
+    }
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
@@ -1829,9 +2008,7 @@ namespace {
         { 0x160, 0xDF000000, 0x00000000 },
     };
     constexpr uint32_t PIPE_SHADOW_BYTES = 0x168;
-    // gbi.h's (F3DEX2's) commands, and render mode bits, the draw is made of.
-    constexpr uint32_t G_DL = 0xDE000000;
-    constexpr uint32_t G_DL_BRANCH = 0xDE010000;
+    // gbi.h's (F3DEX2's) commands, and render mode bits, the draw is made of (and its calls, above).
     constexpr uint32_t SET_RENDER_MODE_WORD = 0xE200001C;
     constexpr uint32_t G_MTX_PROJECTION_LOAD = 0xDA380007;
     constexpr uint32_t ZMODE_MASK = 0x0C00;
@@ -2007,7 +2184,8 @@ namespace {
             at += 8;
             p.again[p.agains++] = at;
             const bool kept = drawn_kept(p, camera_of(p.id));
-            group(rdram, at, id, kept, position_of(kept, turning_camera[camera_of(p.id)], p.jumped));
+            group(rdram, at, id, kept,
+                  (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position_of(kept, turning_camera[camera_of(p.id)], p.jumped));
             at += 16;
             again_pushed = true;
             return at;
