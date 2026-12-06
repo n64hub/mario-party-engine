@@ -162,6 +162,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last frames interpolated from the one
   before (RecompFrontend's `set_newest_frame_first`). From the game's read of the controllers to the present, a
   median of 14 ms in each game's minigames on a 60 Hz display; Original keeps the console's waits, 20-53 ms.
+- `src/texture_filter.cpp`: Nearest as the default of RecompFrontend's Texture Filtering (on every recomp's Graphics
+  tab, Original by default there): every texture drawn sharp, its pixels square, 3D models' too. A settings file
+  from a build that saved every option, Original among them, is read as Nearest until its next save.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
@@ -184,11 +187,12 @@ Anything else the games share comes here when a change needs it in more than one
 
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
-  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/launcher_background.cpp` and
+  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
   `src/crash_trace.cpp` and `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
-  General tab (`mp_board_options::add`) and Input Lag to its Graphics tab (`mp_input_lag::add`), and its
+  General tab (`mp_board_options::add`), makes Nearest its Graphics tab's Texture Filtering default
+  (`mp_texture_filter::default_nearest`) and adds Input Lag to that tab (`mp_input_lag::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
 - `patches/Makefile` compiles `lib/mario-party-engine/patches/*.c` with the game's own patches, against the game's
