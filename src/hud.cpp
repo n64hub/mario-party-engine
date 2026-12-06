@@ -53,6 +53,9 @@
 //   clouds, ten tiles of one picture from 8 past the screen's left edge to 8 short of its right, its teams' icons
 //   and its finish post over it. There a piece is also drawn to the screen's right edge from less than BAR_GAP short
 //   of it, so the strip reaches the window's right edge as it reaches its left.
+//   mp_hud_bar_floats is mp_hud_bar_float with several pieces, read as mp_hud_bar reads them: Mario Party 2's
+//   Bobsled Run, its tiles from the screen's left edge to 8 short of its right and its finish line, a picture of its
+//   own between them.
 // - mp_hud_group_killed where the sprite manager kills a group (HuSprGrpKill), and mp_hud_reset where it starts again
 //   with no groups (its init, which forgets them without killing them), so a group the board's panels or hands, a
 //   message or a corner HUD used is forgotten when it is freed, before the memory goes to another group.
@@ -437,7 +440,8 @@ namespace {
     constexpr int FLOAT_SPRITE_Y = 0x08;
     constexpr int FLOAT_SPRITE_SCALE_X = 0x18;
     constexpr int FLOAT_SPRITE_DATA = 0x84;
-    // How many of a bar's pieces are kept: Bobsled Run's has two, its tiles and its finish post.
+    // How many of a bar's pieces are kept: Bobsled Run's has two, its tiles and its finish post (Mario Party 2's, its
+    // tiles and its finish line).
     constexpr int BAR_PIECES = 4;
     // How far in from the screen's left edge a piece of the bar may start and still be drawn from it: a tile's width.
     constexpr int BAR_GAP = 16;
@@ -1131,6 +1135,20 @@ extern "C" void mp_hud_bar_float(uint8_t* rdram, int32_t id, gpr basic, gpr grou
     bar_bottom = bottom;
     bar_float = true;
     bar_piece(rdram, 0, (int16_t)id, basic, groups, members, FLOAT_SPRITE_DATA);
+}
+
+// mp_hud_bar_floats(ids, count, basic, groups, members, top, bottom): mp_hud_bar_float with count pieces, their basic
+// sprites' indexes s16s at ids, as mp_hud_bar reads them: Mario Party 2's Bobsled Run's progress bar between its two
+// views, nineteen tiles of one picture and its finish line, a picture of its own, its racers' icons and its flag over it.
+extern "C" void mp_hud_bar_floats(uint8_t* rdram, gpr ids, int32_t count, gpr basic, gpr groups, int32_t members,
+                                  int32_t top, int32_t bottom) {
+    std::memset(bar, 0, sizeof(bar));
+    bar_top = top;
+    bar_bottom = bottom;
+    bar_float = true;
+    for (int32_t i = 0; (i < count) && (i < BAR_PIECES); i++) {
+        bar_piece(rdram, i, (int16_t)MEM_H(i * 2, ids), basic, groups, members, FLOAT_SPRITE_DATA);
+    }
 }
 
 extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
