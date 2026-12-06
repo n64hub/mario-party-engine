@@ -50,7 +50,7 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`).
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
   drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
-  bar between its two views) is stretched over the window from edge to edge, its racers' icons, start and finish going
+  bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
@@ -169,6 +169,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   abort prints a `Crash:` line to stderr with the signal, the address and the thread, then the native stack's frames
   (module and offset, for `addr2line` on the same build's binary), and dies of the same signal. It installs itself
   as the program starts; a game only compiles it. Nothing happens on Windows or in a browser.
+- `src/crash_report.cpp`: a crash's report in a Windows build. A fault, an abort, an uncaught C++ exception or a bad
+  argument to the C runtime writes `crash-<time>.txt` (the game and version, Windows's build, the exception, the
+  faulting module and offset, the thread, and its native stack as module+offset) and `crash-<time>.dmp` (a minidump
+  for WinDbg or Visual Studio with the release's .pdb) into the folder the game names, shows a box naming both files,
+  and ends the game. Without it a Windows build froze for a few seconds and closed with no word. A game calls
+  `mp_crash_report::install(folder, "<name> v<version>")` once in its main, as soon as it knows its config folder.
+  Nothing happens outside Windows.
 - `tools/gen_syms.py`: writes a game's `syms/` (the symbols N64Recomp reads) from its decompilation's ELF; the game's
   `tools/gen_syms.sh` runs it.
 
@@ -178,9 +185,10 @@ Anything else the games share comes here when a change needs it in more than one
 
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
-  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp` and
-  `src/crash_trace.cpp` into
-  the game, with RT64's `include/` on its path. The game's `src/game/config.cpp` adds the board's options to its
+  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
+  `src/crash_trace.cpp` and `src/crash_report.cpp` into
+  the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
+  config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`), makes Nearest its Graphics tab's Texture Filtering default
   (`mp_texture_filter::default_nearest`) and adds Input Lag to that tab (`mp_input_lag::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
