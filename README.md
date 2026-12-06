@@ -50,7 +50,7 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`).
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
   drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
-  bar between its two views) is stretched over the window from edge to edge, its racers' icons, start and finish going
+  bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
