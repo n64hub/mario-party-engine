@@ -161,7 +161,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   before (RecompFrontend's `set_newest_frame_first`). From the game's read of the controllers to the present, a
   median of 14 ms in each game's minigames on a 60 Hz display; Original keeps the console's waits, 20-53 ms.
 - `src/texture_filter.cpp`: Nearest as the default of RecompFrontend's Texture Filtering (on every recomp's Graphics
-  tab, Original by default there): every texture drawn sharp, its pixels square, 3D models' too.
+  tab, Original by default there): every texture drawn sharp, its pixels square, 3D models' too. A settings file
+  from a build that saved every option, Original among them, is read as Nearest until its next save.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
