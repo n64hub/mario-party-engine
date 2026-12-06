@@ -149,6 +149,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   that stretches a reach the game sized for 4:3 (Mario Party 3's Cheep Cheep Chase, its course pieces and props).
 - `docs/mods.md`: installing and making a mod for the three games' desktop builds, what each game gives a mod, and
   an example.
+- `docs/mouse_keyboard.md`: what playing the three games with a mouse and keyboard would take (none of it built
+  yet): how input reaches them today, the ways a mouse could drive a minigame, which minigames need one, and the work.
 - `src/board_options.cpp`: the board's two options on the General tab, Board Movement and Map Scrolling, each
   Original (as on the console, the default) or Fast: their names, values and wording, the same in every game, and what
   a game's hooks ask of them. Fast board movement walks from space to space in half the time, Fast map scrolling moves
