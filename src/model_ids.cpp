@@ -182,6 +182,15 @@
 // pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between filled
 // the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out of the
 // view in the frame between, as it is in the frame after.
+// That is, a part that came at the eye: its step came nearer the eye than two and a half times how far it came along
+// the line of sight in it. A part the camera goes by, off to the side of its way, crosses the eye's plane too, and
+// drawn at its place of the frame after while the parts beside it are drawn partway, it stands apart from them. Mario
+// Party 2's hub camera follows the player to Mini-Game Land moving sideways as much as forward, and in one frame the
+// staircase's landing and the floor beside it (and every part at their place) crossed the eye's plane about 330 units
+// below and beside it, coming 96 units along the line of sight in a step of 149: drawn at their place of the frame
+// after, the frames between showed a white gap between the carpet, drawn partway, and the landing's bottom step
+// (n64hub/mario-party-2-recomp#207). The mist banks pass 120 to 170 units below the eye, coming 80 to 105 units along
+// the line of sight: at most 1.9 times it, where the hub's floor and stairs passed 3.2 times it or more. MEASURED_207
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
@@ -273,13 +282,6 @@
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
 // part that leapt is still interpolated outright, as a turn moves far parts as far.
-// And where most of a camera's parts jumped, the camera jumped, and every part of it has its place interpolated
-// outright, as where it turned: a camera that holds for a frame and then moves on two steps at once moves every part
-// from a step of 0, its near ones by a twentieth of their distance or more. Mario Party 2's hub holds a frame now and
-// then as its camera follows the player to Mini-Game Land, and in the frame after, the camera moved 65 units: every
-// one of its 117 parts jumped, 30 of them leapt (the staircase's landing and two copies of the floor among them) and
-// were put at their new place while the carpet was drawn partway, and the frames between showed a white gap between
-// the carpet and the landing's bottom step (n64hub/mario-party-2-recomp#207). MEASURED_207
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation and scale still RT64's), by RT64's own rule on the part's own steps: put at its new place
@@ -637,12 +639,11 @@ namespace {
     size_t placed_count = 0;
     int32_t placed_frame = 0;
     // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
-    // units or more since the frame before, how many jumped and how many flew, and whether either of the first two is
-    // most of them (the third counted as the first), which their groups say.
+    // units or more since the frame before and how many flew, and whether either of the first two is most of them,
+    // which their groups say.
     int32_t paired_parts[CAMERAS];
     int32_t turned_parts[CAMERAS];
     int32_t moved_parts[CAMERAS];
-    int32_t jumped_parts[CAMERAS];
     int32_t flown_parts[CAMERAS];
     uint8_t turning_camera[CAMERAS];
     // How far a part moved in a frame, at least, for RT64 to put it at its new place where it had no step before, and
@@ -658,6 +659,9 @@ namespace {
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
+    // How near the eye a part's way passes, at most, for it to have passed the eye (the header says how): two and a
+    // half times how far it came along the line of sight in its step.
+    constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
     // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
@@ -1208,7 +1212,25 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
-            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
+            if (moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f))) {
+                // Where its step came nearest the eye, against how far it came along the line of sight.
+                float way[3];
+                float long_way = 0.0f;
+                float toward = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    way[c] = origin[c] - it->second.origin[c];
+                    long_way += way[c] * way[c];
+                    toward -= it->second.origin[c] * way[c];
+                }
+                float t = std::fmin(std::fmax(toward / long_way, 0.0f), 1.0f);
+                float nearest = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    float at = it->second.origin[c] + (t * way[c]);
+                    nearest += at * at;
+                }
+                float sight = way[2];
+                passed = nearest <= (PASSING * PASSING * sight * sight);
+            }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1862,7 +1884,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             paired_parts[c] = 0;
             turned_parts[c] = 0;
             moved_parts[c] = 0;
-            jumped_parts[c] = 0;
             flown_parts[c] = 0;
             turning_camera[c] = STILL;
         }
@@ -1937,19 +1958,16 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
     }
 
-    // Whether the camera turned (or jumped) or moved, and whether it flew, by most of its parts (the header says why),
-    // its parts tagged before this one rewritten where that changed.
+    // Whether the camera turned or moved, and whether it flew, by most of its parts (the header says why), its parts
+    // tagged before this one rewritten where that changed.
     here.doubt = seemed_blink && keep && paired;
     if (keep && paired) {
         bool flying = (flown_parts[camera] * 2) > paired_parts[camera];
         paired_parts[camera]++;
         turned_parts[camera] += turned ? 1 : 0;
         moved_parts[camera] += moved ? 1 : 0;
-        jumped_parts[camera] += (here.jumped != STILL) ? 1 : 0;
         flown_parts[camera] += flew ? 1 : 0;
-        bool turned_most = ((turned_parts[camera] * 2) > paired_parts[camera]) ||
-                           ((jumped_parts[camera] * 2) > paired_parts[camera]);
-        uint8_t turning_now = turned_most ? CAMERA_TURNED :
+        uint8_t turning_now = ((turned_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_TURNED :
                               (((moved_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_MOVED : STILL);
         bool flying_now = (flown_parts[camera] * 2) > paired_parts[camera];
         if ((turning_now != turning_camera[camera]) || (flying_now != flying)) {
