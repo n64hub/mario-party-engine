@@ -273,6 +273,13 @@
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
 // part that leapt is still interpolated outright, as a turn moves far parts as far.
+// And where most of a camera's parts jumped, the camera jumped, and every part of it has its place interpolated
+// outright, as where it turned: a camera that holds for a frame and then moves on two steps at once moves every part
+// from a step of 0, its near ones by a twentieth of their distance or more. Mario Party 2's hub holds a frame now and
+// then as its camera follows the player to Mini-Game Land, and in the frame after, the camera moved 65 units: every
+// one of its 117 parts jumped, 30 of them leapt (the staircase's landing and two copies of the floor among them) and
+// were put at their new place while the carpet was drawn partway, and the frames between showed a white gap between
+// the carpet and the landing's bottom step (n64hub/mario-party-2-recomp#207). MEASURED_207
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation and scale still RT64's), by RT64's own rule on the part's own steps: put at its new place
@@ -630,11 +637,12 @@ namespace {
     size_t placed_count = 0;
     int32_t placed_frame = 0;
     // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
-    // units or more since the frame before and how many flew, and whether either of the first two is most of them,
-    // which their groups say.
+    // units or more since the frame before, how many jumped and how many flew, and whether either of the first two is
+    // most of them (the third counted as the first), which their groups say.
     int32_t paired_parts[CAMERAS];
     int32_t turned_parts[CAMERAS];
     int32_t moved_parts[CAMERAS];
+    int32_t jumped_parts[CAMERAS];
     int32_t flown_parts[CAMERAS];
     uint8_t turning_camera[CAMERAS];
     // How far a part moved in a frame, at least, for RT64 to put it at its new place where it had no step before, and
@@ -1854,6 +1862,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             paired_parts[c] = 0;
             turned_parts[c] = 0;
             moved_parts[c] = 0;
+            jumped_parts[c] = 0;
             flown_parts[c] = 0;
             turning_camera[c] = STILL;
         }
@@ -1928,16 +1937,19 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
     }
 
-    // Whether the camera turned or moved, and whether it flew, by most of its parts (the header says why), its parts
-    // tagged before this one rewritten where that changed.
+    // Whether the camera turned (or jumped) or moved, and whether it flew, by most of its parts (the header says why),
+    // its parts tagged before this one rewritten where that changed.
     here.doubt = seemed_blink && keep && paired;
     if (keep && paired) {
         bool flying = (flown_parts[camera] * 2) > paired_parts[camera];
         paired_parts[camera]++;
         turned_parts[camera] += turned ? 1 : 0;
         moved_parts[camera] += moved ? 1 : 0;
+        jumped_parts[camera] += (here.jumped != STILL) ? 1 : 0;
         flown_parts[camera] += flew ? 1 : 0;
-        uint8_t turning_now = ((turned_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_TURNED :
+        bool turned_most = ((turned_parts[camera] * 2) > paired_parts[camera]) ||
+                           ((jumped_parts[camera] * 2) > paired_parts[camera]);
+        uint8_t turning_now = turned_most ? CAMERA_TURNED :
                               (((moved_parts[camera] * 2) > paired_parts[camera]) ? CAMERA_MOVED : STILL);
         bool flying_now = (flown_parts[camera] * 2) > paired_parts[camera];
         if ((turning_now != turning_camera[camera]) || (flying_now != flying)) {
