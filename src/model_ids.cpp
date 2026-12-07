@@ -337,6 +337,16 @@
 #include <unordered_map>
 
 #include "display_list.h"
+#include <cstdio>
+#include <cstdlib>
+static int dbg_why = 0;
+static bool dbg_on() {
+    static int on = -1;
+    if (on < 0) {
+        on = (std::getenv("MP_SNAP_LOG") != nullptr) ? 1 : 0;
+    }
+    return on == 1;
+}
 
 namespace {
     constexpr int32_t SLOTS = 128;
@@ -1262,6 +1272,9 @@ namespace {
         }
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
+        dbg_why = (far ? 1 : 0) | (spun ? 2 : 0) | (blinked ? 4 : 0) | (passed ? 8 : 0) |
+                  (((it != seen.end()) && (it->second.pose.sign != now.sign)) ? 16 : 0) | ((it == seen.end()) ? 32 : 0) |
+                  ((now.sign == 0) ? 64 : 0);
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -1488,6 +1501,10 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 // turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     uint8_t position = position_of(keep, turned, p.jumped);
+    if (dbg_on()) {
+        std::fprintf(stderr, "SNAPRE id=%08x keep=%d pos=%u turned=%u jumped=%u wrap=%08x\n", p.id, keep ? 1 : 0,
+                     position, turned, p.jumped, p.wrap_id);
+    }
     if (p.wrap_id != 0) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
     }
@@ -1986,6 +2003,13 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
+    if (dbg_on()) {
+        std::fprintf(stderr,
+                     "SNAP f=%d id=%08x cam=%u keep=%d kept=%d paired=%d own=%d why=%d jumped=%u turning=%u spun=%d "
+                     "o=%.1f,%.1f,%.1f\n",
+                     frame, id, camera, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, dbg_why,
+                     here.jumped, turning_camera[camera], here.spun ? 1 : 0, origin[0], origin[1], origin[2]);
+    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
