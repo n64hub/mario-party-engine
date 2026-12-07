@@ -51,7 +51,9 @@
 //   another's, so a pot was drawn in the frames between partway to another's place, on the carpet, and its tree's top,
 //   drawn once, went on without it. And a row of copies at rest, one spacing apart, that each took its neighbour's
 //   number once, did so every frame after, its step of the frame before a spacing: the posts and ropes jumped sideways
-//   with the camera still (n64hub/mario-party-2-recomp#207). A part drawn once,
+//   with the camera still, and the star rug's eyes, two copies of one part, merged and split
+//   (n64hub/mario-party-2-recomp#207). Matched in the world, the sweep's 3 to 25 a frame came to its first two frames
+//   and one other, and the 3 a frame at rest to none in 300 frames. A part drawn once,
 //   as it was the frame before, keeps the number it had then (its step taken from it either way) unless it moved a
 //   tenth of its distance from the eye both from where it was and from where its step of the frame before goes on to,
 //   and its distance from the eye changed by a hundredth or more (a block that breaks and is put away far below). Not
