@@ -270,6 +270,9 @@
 // commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
+#include <string>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -1971,11 +1974,33 @@ namespace {
     constexpr uint32_t BANNER_BYTES = 0x0A8;
     // How far into the igloo's list the banner is looked for, in commands.
     constexpr uint32_t IGLOO_COMMANDS = 128;
-    // Commands the copy takes after the igloo's: gEXEnable, the push, the load (2), the banner's call, the pop and the
-    // end; and the branch past the copy and the projection's floats (8).
-    constexpr int32_t BANNER_COMMANDS = 7 + 1 + 8;
-    // How much nearer the banner is put, in the projection's depth (-1 to 1): at the igloo, 200 away, a sixth of a unit.
-    constexpr float BANNER_NEARER = 1.0f / 32768.0f;
+    // Commands the copy takes after the igloo's: gEXEnable, the modelview's load and push (2), the banner's call, the pop
+    // and the end; and the branch past the copy and the modelview's floats (8).
+    constexpr int32_t BANNER_COMMANDS = 6 + 1 + 8;
+    // gSPMatrix(G_MTX_MODELVIEW | G_MTX_LOAD), the part's own; gEXMatrixFloat's parameters for G_MTX_MODELVIEW |
+    // G_MTX_LOAD | G_MTX_PUSH (as gSPMatrix's, G_MTX_PUSH's bit turned); and gSPPopMatrix(G_MTX_MODELVIEW).
+    constexpr uint32_t G_MTX_MODELVIEW_LOAD = 0xDA380003;
+    constexpr uint8_t MODELVIEW_LOAD_PUSH = 0x02;
+    constexpr uint32_t G_POPMTX_MODELVIEW = 0xD8380002;
+    // How much nearer the banner is put, a part of its distance: at the igloo, 400 away, under half a unit.
+    constexpr float BANNER_NEARER = 1.0f / 1024.0f;
+
+    // Whether the list at `list` loads or pops no matrix in its first `commands` (or to its end).
+    bool matrix_free(uint8_t* rdram, uint32_t list, uint32_t commands) {
+        if (!kseg0(list, commands * 8)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < commands; i++) {
+            uint32_t op = (uint32_t)MEM_W(0, (gpr)(int32_t)(list + 8 * i)) >> 24;
+            if ((op == G_MTX_COMMAND) || (op == 0xD8)) {
+                return false;
+            }
+            if (op == 0xDF) {
+                return true;
+            }
+        }
+        return true;
+    }
 
     // Where the igloo's banner starts in the list at `list`, or 0.
     uint32_t igloo_banner(uint8_t* rdram, uint32_t list) {
@@ -2011,6 +2036,32 @@ namespace {
     // The part's call to the igloo's list, from `from` to *gfx, made a call to its copy as above, at *gfx.
     void banner_nearer(uint8_t* rdram, gpr from, gpr gfx, gpr list, int32_t list_bytes) {
         uint32_t start = (uint32_t)from, end = (uint32_t)MEM_W(0, gfx);
+        // DEBUG (local only)
+        static FILE* dbg = getenv("MP_BANNER_LOG") ? fopen(getenv("MP_BANNER_LOG"), "w") : nullptr;
+        static int dbg_n = 0;
+        if (dbg && dbg_n < 400 && kseg0(start, 0) && end > start && end - start < 0x2000) {
+            for (uint32_t c = start; c < end; c += 8) {
+                uint32_t w0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), w1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+                if ((w0 >> 24) != 0xDE || !kseg0(w1, 0x800)) continue;
+                for (uint32_t k = 0; k < 160; k++) {
+                    uint32_t x0 = (uint32_t)MEM_W(0, (gpr)(int32_t)(w1 + 8 * k)), x1 = (uint32_t)MEM_W(4, (gpr)(int32_t)(w1 + 8 * k));
+                    if (x0 == 0x01010020 && x1 == 0x010033D0) {
+                        dbg_n++;
+                        fprintf(dbg, "part %08x..%08x (%u cmds) list %08x bytes %d room %d call@%08x %08x:%08x target %08x k %u match %08x\n",
+                                start, end, (end - start) / 8, (uint32_t)list, list_bytes, (int32_t)(list + list_bytes - end),
+                                c, w0, w1, w1, k, igloo_banner(rdram, w1));
+                        for (uint32_t d = start; d < end && d < start + 0x200; d += 8)
+                            fprintf(dbg, "  %08x:%08x\n", (uint32_t)MEM_W(0, (gpr)(int32_t)d), (uint32_t)MEM_W(4, (gpr)(int32_t)d));
+                        uint32_t pr = 0, pa = 0;
+                        for (uint32_t d = start; d >= (uint32_t)list + 8 && pr == 0;) { d -= 8; if (((uint32_t)MEM_W(0, (gpr)(int32_t)d) >> 24) == 0xDA && ((uint32_t)MEM_W(0, (gpr)(int32_t)d) & 4)) { pr = (uint32_t)MEM_W(0, (gpr)(int32_t)d); pa = (uint32_t)MEM_W(4, (gpr)(int32_t)d); } }
+                        fprintf(dbg, "  last proj-ish mtx %08x:%08x\n", pr, pa);
+                        fflush(dbg);
+                        break;
+                    }
+                    if ((x0 >> 24) == 0xDF) break;
+                }
+            }
+        }
         if (!kseg0(start, 0) || !kseg0(end, 0) || (end <= start) || ((end - start) > PART_BYTES) ||
             ((uint32_t)list > start)) {
             return;
@@ -2033,29 +2084,40 @@ namespace {
         if (((int32_t)(list + list_bytes - end) - (head + BANNER_COMMANDS) * 8) < (list_bytes / 4)) {
             return;
         }
-        // The projection the part is drawn at: the last loaded before it. Its address is segment 0's, as RT64 reads it (its
-        // low 24 bits): Mario Party 2's are KSEG0's, past the N64's 8 MB, where the recomp's memory goes on.
-        uint32_t projection = 0;
-        for (uint32_t c = start; (c >= (uint32_t)list + 8) && (projection == 0);) {
-            c -= 8;
-            if ((uint32_t)MEM_W(0, (gpr)(int32_t)c) == G_MTX_PROJECTION_LOAD) {
-                projection = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+        // The part's modelview, the last loaded before the call (Mario Party 2 loads an identity projection and draws
+        // through the modelview, the camera's view and projection in it), and nothing between it and the banner that
+        // loads another. Its address is physical, as RT64 reads it.
+        uint32_t modelview = 0;
+        for (uint32_t c = start; c < (uint32_t)call; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 >> 24) == G_MTX_COMMAND) {
+                modelview = (word0 == G_MTX_MODELVIEW_LOAD) ? word1 : 0;
+            }
+            else if (((word0 >> 24) == 0xD8) || ((word0 == G_DL) && !matrix_free(rdram, word1, IGLOO_COMMANDS))) {
+                modelview = 0;
             }
         }
-        if ((projection == 0) || ((projection & 0x0F000000u) != 0) || ((projection & 7) != 0)) {
+        if ((modelview == 0) || ((modelview & 0xFF000000u) != 0) || ((modelview & 7) != 0) ||
+            !matrix_free(rdram, igloo, (uint32_t)head)) {
             return;
         }
-        gpr matrix = (gpr)(int32_t)(0x80000000u | (projection & 0x00FFFFFFu));
+        gpr matrix = (gpr)(int32_t)(0x80000000u | modelview);
         float elements[16];
         for (int i = 0; i < 16; i++) {
             elements[i] = element(rdram, matrix, i);
         }
-        // A point v goes to v P (a row vector): its depth, z / w, made z / w - BANNER_NEARER.
+        { static FILE* mdbg = getenv("MP_BANNER_LOG") ? fopen((std::string(getenv("MP_BANNER_LOG")) + ".mtx").c_str(), "w") : nullptr; static int mn = 0;
+          if (mdbg && mn++ < 60) { fprintf(mdbg, "mv %08x end %08x:", modelview, end); for (int i = 0; i < 16; i++) fprintf(mdbg, " %g", elements[i]);
+            fprintf(mdbg, "\n"); fflush(mdbg); } }
+        // A point v goes to v M (a row vector), the camera's space, the eye at its origin: scaled toward the eye, it is
+        // drawn where it was, a little nearer.
         for (int r = 0; r < 4; r++) {
-            elements[r * 4 + 2] -= BANNER_NEARER * elements[r * 4 + 3];
+            for (int c = 0; c < 3; c++) {
+                elements[r * 4 + c] *= 1.0f - BANNER_NEARER;
+            }
         }
         uint32_t copy = end + 8;
-        uint32_t floats = copy + (head + 7) * 8;
+        uint32_t floats = copy + (head + 6) * 8;
         gpr at = (gpr)(int32_t)end;
         auto put = [&](uint32_t word0, uint32_t word1) {
             MEM_W(0, at) = (int32_t)word0;
@@ -2067,16 +2129,14 @@ namespace {
             gpr c = (gpr)(int32_t)(igloo + 8 * i);
             put((uint32_t)MEM_W(0, c), (uint32_t)MEM_W(4, c));
         }
-        GfxCommand commands[4];
+        GfxCommand commands[3];
         gEXEnable(&commands[0]);
-        gEXPushProjectionMatrix(&commands[1]);
-        gEXMatrixFloat(&commands[2], floats, PROJECTION_LOAD);
-        for (int i = 0; i < 4; i++) {
+        gEXMatrixFloat(&commands[1], floats, MODELVIEW_LOAD_PUSH);
+        for (int i = 0; i < 3; i++) {
             put(commands[i].values.word0, commands[i].values.word1);
         }
         put(G_DL, banner);
-        gEXPopProjectionMatrix(&commands[0]);
-        put(commands[0].values.word0, commands[0].values.word1);
+        put(G_POPMTX_MODELVIEW, 64);
         put(0xDF000000u, 0);
         for (int i = 0; i < 8; i++) {
             uint32_t word0, word1;
