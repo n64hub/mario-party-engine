@@ -146,6 +146,16 @@
 // the frame between drew it 38 degrees on and the card on its face at its own turn, the card twice. So a part that goes
 // on so at the place of another model's part (as below) is still drawn at its own matrix, and the parts at its place
 // with it: two models at one place are one thing the game put somewhere else, where a foot turns alone.
+// And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
+// where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
+// no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
+// from the eye, its parts 30 to 35 units a frame along, two of them spinning more than 75 degrees a frame at speed.
+// Drawn at their own matrix, those two were put at the new frame's place in the frames between, and with them every
+// part within a hundredth of their distance, 150 units: the whole engine and the cars behind it, which stood still for
+// a frame between and then stepped while the track slid by under them (n64hub/mario-party-2-recomp#206). A die turned
+// to another face, the setup's star and a foot that turns on the spot move under 5 units, and are drawn at their own
+// matrix as before; so are the train's cars as they drop onto the track at a round's start, faster each frame, and its
+// wheels as it stops.
 //
 // Nor is a part that blinks: moved a tenth of its distance from the eye or more in a frame, back to its place of the
 // frame before that (within a hundredth of its distance, as below). Mario Party 1's Coin Block Bash blinks a player
@@ -499,6 +509,9 @@ namespace {
     // How far a part moved in a frame, at least, for its move back to where it was the frame before to be a blink: a tenth
     // of its distance from the eye.
     constexpr float BLINK = 0.1f;
+    // How far a part that turned far may lie from where its step of the frame before goes on to, at most, to have only
+    // turned on its way (the header says how): a quarter of its step.
+    constexpr float ALONG = 0.25f;
     // 4 (1 - cos(0.25 degrees)): the sum of a pose's axes' squared differences from one turned a quarter of a degree
     // from it.
     constexpr float TURNING = 3.81e-5f;
@@ -568,6 +581,8 @@ namespace {
         bool own;
         bool keep;
         bool went_on;
+        // Whether it turned far on its way: its place interpolated, its turn at its own (the header says why).
+        bool spun;
         uint8_t jumped;
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
@@ -1025,10 +1040,11 @@ namespace {
     // eye or more since the frame before, back to its place of the frame before that, or it passed the eye (the header
     // says how). Whether it turned at all since the frame before goes in turned, whether it turned more than 75
     // degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before in moved,
-    // and whether it jumped (the header says how) in jumped.
+    // whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its way, which
+    // is interpolated with its turn at its own (the header says how), in spun.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
-                      bool& went_on, bool& moved, uint8_t& jumped) {
+                      bool& went_on, bool& moved, uint8_t& jumped, bool& spun) {
         if (frame != seen_frame) {
             if (seen.size() > SLOTS * 64) {
                 for (auto it = seen.begin(); it != seen.end();) {
@@ -1043,6 +1059,7 @@ namespace {
         went_on = false;
         moved = false;
         jumped = STILL;
+        spun = false;
         Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f } };
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
@@ -1092,13 +1109,26 @@ namespace {
                             ((axis[0] * spin[0] + axis[1] * spin[1] + axis[2] * spin[2]) >= (SPIN_SAME * length));
             far = (trace < TURN_TRACE) && !going_on;
             went_on = (trace < TURN_TRACE) && going_on;
+            // A far turn on its way: it moved 5 units or more, to within a quarter of its step of where its step of
+            // the frame before goes on to (the header says why).
+            if (far && moved && (it->second.before_frame == frame - 2)) {
+                float off = 0.0f;
+                float step = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    float ahead = (2.0f * it->second.origin[c]) - it->second.before[c];
+                    off += (origin[c] - ahead) * (origin[c] - ahead);
+                    step += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
+                }
+                spun = std::isfinite(off) && (off <= (ALONG * ALONG * step));
+            }
             if (!far && (length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
                 for (int c = 0; c < 3; c++) {
                     next.spin[c] = axis[c] / length;
                 }
             }
         }
-        bool same = (it == seen.end()) || ((it->second.pose.sign == now.sign) && !far && !blinked && !passed);
+        bool same = (it == seen.end()) ||
+                    ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -1303,12 +1333,13 @@ static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
     return (jumped > turned) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
 }
 
-// The group's two commands at the address: the part interpolated (its components AUTO, its place as given) or drawn at
-// its own matrix.
-static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position) {
+// The group's two commands at the address: the part interpolated (its components AUTO, its place as given, its turn
+// at its own where it turned far on its way) or drawn at its own matrix.
+static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position, bool spun = false) {
     uint8_t component = keep ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
+    uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
-    gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, component,
+    gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
                    component, component, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
                    G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
@@ -1326,10 +1357,11 @@ static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
     }
     else {
-        group(rdram, p.group, p.id, keep, position);
+        group(rdram, p.group, p.id, keep, position, p.spun);
     }
     for (int i = 0; i < p.agains; i++) {
-        group(rdram, p.again[i], p.id | AGAIN_ID, keep, (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position);
+        group(rdram, p.again[i], p.id | AGAIN_ID, keep, (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position,
+              (p.wrap_id == 0) && p.spun);
     }
 }
 
@@ -1629,9 +1661,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                 bool turned = false;
                 bool went_on = false;
                 bool moved = false;
+                bool spun = false;
                 through_id = id;
-                through_keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped) &&
-                               !cut[camera];
+                through_keep =
+                    interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped, spun) &&
+                    !cut[camera];
                 through_camera = camera;
             }
             course_load.valid = true;
@@ -1691,7 +1725,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool went_on = false;
     bool moved = false;
     uint8_t jumped = STILL;
-    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped) && !cut[camera];
+    bool spun = false;
+    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped, spun) && !cut[camera];
     std::memcpy(seen[id].rows, here.rows, sizeof(here.rows));
     // Whether it flew: moved a fortieth of its distance from the eye or more since the frame before.
     bool flew = false;
@@ -1732,6 +1767,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     const bool model_before = model_drawn_before(id, frame);
     here.spreads = here.own && !(keep && !paired && model_before);
     here.went_on = went_on && keep;
+    here.spun = spun && keep;
     // A course's part is never one thing with another part at its place (the header says why).
     here.course = is_course(id);
     size_t others = here.course ? 0 : placed_count;
@@ -1825,7 +1861,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         group(rdram, at, here.wrap_id, kept, position_of(kept, STILL, STILL));
     }
     else {
-        group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped));
+        group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun);
     }
     at += 16;
     if (placed_count < PLACED) {
@@ -2185,7 +2221,8 @@ namespace {
             p.again[p.agains++] = at;
             const bool kept = drawn_kept(p, camera_of(p.id));
             group(rdram, at, id, kept,
-                  (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position_of(kept, turning_camera[camera_of(p.id)], p.jumped));
+                  (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position_of(kept, turning_camera[camera_of(p.id)], p.jumped),
+                  (p.wrap_id == 0) && p.spun);
             at += 16;
             again_pushed = true;
             return at;
