@@ -2208,6 +2208,10 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
     sprite_reaching = true;
     const int32_t reach = reach_past_4x3();
     sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+    // A window's sprite keeps the scissor to its tints it opened with.
+    if (sprite_clipped) {
+        return;
+    }
     GfxCommand commands[6];
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
@@ -2288,6 +2292,19 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         gEXSetScissorAlign(&commands[1], left, right, 0, 0, -SCREEN_W, 0, 0, 0, SCREEN_W, SCREEN_H);
         whole_screen(&commands[4]);
         open_emit(rdram, gfx, commands, 5);
+        // One reaching past 4:3's edges reaches as any other sprite in the middle does (below), its x moved so that the
+        // game draws it whole rather than cut off at the screen's left edge, under that scissor still: a page sliding
+        // in from the left had its text cut off at 4:3's left edge, inside its own tint, "ck" of Minus Block.
+        if (sprite_boxed) {
+            if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
+                reach_start(rdram, gfx);
+            }
+        } else if ((width <= 0.0f) || (at && reaches_past_4x3(sprite_x, width))) {
+            reach_start(rdram, gfx);
+        } else if (!at) {
+            sprite_reach_pending = true;
+            sprite_reach_width = width;
+        }
         return;
     }
     sprite_front = front_pictures && !picture_4x3 && sprite_picture && (width >= SCREEN_W);
@@ -2975,6 +2992,25 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
     MEM_W(command + 4, moved_end) = end_word1;
 }
 
+// The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
+// commands at commands, for one it moved). How many commands it wrote.
+static int reach_end(uint8_t* rdram, GfxCommand* commands) {
+    bool moved = sprite_reaching && (sprite_moved != 0);
+    sprite_reaching = false;
+    if (!moved) {
+        return 0;
+    }
+    if (sprite_moved_float) {
+        MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
+        sprite_moved_float = false;
+    } else {
+        MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
+    }
+    sprite_moved = 0;
+    gEXSetRectAlign(commands, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    return 2;
+}
+
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
@@ -3017,11 +3053,14 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     if (sprite_clipped) {
         sprite_clipped = false;
-        GfxCommand commands[5];
-        gEXEnable(&commands[0]);
-        scissor_own(&commands[1]);
-        whole_screen(&commands[4]);
-        close_emit(rdram, gfx, commands, 5);
+        GfxCommand commands[7];
+        int count = 0;
+        gEXEnable(&commands[count++]);
+        count += reach_end(rdram, &commands[count]);
+        scissor_own(&commands[count]);
+        count += 3;
+        whole_screen(&commands[count++]);
+        close_emit(rdram, gfx, commands, count);
         return;
     }
     if (sprite_picture) {
@@ -3060,21 +3099,10 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         return;
     }
     if (sprite_reaching) {
-        sprite_reaching = false;
         GfxCommand commands[7];
         int count = 0;
         gEXEnable(&commands[count++]);
-        if (sprite_moved != 0) {
-            if (sprite_moved_float) {
-                MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
-                sprite_moved_float = false;
-            } else {
-                MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
-            }
-            sprite_moved = 0;
-            gEXSetRectAlign(&commands[count], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
-            count += 2;
-        }
+        count += reach_end(rdram, &commands[count]);
         scissor_own(&commands[count]);
         count += 3;
         whole_screen(&commands[count++]);
