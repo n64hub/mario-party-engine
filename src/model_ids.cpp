@@ -120,8 +120,8 @@
 //   Crane Game draws the claw's shadow on what lies under it as each of those parts again, a decal (drawn only where it
 //   lies on what was drawn there, at its depth), with the shadow's texture on it. Untagged, RT64 paired those draws by
 //   itself, and a frame between drew a part's shadow at another matrix than the part's, off it, so the decal drew
-//   nothing there: the shadow on a character under the claw was gone for a frame now and then. The green pipe's is
-//   drawn as a test of depth instead of a decal (shadow_tested, below).
+//   nothing there: the shadow on a character under the claw was gone for a frame now and then. Each is drawn
+//   as a test of depth instead of a decal (shadow_tested, below).
 //
 // The part is interpolated as RT64 interpolates a matrix it pairs by itself (decomposed, each component its own
 // choice), except where its matrix collapses what it draws (a zero determinant: a game hides a part by scaling it to 0)
@@ -2017,33 +2017,22 @@ namespace {
 }
 
 // Mario Party 1's Crane Game draws the claw's shadow on what lies under the claw as each of those parts again
-// (mp_model_again below), a decal with the shadow's texture projected on it from straight above: the green pipe through
-// a list of its own, its mesh. RT64 draws a decal where its depth is within a tolerance of what was drawn there: the
-// depth it changes across one of the N64's pixels, which is large on a face seen almost edge on. So the pipe's inner
-// walls and stem, under its rim and inside the stem 11 units under its face, drew the shadow through the faces in
-// front of them, in strips a fraction of the N64's pixel wide: dark lines down the pipe at a high resolution
-// (n64hub/mario-party-recomp#109, at 3840x2160), and nothing at the N64's own. The pipe's draw again is a test of
-// depth instead (the decal's render mode with Z_CMP's ZMODE_XLU, which RT64 draws where it is nearer than what was
-// drawn there), at a projection that puts it SHADOW_NEARER nearer: the game's own, but for its depth's column, so it
-// covers the pixels the pipe covers and lies just in front of the pipe's faces, and behind whatever is in front of
-// them. The projection's floats go in the display list, which branches past them; the projection is pushed, loaded
-// (gEXMatrixFloat), popped, and the render mode set back, after the pipe's list. The pipe's list is told by its
-// commands below, and its draw again by the render mode and projection it is drawn at, the last set before it.
+// (mp_model_again below), a decal with the shadow's texture projected on it from straight above. RT64 draws a decal
+// where its depth is within a tolerance of what was drawn there: the depth it changes across one of the N64's pixels,
+// which is large on a face seen almost edge on. So a part's faces seen so, behind another's, drew the shadow through
+// the faces in front of them, in strips a fraction of the N64's pixel wide: dark lines at a high resolution, and nothing
+// at the N64's own. The green pipe's inner walls and stem, under its rim and inside the stem 11 units under its face,
+// drew them down the pipe and inside it (n64hub/mario-party-recomp#109, at 3840x2160; #320, at 4096x2160), and a
+// character's parts across the character under the claw, a leg's through the shoe in front of it and an arm's through
+// the body (#320). Each part's draw again is a test of depth instead (the decal's render mode with Z_CMP's ZMODE_XLU,
+// which RT64 draws where it is nearer than what was drawn there), at a projection that puts it SHADOW_NEARER nearer:
+// the game's own, but for its depth's column, so it covers the pixels the part covers and lies just in front of the
+// part's faces, and behind whatever is in front of them. The projection's floats go in the display list, which
+// branches past them; the projection is pushed, loaded (gEXMatrixFloat), the part's lists called, the projection
+// popped, and the render mode set back. The draw again is told by the render mode and projection it is drawn at, the
+// last set before it: the shadow's pass sets them once, before its first part, and each part after it is drawn at the
+// ones its first part's draw found.
 namespace {
-    struct Words {
-        uint32_t offset;
-        uint32_t word0;
-        uint32_t word1;
-    };
-    // Its vertex loads, its end and its stem's triangles.
-    constexpr Words PIPE_SHADOW[] = {
-        { 0x000, 0x0101E03C, 0x01000000 }, { 0x038, 0x07242628, 0x0024282A }, { 0x040, 0x072A282C, 0x002A2C2E },
-        { 0x048, 0x07303234, 0x00303436 }, { 0x050, 0x07363438, 0x0036383A }, { 0x058, 0x0101D03A, 0x010001E0 },
-        { 0x070, 0x070C0E10, 0x000C1012 }, { 0x080, 0x071C1E20, 0x001C2022 }, { 0x0E0, 0x0101E03C, 0x010003B0 },
-        { 0x100, 0x0716181A, 0x00161A1C }, { 0x108, 0x071E2022, 0x001E2224 }, { 0x140, 0x01008010, 0x01000590 },
-        { 0x160, 0xDF000000, 0x00000000 },
-    };
-    constexpr uint32_t PIPE_SHADOW_BYTES = 0x168;
     // gbi.h's (F3DEX2's) commands, and render mode bits, the draw is made of (and its calls, above).
     constexpr uint32_t SET_RENDER_MODE_WORD = 0xE200001C;
     constexpr uint32_t G_MTX_PROJECTION_LOAD = 0xDA380007;
@@ -2058,47 +2047,58 @@ namespace {
     // float's steps there, and a tenth of the pipe's wall or less.
     constexpr float SHADOW_NEARER = 1.0f / 32768.0f;
     // How far back from the draw the render mode and projection are looked for: the shadow's pass sets its render mode
-    // 14 commands before its first part (the pipe), its projection 7.
+    // 14 commands before its first part, its projection 7.
     constexpr int SHADOW_REACH = 32;
-    // Commands the draw takes: gEXEnable, the render mode, the branch, the projection (8), its push, its load (2), the
-    // list, the pop and the render mode set back.
-    constexpr int SHADOW_COMMANDS = 17;
-    // The draw again's start (after mp_model_again's tag), and the display list's, for shadow_tested.
+    // Commands the draw takes before the part's lists: gEXEnable, the render mode, the branch, the projection (8), its
+    // push and its load (2); and after them: the pop and the render mode set back.
+    constexpr int SHADOW_BEFORE = 14;
+    constexpr int SHADOW_AFTER = 2;
+    // The most lists a part's draw again calls that are drawn so: the game's calls one.
+    constexpr int SHADOW_CALLS = 4;
+    // The draw again's start (after mp_model_again's tag), the display list's, and the game's frame, for shadow_tested.
     gpr again_from = 0;
     gpr again_list = 0;
     int32_t again_list_bytes = 0;
+    int32_t again_frame = 0;
+    // The render mode and projection the last part's draw was drawn at, where that draw ended, and in which frame.
+    uint32_t pass_mode = 0;
+    uint32_t pass_projection = 0;
+    uint32_t pass_end = 0;
+    int32_t pass_frame = 0;
+    bool passed = false;
 
-    bool pipe_shadow(uint8_t* rdram, uint32_t list) {
-        for (const Words& command : PIPE_SHADOW) {
-            gpr at = (gpr)(int32_t)(list + command.offset);
-            if (((uint32_t)MEM_W(0, at) != command.word0) || ((uint32_t)MEM_W(4, at) != command.word1)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // The pipe's draw again, from `from` to `at`, drawn as above after `at`: where it moves the list's next command to.
-    gpr shadow_tested(uint8_t* rdram, gpr from, gpr at, gpr list, int32_t list_bytes) {
+    // A part's draw again, from `from` to `at`, drawn as above after `at`: where it moves the list's next command to.
+    // Its calls are moved there, and what comes before the first of them (the part's gSPMatrix) left where it is; a
+    // draw with anything but calls after its first call is left a decal.
+    gpr shadow_tested(uint8_t* rdram, gpr from, gpr at, gpr list, int32_t list_bytes, int32_t frame) {
         uint32_t start = (uint32_t)from, end = (uint32_t)at;
-        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES) || ((uint32_t)list > start) ||
-            (((int32_t)(list + list_bytes - at) - SHADOW_COMMANDS * 8) < (list_bytes / 4))) {
+        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES) || ((uint32_t)list > start)) {
             return at;
         }
-        gpr call = 0;
+        uint32_t calls[SHADOW_CALLS];
+        int count = 0;
         for (uint32_t c = start; c < end; c += 8) {
             uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
-            if ((word0 == G_DL) && kseg0(word1, PIPE_SHADOW_BYTES) && pipe_shadow(rdram, word1)) {
-                call = (gpr)(int32_t)c;
-                break;
+            if ((word0 == G_DL) && kseg0(word1, 8)) {
+                if (count == SHADOW_CALLS) {
+                    return at;
+                }
+                calls[count++] = c;
+            }
+            else if ((count > 0) && (word0 != NOOP)) {
+                return at;
             }
         }
-        if (call == 0) {
+        const int commands_count = SHADOW_BEFORE + count + SHADOW_AFTER;
+        if ((count == 0) || (((int32_t)(list + list_bytes - at) - commands_count * 8) < (list_bytes / 4))) {
             return at;
         }
+        // Looked for back to the last part's draw, in this frame's list, and taken from it where not set since.
+        const bool after_pass = passed && (pass_frame == frame) && (pass_end >= (uint32_t)list) && (pass_end <= start);
+        const uint32_t floor = after_pass ? pass_end : (uint32_t)list;
         uint32_t mode = 0, projection = 0;
         bool moded = false;
-        for (int i = 1; (i <= SHADOW_REACH) && ((start - 8 * i) >= (uint32_t)list) && (!moded || (projection == 0)); i++) {
+        for (int i = 1; (i <= SHADOW_REACH) && ((start - 8 * i) >= floor) && (!moded || (projection == 0)); i++) {
             gpr c = (gpr)(int32_t)(start - 8 * i);
             uint32_t word0 = (uint32_t)MEM_W(0, c), word1 = (uint32_t)MEM_W(4, c);
             if ((word0 == SET_RENDER_MODE_WORD) && !moded) {
@@ -2107,6 +2107,15 @@ namespace {
             }
             else if ((word0 == G_MTX_PROJECTION_LOAD) && (projection == 0)) {
                 projection = word1;
+            }
+        }
+        if (after_pass) {
+            if (!moded) {
+                mode = pass_mode;
+                moded = true;
+            }
+            if (projection == 0) {
+                projection = pass_projection;
             }
         }
         // The projection's address a physical one (segment 0), as RT64 reads it (24 bits).
@@ -2123,7 +2132,7 @@ namespace {
         for (int r = 0; r < 4; r++) {
             elements[r * 4 + 2] -= SHADOW_NEARER * elements[r * 4 + 3];
         }
-        GfxCommand commands[SHADOW_COMMANDS];
+        GfxCommand commands[SHADOW_BEFORE + SHADOW_CALLS + SHADOW_AFTER];
         gEXEnable(&commands[0]);
         commands[1].values.word0 = SET_RENDER_MODE_WORD;
         commands[1].values.word1 = (mode & ~ZMODE_MASK) | ZMODE_XLU;
@@ -2136,18 +2145,26 @@ namespace {
         }
         gEXPushProjectionMatrix(&commands[11]);
         gEXMatrixFloat(&commands[12], floats, PROJECTION_LOAD);
-        commands[14].values.word0 = G_DL;
-        commands[14].values.word1 = (uint32_t)MEM_W(4, call);
-        gEXPopProjectionMatrix(&commands[15]);
-        commands[16].values.word0 = SET_RENDER_MODE_WORD;
-        commands[16].values.word1 = mode;
-        MEM_W(0, call) = NOOP;
-        MEM_W(4, call) = NOOP;
-        for (const GfxCommand& command : commands) {
-            MEM_W(0, at) = command.values.word0;
-            MEM_W(4, at) = command.values.word1;
+        for (int i = 0; i < count; i++) {
+            gpr call = (gpr)(int32_t)calls[i];
+            commands[SHADOW_BEFORE + i].values.word0 = G_DL;
+            commands[SHADOW_BEFORE + i].values.word1 = (uint32_t)MEM_W(4, call);
+            MEM_W(0, call) = NOOP;
+            MEM_W(4, call) = NOOP;
+        }
+        gEXPopProjectionMatrix(&commands[SHADOW_BEFORE + count]);
+        commands[SHADOW_BEFORE + count + 1].values.word0 = SET_RENDER_MODE_WORD;
+        commands[SHADOW_BEFORE + count + 1].values.word1 = mode;
+        for (int i = 0; i < commands_count; i++) {
+            MEM_W(0, at) = commands[i].values.word0;
+            MEM_W(4, at) = commands[i].values.word1;
             at += 8;
         }
+        pass_mode = mode;
+        pass_projection = projection;
+        pass_end = (uint32_t)at;
+        pass_frame = frame;
+        passed = true;
         return at;
     }
 }
@@ -2237,11 +2254,12 @@ extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, in
     again_from = at;
     again_list = list;
     again_list_bytes = list_bytes;
+    again_frame = frame;
     return at;
 }
 
 extern "C" gpr mp_model_again_pop(uint8_t* rdram, gpr at) {
-    at = shadow_tested(rdram, again_from, at, again_list, again_list_bytes);
+    at = shadow_tested(rdram, again_from, at, again_list, again_list_bytes, again_frame);
     again_from = 0;
     if (!again_pushed) {
         return at;

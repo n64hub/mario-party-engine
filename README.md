@@ -130,9 +130,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   as that part, in an ID of its own that is interpolated as the part is: Mario Party 1's Crane Game draws the claw's
   shadow on what lies under it as those parts again, a decal, and untagged, a frame between drew a part's shadow off
   the part, so the decal drew nothing there and the shadow on a character under the claw was gone for that frame.
-  Its shadow on the green pipe is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal
-  passed the pipe's inner walls, seen almost edge on, through the faces in front of them, dark lines down the pipe
-  at a high resolution.
+  Each part's shadow is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal passed
+  faces seen almost edge on through the faces in front of them, dark lines at a high resolution down and inside the
+  green pipe (its inner walls) and across a character under the claw (a leg's through the shoe in front of it).
 - `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
   mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
   picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
