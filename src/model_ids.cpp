@@ -190,7 +190,10 @@
 // below and beside it, coming 96 units along the line of sight in a step of 149: drawn at their place of the frame
 // after, the frames between showed a white gap between the carpet, drawn partway, and the landing's bottom step
 // (n64hub/mario-party-2-recomp#207). The mist banks pass 120 to 170 units below the eye, coming 80 to 105 units along
-// the line of sight: at most 1.9 times it, where the hub's floor and stairs passed 3.2 times it or more. MEASURED_207
+// the line of sight: at most 1.9 times it, where the hub's floor and stairs passed 3.2 times it or more. A few banks
+// cross well off to the side, 2.7 to 3.8 times it, and drawn partway they stay out of the frames between's view. At
+// 120 Hz the gap was 54 to 78 of the 86 columns of the landing's edge white in two or three frames between; with
+// this none are, and Bobsled Run's races show no more white frames than with every crossing drawn at its own.
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
