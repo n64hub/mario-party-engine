@@ -147,14 +147,15 @@
 // on so at the place of another model's part (as below) is still drawn at its own matrix, and the parts at its place
 // with it: two models at one place are one thing the game put somewhere else, where a foot turns alone.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
-// where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, and it draws
-// no other part at its own matrix, nor is it drawn there for one at its place (below). Mario Party 2's Give Me a
-// Brake runs a train round its track 15,000 units from the eye, its parts 30 to 35 units a frame along, two of them
-// spinning more than 75 degrees a frame at speed. Drawn at their own matrix, those two were put at the new frame's place
-// in the frames between, and with them every part within a hundredth of their distance, 150 units: the whole engine and
-// the cars behind it, which stood still for a frame between and then stepped while the track glid by under them
-// (n64hub/mario-party-2-recomp#206). A die turned to another face, the setup's star and a foot that turns on the spot
-// move under 5 units, and are drawn at their own matrix as before.
+// where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
+// no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
+// from the eye, its parts 30 to 35 units a frame along, two of them spinning more than 75 degrees a frame at speed.
+// Drawn at their own matrix, those two were put at the new frame's place in the frames between, and with them every
+// part within a hundredth of their distance, 150 units: the whole engine and the cars behind it, which stood still for
+// a frame between and then stepped while the track slid by under them (n64hub/mario-party-2-recomp#206). A die turned
+// to another face, the setup's star and a foot that turns on the spot move under 5 units, and are drawn at their own
+// matrix as before; so are the train's cars as they drop onto the track at a round's start, faster each frame, and its
+// wheels as it stops.
 //
 // Nor is a part that blinks: moved a tenth of its distance from the eye or more in a frame, back to its place of the
 // frame before that (within a hundredth of its distance, as below). Mario Party 1's Coin Block Bash blinks a player
@@ -280,26 +281,12 @@
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
 #include "display_list.h"
 
 namespace {
-    // DEBUG (not for landing)
-    int dbg_reason = 0;
-    FILE* dbg_file() {
-        static FILE* dbg = nullptr;
-        static bool dbg_tried = false;
-        if (!dbg_tried) {
-            dbg_tried = true;
-            const char* f = std::getenv("MP_MODEL_LOG");
-            dbg = f ? std::fopen(f, "w") : nullptr;
-        }
-        return dbg;
-    }
     constexpr int32_t SLOTS = 128;
     constexpr int32_t CAMERAS = 8;
     // The parts of a model told apart, the copies of a part in one walk, and the queue's places kept.
@@ -1094,7 +1081,6 @@ namespace {
                 }
             }
         }
-        dbg_reason = ((it == seen.end()) ? 1 : 0) | ((it != seen.end() && it->second.pose.sign != now.sign) ? 2 : 0) | (far ? 4 : 0) | (blinked ? 8 : 0) | (passed ? 16 : 0) | (went_on ? 32 : 0) | ((now.sign == 0) ? 64 : 0);
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
         seen[id] = next;
@@ -1320,9 +1306,6 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     uint8_t position = position_of(keep, turned, p.jumped);
     group(rdram, p.group, p.id, keep, position, p.spun);
-    if (FILE* dbg = dbg_file()) {
-        std::fprintf(dbg, "RG %08x keep%d turned%d pos%d\n", p.id, keep ? 1 : 0, turned, position);
-    }
     for (int i = 0; i < p.agains; i++) {
         group(rdram, p.again[i], p.id | AGAIN_ID, keep, position, p.spun);
     }
@@ -1515,8 +1498,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                 bool moved = false;
                 bool spun = false;
                 through_id = id;
-                through_keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped, spun) &&
-                               !cut[camera];
+                through_keep =
+                    interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped, spun) &&
+                    !cut[camera];
                 through_camera = camera;
             }
             course_load.valid = true;
@@ -1700,18 +1684,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     const bool kept = drawn_kept(here, camera);
     group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun);
     at += 16;
-    {
-        // DEBUG (not for landing): each part's judgement, MP_MODEL_LOG names the file.
-        FILE* dbg = dbg_file();
-        if (dbg) {
-            std::fprintf(dbg, "%d c%u %08x q%08x r%d keep%d kept%d own%d spr%d spun%d p%d t%d m%d j%d/%d cam%d tpm %d/%d/%d o %.1f %.1f %.1f\n",
-                         frame, camera, id, (uint32_t)queued_model[place], dbg_reason, keep ? 1 : 0, kept ? 1 : 0,
-                         here.own ? 1 : 0, here.spreads ? 1 : 0, here.spun ? 1 : 0, paired ? 1 : 0, turned ? 1 : 0, moved ? 1 : 0, jumped,
-                         here.jumped, turning_camera[camera], paired_parts[camera], turned_parts[camera],
-                         moved_parts[camera], origin[0], origin[1], origin[2]);
-            std::fflush(dbg);
-        }
-    }
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
     }
