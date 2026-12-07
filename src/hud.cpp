@@ -113,7 +113,11 @@
 //   down with the camera by part of a line a frame: the game rounds each strip's edges to whole lines, so some strips
 //   kept their size and texels and others didn't, RT64 paired the ones that did with the frame before's and slid them
 //   over the frames between while the rest stood where the game put them, and a thin black line of the clear behind
-//   opened across the window at each join slid away from the strip above it.
+//   opened across the window at each join slid away from the strip above it. So is a picture a game draws in its own
+//   code (mp_hud_picture_start), by its first texture image: Mario Party 2's Honeycomb Havoc draws its sky, tree and
+//   ground in 48 strips of five rows (func_8007A7FC_7B3FC) and shakes them up and down by under two lines each game
+//   frame after a block is hit, every strip 4.75 or 5 lines tall in another order each time, and the same lines opened
+//   across the window in the frames between.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -2782,6 +2786,11 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
     carry_sides(rdram, gfx, start, prefix, 2, suffix, 2);
 }
 
+namespace {
+    // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
+    gpr own_start = 0;
+}
+
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
     own_picture = picture_4x3;
     if (own_picture) {
@@ -2790,9 +2799,21 @@ extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
         emit(rdram, gfx, commands, 2);
     }
+    own_start = (int32_t)MEM_W(0, gfx);
 }
 
 extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
+    // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
+    // picture behind the scene is, by its first texture image.
+    gpr start = own_start;
+    own_start = 0;
+    gpr end = (int32_t)MEM_W(0, gfx);
+    for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+        if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
+            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true);
+            break;
+        }
+    }
     if (own_picture) {
         own_picture = false;
         GfxCommand commands[2];
