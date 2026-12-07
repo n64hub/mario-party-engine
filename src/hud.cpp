@@ -189,7 +189,11 @@
 //   picture is. Mario Party 2's func_8007A7FC_7B3FC draws Balloon Burst's platforms and pumps, gauges and all, as 46
 //   rectangles a few rows each, each covering the scissor's whole width: RT64 by itself stretched them over the
 //   window, the gauges a third wider than the 4:3 middle the scene's 3D (their needles) is drawn in, the needles off
-//   them.
+//   them. In a wider picture, one whose rectangles reach across the screen (a backdrop) goes on to its bottom and sides
+//   as a sprite's picture does (picture_to_bottom, picture_to_sides) and is stretched over the window
+//   (G_EX_ASPECT_STRETCH): RT64 by itself stretches only a rectangle reaching the scissor's right edge, and Mario Party
+//   2's Honeycomb Havoc draws its sky, tree and ground with it from x 0 to 319 and 2.5 lines short of the bottom, so
+//   they stayed in the 4:3 middle with black beside and under them.
 //   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
@@ -2806,6 +2810,19 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
 namespace {
     // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
     gpr own_start = 0;
+
+    // Whether the texture rectangles from start to end reach together from the screen's left edge to its right.
+    bool spans_screen(uint8_t* rdram, gpr start, gpr end) {
+        int left = SCREEN_W * 4, right = 0;
+        for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            if ((w0 >> 24) == 0xE4) {
+                left = std::min(left, (int)(((uint32_t)MEM_W(4, at) >> 12) & 0xFFF));
+                right = std::max(right, (int)((w0 >> 12) & 0xFFF));
+            }
+        }
+        return (left <= 0) && (right >= SCREEN_W * 4);
+    }
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
@@ -2830,6 +2847,34 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
             join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true);
             break;
         }
+    }
+    // In a picture wider than 4:3, a backdrop (the picture's rectangles reaching across the screen) goes on to the
+    // screen's bottom and sides where it stops a few lines or pixels short of them, as a sprite's does, and is
+    // stretched over the window: its commands are moved two on for the aspect before them, and RT64's own is put back
+    // after them. Nothing is added for any other picture, so the game's display list grows only by a backdrop's four.
+    // RT64 by itself stretches only a rectangle reaching the pass's scissor's right edge: Mario Party 2's Honeycomb
+    // Havoc draws its sky, tree and ground (func_8007A7FC_7B3FC) from x 0 to 319, and they stayed in the 4:3 middle,
+    // black beside them, and 2.5 lines short of the screen's bottom, a black band under them.
+    if (!own_picture && (start != 0)) {
+        end = (int32_t)MEM_W(0, gfx);
+        picture_to_bottom(rdram, start, end);
+        picture_to_sides(rdram, start, end);
+        if (spans_screen(rdram, start, end)) {
+            for (gpr at = end - 8; at >= start; at -= 8) {
+                MEM_W(16, at) = MEM_W(0, at);
+                MEM_W(20, at) = MEM_W(4, at);
+            }
+            GfxCommand commands[4];
+            gEXEnable(&commands[0]);
+            gEXSetRectAspect(&commands[1], G_EX_ASPECT_STRETCH);
+            gEXEnable(&commands[2]);
+            gEXSetRectAspect(&commands[3], G_EX_ASPECT_AUTO);
+            MEM_W(0, gfx) = (int32_t)start;
+            emit(rdram, gfx, commands, 2);
+            MEM_W(0, gfx) = (int32_t)(end + 16);
+            emit(rdram, gfx, &commands[2], 2);
+        }
+        return;
     }
     if (own_picture) {
         own_picture = false;
