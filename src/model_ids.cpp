@@ -1790,9 +1790,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
         }
-        float place[3];
-        bool world = world_place(camera_of(id), origin, frame, place);
-        int32_t copy = copy_number(id, origin, world, place, frame);
+        float world_at[3];
+        bool world = world_place(camera_of(id), origin, frame, world_at);
+        int32_t copy = copy_number(id, origin, world, world_at, frame);
         seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
