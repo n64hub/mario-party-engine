@@ -629,12 +629,11 @@ namespace {
     Placed placed[PLACED];
     size_t placed_count = 0;
     int32_t placed_frame = 0;
-    // The display list they were tagged in: each holds the addresses of its groups in it, which a part drawn later in
-    // the frame rewrites (regroup), so they are the frame's only while the game draws into that list. The game's frame
-    // count (Mario Party 1's D_800F3848) stands still while it doesn't count frames, as through an overlay's change,
-    // and a list drawn then, in a new overlay's heap where the last list was, had the last list's groups rewritten into
-    // that heap's block headers: the game crashed walking its heap (n64hub/mario-party-recomp#347, after a minigame on
-    // Mario's Rainbow Castle).
+    // The display list they were tagged in. Each holds the addresses of its groups in that list, which a part drawn
+    // later in the frame rewrites (regroup), so they are the frame's only while the game draws into that list. The
+    // game's frame count (Mario Party 1's D_800F3848) stands still while it doesn't count frames, as through an
+    // overlay's change, and a list drawn then may sit where the last one's memory has gone to something else: a part
+    // matched to the last list's would rewrite that memory.
     gpr placed_list = 0;
     // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
     // units or more since the frame before and how many flew, and whether either of the first two is most of them,
