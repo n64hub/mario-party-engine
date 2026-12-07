@@ -183,6 +183,13 @@
 // quarter's scenery as models whose parts are all at one place, and as a camera went along, a part coming into view
 // drew the whole quarter's scenery at its own matrix with it: the quarter held still for the frames between and then
 // stepped a game frame's move, about 160 times in a minute and a half of play at 120 frames a second.
+// And a model new in a frame (not drawn in the frame before) draws at their own matrix only the parts at its very place,
+// within a thousandth of their distance from the eye: the setup's BONUS dial is put at the front's own place. Mario
+// Party 2's Give Me a Brake draws the player at the brake lever, in the middle of the train's ring 15,000 units from
+// the eye, as another model every 82 frames or so, and the train's root, which turns the train round the ring, is in
+// the middle too, 62 units from the player's nearest part (17 for the nearest of the scenery's): drawn at its own matrix
+// with the player, the whole train stood still for a frame between and then stepped, twice a round at 120 frames a
+// second (n64hub/mario-party-2-recomp#206).
 //
 // Nor is any part where its camera cut to another shot. A part's matrix holds the camera's view (the engine multiplies
 // it in as it walks the model), so a part interpolated across a cut was drawn with the camera partway from one shot to
@@ -587,6 +594,9 @@ namespace {
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
+        // Whether it is a part of a model not drawn in the frame before, whose place is a nearer one (the header says
+        // why).
+        bool fresh;
         // Whether it seemed to blink (copy_number): drawn at its own matrix unless its camera flew.
         bool doubt;
         // Whether it was drawn in the frame before, its origin then, and its matrix's first three rows then and now,
@@ -689,16 +699,19 @@ namespace {
         return std::isfinite(d) && (d < (MOVING * MOVING));
     }
 
-    // Whether two origins are one place: within a hundredth of their distance from the eye.
-    bool same_place(const float a[3], const float b[3]) {
+    // Whether two origins are one place: within a hundredth of their distance from the eye (or share of it).
+    bool same_place(const float a[3], const float b[3], float share = 0.01f) {
         float d = 0.0f;
         float r = 0.0f;
         for (int c = 0; c < 3; c++) {
             d += (a[c] - b[c]) * (a[c] - b[c]);
             r = std::fmax(r, std::fmax(std::fabs(a[c]), std::fabs(b[c])));
         }
-        return std::sqrt(d) <= (r * 0.01f + 0.01f);
+        return std::sqrt(d) <= (r * share + 0.01f);
     }
+    // The place of a model new in a frame, for the parts it draws at their own matrix with it: a thousandth of their
+    // distance from the eye (the header says why).
+    constexpr float NEW_PLACE = 0.001f;
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
     // its near plane's distances), and whether it cut to another shot there.
@@ -1766,6 +1779,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
     const bool model_before = model_drawn_before(id, frame);
     here.spreads = here.own && !(keep && !paired && model_before);
+    here.fresh = here.own && keep && !paired && !model_before;
     here.went_on = went_on && keep;
     here.spun = spun && keep;
     // A course's part is never one thing with another part at its place (the header says why).
@@ -1803,11 +1817,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
-        if (other.course || (camera_of(other.id) != camera) || (other.own == here.own) ||
-            !same_place(other.origin, here.origin)) {
+        if (other.course || (camera_of(other.id) != camera) || (other.own == here.own)) {
             continue;
         }
-        if (here.own ? !here.spreads : !other.spreads) {
+        const Placed& by = here.own ? here : other;
+        if (!by.spreads || !same_place(other.origin, here.origin, by.fresh ? NEW_PLACE : 0.01f)) {
             continue;
         }
         if (here.own) {
