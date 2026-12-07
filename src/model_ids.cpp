@@ -182,6 +182,18 @@
 // pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between filled
 // the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out of the
 // view in the frame between, as it is in the frame after.
+// That is, a part that came at the eye: its step came nearer the eye than two and a half times how far it came along
+// the line of sight in it. A part the camera goes by, off to the side of its way, crosses the eye's plane too, and
+// drawn at its place of the frame after while the parts beside it are drawn partway, it stands apart from them. Mario
+// Party 2's hub camera follows the player to Mini-Game Land moving sideways as much as forward, and in one frame the
+// staircase's landing and the floor beside it (and every part at their place) crossed the eye's plane about 330 units
+// below and beside it, coming 96 units along the line of sight in a step of 149: drawn at their place of the frame
+// after, the frames between showed a white gap between the carpet, drawn partway, and the landing's bottom step
+// (n64hub/mario-party-2-recomp#207). The mist banks pass 120 to 170 units below the eye, coming 80 to 105 units along
+// the line of sight: at most 1.9 times it, where the hub's floor and stairs passed 3.2 times it or more. A few banks
+// cross well off to the side, 2.7 to 3.8 times it, and drawn partway they stay out of the frames between's view. At
+// 120 Hz the gap was 54 to 78 of the 86 columns of the landing's edge white in two or three frames between; with
+// this none are, and Bobsled Run's races show no more white frames than with every crossing drawn at its own.
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
@@ -650,6 +662,9 @@ namespace {
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
+    // How near the eye a part's way passes, at most, for it to have passed the eye (the header says how): two and a
+    // half times how far it came along the line of sight in its step.
+    constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
     // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
@@ -1200,7 +1215,25 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
-            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
+            if (moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f))) {
+                // Where its step came nearest the eye, against how far it came along the line of sight.
+                float way[3];
+                float long_way = 0.0f;
+                float toward = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    way[c] = origin[c] - it->second.origin[c];
+                    long_way += way[c] * way[c];
+                    toward -= it->second.origin[c] * way[c];
+                }
+                float t = std::fmin(std::fmax(toward / long_way, 0.0f), 1.0f);
+                float nearest = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    float at = it->second.origin[c] + (t * way[c]);
+                    nearest += at * at;
+                }
+                float sight = way[2];
+                passed = nearest <= (PASSING * PASSING * sight * sight);
+            }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
