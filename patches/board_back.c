@@ -139,6 +139,13 @@ s32 board_back_4x3(void) {
     return (widest > 0.0f) && (widest <= WIDEST_4X3);
 }
 
+// Whether a zoomed map no wider than 4:3 still makes the picture 4:3 (board_back_zoom_held).
+static s32 zoom_held;
+
+void board_back_zoom_held(s32 held) {
+    zoom_held = held;
+}
+
 void board_back_scene_widest(f32 widest) {
     scene_widest = widest;
 }
@@ -286,7 +293,8 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
         map_left = map_right;
         map_right = swap;
     }
-    if ((map_width > 0) && (map_left >= -EDGE) && (map_right <= SCREEN_W + EDGE)) {
+    if ((map_width > 0) && (((map_left >= -EDGE) && (map_right <= SCREEN_W + EDGE)) ||
+                            (zoom_held && (scale > 1.0f) && (map_width <= SCREEN_W)))) {
         frame_4x3 = frame;
     } else {
         frame_4x3 = frame - 2;
