@@ -2018,12 +2018,6 @@ namespace {
         if (drawn == 0) {
             return;
         }
-        // Where the game puts it: one reaching past 4:3 has its x moved right by sprite_reach while it does
-        // (mp_hud_sprite_reach), and is the same sprite moved as little as it starts or stops reaching.
-        if (sprite_reaching && (sprite_moved != 0)) {
-            box[0] -= sprite_reach * 4;
-            box[2] -= sprite_reach * 4;
-        }
         // The box, not each rectangle: a picture drawn in strips is cut into another number of them as it grows or
         // shrinks, and is the same sprite moved as little.
         auto found = own_sprites.find(sprite);
@@ -2050,19 +2044,13 @@ namespace {
             if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
                 continue;
             }
-            // A tile of 4-bit colour indices keeps its palette, so its pairing is in its mirror bits alone, from the
-            // pairing's lowest two bits: from its 0x10 and 0x20, look-alikes drawn one after another took the same
-            // mirror bits, sixteen at a time, and RT64 paired them with each other as if they had none.
-            uint32_t mirrors = own.pairing >> 4;
-            if ((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B)) {
-                mirrors = own.pairing & 3u;
-            } else {
+            if (!((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B))) {
                 w1 ^= (own.pairing & 0xFu) << 20;
             }
-            if (((mirrors & 1u) != 0) && ((w1 & MASK_S) == 0)) {
+            if (((own.pairing & 0x10u) != 0) && ((w1 & MASK_S) == 0)) {
                 w1 ^= MIRROR_S;
             }
-            if (((mirrors & 2u) != 0) && ((w1 & MASK_T) == 0)) {
+            if (((own.pairing & 0x20u) != 0) && ((w1 & MASK_T) == 0)) {
                 w1 ^= MIRROR_T;
             }
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
@@ -2286,9 +2274,6 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
         sprite_picture = false;
         sprite_clipped = true;
-        // Paired only with itself (mp_hud_sprite_unpair_moved): a window's sprites, its gloves and text, look alike
-        // and slide together as a page does.
-        sprite_unpairing = true;
         uint16_t left = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_left / SCREEN_W);
         uint16_t right = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_right / SCREEN_W);
         GfxCommand commands[5];
