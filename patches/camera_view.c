@@ -100,11 +100,15 @@
 #define SCREEN_W 320
 // The whole screen's right edge as some scenes give it, at the last pixel and not past it: Mario Party's Bowl Over,
 // Tightrope Treachery, Tug o' War and Chance Time set a camera's scissor to (0, 0, 319, 239), as do Mario Party 2's
-// Bowl Over, Chance Time and Rainbow Run and Mario Party 3's Fridged Bridges. The console leaves the screen's last
+// Bowl Over, Chance Time and Rainbow Run and Mario Party 3's Frigid Bridges. The console leaves the screen's last
 // column undrawn; RT64 kept such a camera's view inside 4:3, beside views of the whole screen that reach the window's
 // edges.
 #define SCREEN_LAST (SCREEN_W - 1)
 #define SCREEN_H 240
+// The whole screen's bottom edge as the same scenes give it, at the last line and not past it. The console leaves the
+// screen's last line undrawn, which a TV's overscan hid; the window showed it as a strip of the clear colour under the
+// 3D, along the window's whole width (Mario Party's Tightrope Treachery, about 9 pixels tall at 3840x2160).
+#define SCREEN_LAST_LINE (SCREEN_H - 1)
 #define WIDEST_4X3 (4.0f / 3.0f)
 #define BORDER_LEFT 16
 #define BORDER_TOP 12
@@ -316,13 +320,21 @@ static void new_pass(Gfx** gfx) {
     gDPSetDepthImage((*gfx)++, DEPTH_IMAGE);
 }
 
+// The whole screen's bottom edge, at 239 as some scenes give it.
+static s32 bottom_edge(s32 bottom) {
+    return (bottom == SCREEN_LAST_LINE) ? SCREEN_H : bottom;
+}
+
 void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     u16 left_origin = G_EX_ORIGIN_LEFT;
     u16 right_origin = G_EX_ORIGIN_RIGHT;
     f32 widest = board_back_widest();
-    s32 game_top = top, game_bottom = bottom;
+    s32 game_top, game_bottom;
     s32 sideways = (left > BORDER_LEFT) || ((left != 0) && (right < BORDER_RIGHT));
 
+    bottom = bottom_edge(bottom);
+    game_top = top;
+    game_bottom = bottom;
     spanning = FALSE;
     marking = FALSE;
     if (board_back_4x3() && (left == INSET_LEFT) && (top == INSET_TOP) && (right == INSET_RIGHT) &&
@@ -474,6 +486,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     s32 right_x = 0;
     s32 fitted;
 
+    bottom = bottom_edge(bottom);
     if (!camera_view_split(left, right)) {
         camera_view_scissor(gfx, left, top, right, bottom);
         return;
