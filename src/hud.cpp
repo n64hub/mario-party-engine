@@ -207,7 +207,9 @@
 //   moved or grew, and RT64 paired none of them with the frame before's: Mario Party 3's Bobbing Bow-loons' brick wall
 //   (func_8004BCE4_main), as the minigame's opening zooms out over it, stepped once a game frame while the towers in
 //   front of it moved on every frame. One that would reach past 1023 moved, which a corner's 12 bits can't hold, stays
-//   cut. mp_hud_view_picture_end joins the picture's strips as mp_hud_sprite_end does a sprite's, each edge between
+//   cut. In a 4:3 picture its rectangles are kept 4:3 (G_EX_ASPECT_ADJUST) till mp_hud_view_picture_end, moved or not:
+//   one the screen's size covers the scissor's width, which RT64 stretches over the window, and the wall, as the zoom
+//   stopped, snapped to a window's width over 4:3's wider. mp_hud_view_picture_end joins the picture's strips as mp_hud_sprite_end does a sprite's, each edge between
 //   two of them first moved down onto a line's top, the strip under it starting as much further into its texture:
 //   Mario Party 3's Bounce 'n' Trounce draws its curtains and cloud canopy as a 320-texel picture 1.47 times its size,
 //   five rows a strip (each loading six, the next strip's first too), its edges every 7.33 lines, part way down one,
@@ -2969,7 +2971,8 @@ namespace {
     // Where the picture's strips start in the display list, after the scissor its code writes, for join_strips at
     // mp_hud_view_picture_end: 0 for none.
     gpr view_strips = 0;
-    // Whether mp_hud_wide_strips_picture_start set the rectangles' aspect, for mp_hud_view_picture_end to put back.
+    // Whether mp_hud_wide_strips_picture_start or mp_hud_view_picture_start set the rectangles' aspect, for
+    // mp_hud_view_picture_end to put back.
     bool strips_wide = false;
 }
 
@@ -2977,6 +2980,19 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
                                           float bottom, int32_t scissor) {
     view_moved = 0;
     strips_key = 0;
+    // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
+    // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
+    // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
+    // 4:3 till the zoom stopped with it the screen's size, then a window's width over 4:3's wider in one frame, cut
+    // back to the 4:3 middle (its bricks 1.4 times as wide in a 1.9:1 window, their rows as high), and narrowed again
+    // as the closing zoomed in.
+    if (picture_4x3) {
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
+        emit(rdram, gfx, commands, 2);
+        strips_wide = true;
+    }
     view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
     int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
     int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
