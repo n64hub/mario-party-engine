@@ -189,7 +189,11 @@
 //   picture is. Mario Party 2's func_8007A7FC_7B3FC draws Balloon Burst's platforms and pumps, gauges and all, as 46
 //   rectangles a few rows each, each covering the scissor's whole width: RT64 by itself stretched them over the
 //   window, the gauges a third wider than the 4:3 middle the scene's 3D (their needles) is drawn in, the needles off
-//   them.
+//   them. In a wider picture, one whose rectangles reach across the screen (a backdrop) goes on to its bottom and sides
+//   as a sprite's picture does (picture_to_bottom, picture_to_sides) and is stretched over the window
+//   (G_EX_ASPECT_STRETCH): RT64 by itself stretches only a rectangle reaching the scissor's right edge, and Mario Party
+//   2's Honeycomb Havoc draws its sky, tree and ground with it from x 0 to 319 and 2.5 lines short of the bottom, so
+//   they stayed in the 4:3 middle with black beside and under them.
 //   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
@@ -2208,6 +2212,10 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
     sprite_reaching = true;
     const int32_t reach = reach_past_4x3();
     sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+    // A window's sprite keeps the scissor to its tints it opened with.
+    if (sprite_clipped) {
+        return;
+    }
     GfxCommand commands[6];
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
@@ -2288,6 +2296,19 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         gEXSetScissorAlign(&commands[1], left, right, 0, 0, -SCREEN_W, 0, 0, 0, SCREEN_W, SCREEN_H);
         whole_screen(&commands[4]);
         open_emit(rdram, gfx, commands, 5);
+        // One reaching past 4:3's edges reaches as any other sprite in the middle does (below), its x moved so that the
+        // game draws it whole rather than cut off at the screen's left edge, under that scissor still: a page sliding
+        // in from the left had its text cut off at 4:3's left edge, inside its own tint, "ck" of Minus Block.
+        if (sprite_boxed) {
+            if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
+                reach_start(rdram, gfx);
+            }
+        } else if ((width <= 0.0f) || (at && reaches_past_4x3(sprite_x, width))) {
+            reach_start(rdram, gfx);
+        } else if (!at) {
+            sprite_reach_pending = true;
+            sprite_reach_width = width;
+        }
         return;
     }
     sprite_front = front_pictures && !picture_4x3 && sprite_picture && (width >= SCREEN_W);
@@ -2789,6 +2810,19 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
 namespace {
     // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
     gpr own_start = 0;
+
+    // Whether the texture rectangles from start to end reach together from the screen's left edge to its right.
+    bool spans_screen(uint8_t* rdram, gpr start, gpr end) {
+        int left = SCREEN_W * 4, right = 0;
+        for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            if ((w0 >> 24) == 0xE4) {
+                left = std::min(left, (int)(((uint32_t)MEM_W(4, at) >> 12) & 0xFFF));
+                right = std::max(right, (int)((w0 >> 12) & 0xFFF));
+            }
+        }
+        return (left <= 0) && (right >= SCREEN_W * 4);
+    }
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
@@ -2813,6 +2847,34 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
             join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true);
             break;
         }
+    }
+    // In a picture wider than 4:3, a backdrop (the picture's rectangles reaching across the screen) goes on to the
+    // screen's bottom and sides where it stops a few lines or pixels short of them, as a sprite's does, and is
+    // stretched over the window: its commands are moved two on for the aspect before them, and RT64's own is put back
+    // after them. Nothing is added for any other picture, so the game's display list grows only by a backdrop's four.
+    // RT64 by itself stretches only a rectangle reaching the pass's scissor's right edge: Mario Party 2's Honeycomb
+    // Havoc draws its sky, tree and ground (func_8007A7FC_7B3FC) from x 0 to 319, and they stayed in the 4:3 middle,
+    // black beside them, and 2.5 lines short of the screen's bottom, a black band under them.
+    if (!own_picture && (start != 0)) {
+        end = (int32_t)MEM_W(0, gfx);
+        picture_to_bottom(rdram, start, end);
+        picture_to_sides(rdram, start, end);
+        if (spans_screen(rdram, start, end)) {
+            for (gpr at = end - 8; at >= start; at -= 8) {
+                MEM_W(16, at) = MEM_W(0, at);
+                MEM_W(20, at) = MEM_W(4, at);
+            }
+            GfxCommand commands[4];
+            gEXEnable(&commands[0]);
+            gEXSetRectAspect(&commands[1], G_EX_ASPECT_STRETCH);
+            gEXEnable(&commands[2]);
+            gEXSetRectAspect(&commands[3], G_EX_ASPECT_AUTO);
+            MEM_W(0, gfx) = (int32_t)start;
+            emit(rdram, gfx, commands, 2);
+            MEM_W(0, gfx) = (int32_t)(end + 16);
+            emit(rdram, gfx, &commands[2], 2);
+        }
+        return;
     }
     if (own_picture) {
         own_picture = false;
@@ -2975,6 +3037,25 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
     MEM_W(command + 4, moved_end) = end_word1;
 }
 
+// The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
+// commands at commands, for one it moved). How many commands it wrote.
+static int reach_end(uint8_t* rdram, GfxCommand* commands) {
+    bool moved = sprite_reaching && (sprite_moved != 0);
+    sprite_reaching = false;
+    if (!moved) {
+        return 0;
+    }
+    if (sprite_moved_float) {
+        MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
+        sprite_moved_float = false;
+    } else {
+        MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
+    }
+    sprite_moved = 0;
+    gEXSetRectAlign(commands, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    return 2;
+}
+
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
@@ -3017,11 +3098,14 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     if (sprite_clipped) {
         sprite_clipped = false;
-        GfxCommand commands[5];
-        gEXEnable(&commands[0]);
-        scissor_own(&commands[1]);
-        whole_screen(&commands[4]);
-        close_emit(rdram, gfx, commands, 5);
+        GfxCommand commands[7];
+        int count = 0;
+        gEXEnable(&commands[count++]);
+        count += reach_end(rdram, &commands[count]);
+        scissor_own(&commands[count]);
+        count += 3;
+        whole_screen(&commands[count++]);
+        close_emit(rdram, gfx, commands, count);
         return;
     }
     if (sprite_picture) {
@@ -3060,21 +3144,10 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         return;
     }
     if (sprite_reaching) {
-        sprite_reaching = false;
         GfxCommand commands[7];
         int count = 0;
         gEXEnable(&commands[count++]);
-        if (sprite_moved != 0) {
-            if (sprite_moved_float) {
-                MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
-                sprite_moved_float = false;
-            } else {
-                MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
-            }
-            sprite_moved = 0;
-            gEXSetRectAlign(&commands[count], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
-            count += 2;
-        }
+        count += reach_end(rdram, &commands[count]);
         scissor_own(&commands[count]);
         count += 3;
         whole_screen(&commands[count++]);

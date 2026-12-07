@@ -42,7 +42,18 @@
 //   halfway to the next one's place. A copy takes another's number within a fiftieth of its distance from the eye of
 //   where that one's step goes on to, or within a quarter of it of where one first drawn the frame before was (the
 //   blocks fly in from the eye at the start, a tenth of their distance a frame), so a copy that comes into the walk
-//   ahead of one at rest, a block's length away, gets a number of its own, and isn't interpolated. A part drawn once,
+//   ahead of one at rest, a block's length away, gets a number of its own, and isn't interpolated. Where its camera's
+//   view is known for the frame (its game's patch set the camera up once since the frame before, below), a copy's place
+//   and step are taken in the world, not in its camera's view, and a copy also takes the number of one that stood just
+//   where it stands, its step left out. Mario Party 2's hub, come back up the stairs from Mini-Game Land, sweeps its
+//   camera round onto Toad at up to a quarter of the props' distance a frame, and its star trees' pots and its ropes'
+//   posts are each copies of one part: in the view, 7 to 25 copies a frame of the sweep lost their numbers or took
+//   another's, so a pot was drawn in the frames between partway to another's place, on the carpet, and its tree's top,
+//   drawn once, went on without it. And a row of copies at rest, one spacing apart, that each took its neighbour's
+//   number once, did so every frame after, its step of the frame before a spacing: the posts and ropes jumped sideways
+//   with the camera still, and the star rug's eyes, two copies of one part, merged and split
+//   (n64hub/mario-party-2-recomp#207). Matched in the world, the sweep's 3 to 25 a frame came to its first two frames
+//   and one other, and the 3 a frame at rest to none in 300 frames. A part drawn once,
 //   as it was the frame before, keeps the number it had then (its step taken from it either way) unless it moved a
 //   tenth of its distance from the eye both from where it was and from where its step of the frame before goes on to,
 //   and its distance from the eye changed by a hundredth or more (a block that breaks and is put away far below). Not
@@ -553,9 +564,13 @@ namespace {
     // A part's copies (its ID less the copy): how many its model's last walk queued, and those drawn in a frame, each
     // number's origin and its step from the frame before (where its number was drawn then), and those of the frame
     // before.
+    // A copy's place and step in the world too, where its camera's view was known (world_place).
     struct Copy {
         float origin[3];
         float step[3];
+        bool world;
+        float place[3];
+        float place_step[3];
     };
     struct Copies {
         uint32_t walk;
@@ -717,15 +732,24 @@ namespace {
     constexpr float NEW_PLACE = 0.001f;
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
-    // its near plane's distances), and whether it cut to another shot there.
+    // its near plane's distances), and whether it cut to another shot there. And what takes a point of its view back
+    // into the world (where its view can be inverted), and how many times it was set up since the frame's first part.
     struct View {
         bool known;
         float eye[3];
         float forward[3];
         float step;
+        bool world;
+        float t[3];
+        float to_world[3][3];
+        int32_t setups;
     };
     View views[CAMERAS];
     bool cut[CAMERAS];
+    // Whether each camera was set up once for the frame, so its view is the one its parts were drawn with, and the frame
+    // that was told for.
+    bool single_view[CAMERAS];
+    int32_t single_view_frame = -1;
     // The camera last set up, whose queue is drawn next.
     int32_t drawing_camera = -1;
 
@@ -858,6 +882,55 @@ namespace {
         return jumped;
     }
 
+    // What takes a point of the camera's view back into the world: the view takes a point of the world v to v R + t (a
+    // row vector), so the point p of the view was (p - t) R^-1. None where R can't be inverted.
+    void read_world(uint8_t* rdram, gpr view, View& v) {
+        float m[3][3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                m[r][c] = element(rdram, view, r * 4 + c);
+            }
+            v.t[r] = element(rdram, view, 12 + r);
+        }
+        float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        v.world = std::isfinite(det) && (det != 0.0f);
+        if (!v.world) {
+            return;
+        }
+        float inv[3][3] = {
+            { m[1][1] * m[2][2] - m[1][2] * m[2][1], m[0][2] * m[2][1] - m[0][1] * m[2][2], m[0][1] * m[1][2] - m[0][2] * m[1][1] },
+            { m[1][2] * m[2][0] - m[1][0] * m[2][2], m[0][0] * m[2][2] - m[0][2] * m[2][0], m[0][2] * m[1][0] - m[0][0] * m[1][2] },
+            { m[1][0] * m[2][1] - m[1][1] * m[2][0], m[0][1] * m[2][0] - m[0][0] * m[2][1], m[0][0] * m[1][1] - m[0][1] * m[1][0] },
+        };
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                v.to_world[r][c] = inv[r][c] / det;
+            }
+        }
+    }
+
+    // Where a part of the camera at origin in its view stands in the world, where its view is known for the frame: the
+    // camera set up once since the frame before's first part (a camera set up twice draws two views, Bobsled Run's).
+    bool world_place(uint32_t camera, const float origin[3], int32_t frame, float place[3]) {
+        if (frame != single_view_frame) {
+            for (int c = 0; c < CAMERAS; c++) {
+                single_view[c] = (views[c].setups == 1);
+                views[c].setups = 0;
+            }
+            single_view_frame = frame;
+        }
+        if ((camera >= (uint32_t)CAMERAS) || !single_view[camera] || !views[camera].world) {
+            return false;
+        }
+        const View& v = views[camera];
+        for (int c = 0; c < 3; c++) {
+            place[c] = (origin[0] - v.t[0]) * v.to_world[0][c] + (origin[1] - v.t[1]) * v.to_world[1][c] +
+                       (origin[2] - v.t[2]) * v.to_world[2][c];
+        }
+        return std::isfinite(place[0]) && std::isfinite(place[1]) && std::isfinite(place[2]);
+    }
+
     // Whether a part moved from one origin to the other as far as a blink (a tenth of its distance from the eye or more).
     bool blink_far(const float a[3], const float b[3]) {
         float d = 0.0f;
@@ -872,7 +945,8 @@ namespace {
     }
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
-    int32_t copy_number(uint32_t part_id, const float origin[3], int32_t frame) {
+    // place is where it stands in the world, where world says its camera's view is known (world_place).
+    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], int32_t frame) {
         copy_blinked = false;
         auto found = copies.find(part_id);
         if (found == copies.end()) {
@@ -941,13 +1015,22 @@ namespace {
                 if (!(c.had & (1u << i)) || (c.taken & (1u << i))) {
                     continue;
                 }
+                // In the world where both frames' views are known, so a camera that moves or turns moves no copy at
+                // rest, and in the camera's view otherwise; from where its step goes on to, or from where it was.
+                const Copy& was = c.before[i];
+                const bool in_world = world && was.world;
+                const float* at = in_world ? place : origin;
+                const float* there = in_world ? was.place : was.origin;
+                const float* step = in_world ? was.place_step : was.step;
                 bool stepped = (c.had_stepped & (1u << i)) != 0;
                 float d = 0.0f;
+                float still = 0.0f;
                 for (int k = 0; k < 3; k++) {
-                    float to = c.before[i].origin[k] + (stepped ? c.before[i].step[k] : 0.0f);
-                    d += (origin[k] - to) * (origin[k] - to);
+                    float to = there[k] + (stepped ? step[k] : 0.0f);
+                    d += (at[k] - to) * (at[k] - to);
+                    still += (at[k] - there[k]) * (at[k] - there[k]);
                 }
-                float share = std::sqrt(d) / ((stepped ? COPY_NEAR : COPY_NEW) * reach + 0.01f);
+                float share = std::sqrt(std::fmin(d, still)) / ((stepped ? COPY_NEAR : COPY_NEW) * reach + 0.01f);
                 if ((share <= 1.0f) && ((best < 0) || (share < best_share))) {
                     best = i;
                     best_share = share;
@@ -969,10 +1052,14 @@ namespace {
         }
         if (best >= 0) {
             c.taken |= 1u << best;
+            const bool world_step = world && (from >= 0) && c.before[from].world;
             for (int k = 0; k < 3; k++) {
                 c.now[best].step[k] = (from >= 0) ? (origin[k] - c.before[from].origin[k]) : 0.0f;
                 c.now[best].origin[k] = origin[k];
+                c.now[best].place_step[k] = world_step ? (place[k] - c.before[from].place[k]) : 0.0f;
+                c.now[best].place[k] = world ? place[k] : 0.0f;
             }
+            c.now[best].world = world;
             c.stepped |= (from >= 0) ? (1u << best) : 0u;
         }
         return best;
@@ -1158,6 +1245,8 @@ extern "C" void mp_model_camera(uint8_t* rdram, recomp_context* ctx) {
         return;
     }
     cut[camera] = camera_cut(rdram, ctx->r5, ctx->r6, views[camera]);
+    read_world(rdram, ctx->r5, views[camera]);
+    views[camera].setups++;
     drawing_camera = camera;
 }
 
@@ -1708,7 +1797,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
         }
-        int32_t copy = copy_number(id, origin, frame);
+        float world_at[3];
+        bool world = world_place(camera_of(id), origin, frame, world_at);
+        int32_t copy = copy_number(id, origin, world, world_at, frame);
         seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.

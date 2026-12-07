@@ -47,7 +47,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Party's pause menu's Item List tint, `mp_hud_sprite_height`). Of a window's pictures only its tint, one all of one
   colour, is stretched; its other sprites, its text among them, stay in the 4:3 middle in line with each other, cut to
   where its tint is stretched to, so none of a menu's page parked off the screen or sliding in is drawn in the window's
-  sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`).
+  sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`), and one crossing 4:3's edges reaches past
+  them inside its tint as the sprites above do, so a page sliding across the window isn't cut off at 4:3's edges.
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
   drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
   bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
