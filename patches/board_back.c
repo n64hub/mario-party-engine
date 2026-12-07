@@ -73,6 +73,11 @@
 // picture of 320x240 behind its 3D or a stage built only as wide as 4:3, wider for a stage whose 3D ends short of a
 // wide window's edges, its camera's view stopping where the stage does and black past it.
 //
+// A game's patch may zoom such a map about the screen's middle until it reaches the window's sides, its shape kept and
+// its top and bottom cut off by as much (board_back_view's scale), where the map is only scenery (Mario Party's
+// order-of-play scene). Zoomed, it reaches past 4:3, but the picture stays 4:3 when the patch says so
+// (board_back_zoom_held): what is drawn over the map keeps its 4:3 size and place, and the map alone fills the sides.
+//
 // RT64 reads extended commands only after a gEXEnable in the same display list (it forgets it at each list's start).
 
 #define SCREEN_W 320
