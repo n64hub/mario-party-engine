@@ -270,9 +270,6 @@
 // commands a part: a part whose tag would leave less than a quarter of the list after it is left untagged, for RT64 to
 // pair as before, so the tags never take the room the game draws the rest of its frame in.
 
-#include <string>
-#include <cstdio>
-#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -1953,11 +1950,11 @@ namespace {
 // over the face: the banner whole, with its bowed top and the ropes' ends. RT64 draws only what is strictly nearer, so
 // which of the two wins depends on that rounding, a little different each frame: the banner's top cut straight and
 // the ropes gone, the cut jumping from one frame to the next, and at a high resolution more so
-// (n64hub/mario-party-2-recomp#202). So the banner is drawn at a projection that puts it BANNER_NEARER nearer: the
-// game's own, but for its depth's column (as the Crane Game's shadow above). Its list is not one of its own, so the
-// part's call to the igloo's list calls a copy of it made in the frame's display list instead: the igloo's commands
-// up to the banner, then the banner's own in the igloo's list (to its end) at that projection, pushed and popped
-// around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
+// (n64hub/mario-party-2-recomp#202). So the banner is drawn at a modelview that puts it a BANNER_NEARER part of its
+// distance nearer the eye: the part's own, scaled toward the eye, so it lands on the same pixels with a nearer depth.
+// Its list is not one of its own, so the part's call to the igloo's list calls a copy of it made in the frame's display
+// list instead: the igloo's commands up to the banner, then the banner's own in the igloo's list (to its end) at that
+// modelview, pushed and popped around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
 // model loads them) and the banner's commands below.
 namespace {
     // Each offset from the banner's first command, its gDPSetTextureImage (whose address is the model's).
@@ -2036,32 +2033,6 @@ namespace {
     // The part's call to the igloo's list, from `from` to *gfx, made a call to its copy as above, at *gfx.
     void banner_nearer(uint8_t* rdram, gpr from, gpr gfx, gpr list, int32_t list_bytes) {
         uint32_t start = (uint32_t)from, end = (uint32_t)MEM_W(0, gfx);
-        // DEBUG (local only)
-        static FILE* dbg = getenv("MP_BANNER_LOG") ? fopen(getenv("MP_BANNER_LOG"), "w") : nullptr;
-        static int dbg_n = 0;
-        if (dbg && dbg_n < 400 && kseg0(start, 0) && end > start && end - start < 0x2000) {
-            for (uint32_t c = start; c < end; c += 8) {
-                uint32_t w0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), w1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
-                if ((w0 >> 24) != 0xDE || !kseg0(w1, 0x800)) continue;
-                for (uint32_t k = 0; k < 160; k++) {
-                    uint32_t x0 = (uint32_t)MEM_W(0, (gpr)(int32_t)(w1 + 8 * k)), x1 = (uint32_t)MEM_W(4, (gpr)(int32_t)(w1 + 8 * k));
-                    if (x0 == 0x01010020 && x1 == 0x010033D0) {
-                        dbg_n++;
-                        fprintf(dbg, "part %08x..%08x (%u cmds) list %08x bytes %d room %d call@%08x %08x:%08x target %08x k %u match %08x\n",
-                                start, end, (end - start) / 8, (uint32_t)list, list_bytes, (int32_t)(list + list_bytes - end),
-                                c, w0, w1, w1, k, igloo_banner(rdram, w1));
-                        for (uint32_t d = start; d < end && d < start + 0x200; d += 8)
-                            fprintf(dbg, "  %08x:%08x\n", (uint32_t)MEM_W(0, (gpr)(int32_t)d), (uint32_t)MEM_W(4, (gpr)(int32_t)d));
-                        uint32_t pr = 0, pa = 0;
-                        for (uint32_t d = start; d >= (uint32_t)list + 8 && pr == 0;) { d -= 8; if (((uint32_t)MEM_W(0, (gpr)(int32_t)d) >> 24) == 0xDA && ((uint32_t)MEM_W(0, (gpr)(int32_t)d) & 4)) { pr = (uint32_t)MEM_W(0, (gpr)(int32_t)d); pa = (uint32_t)MEM_W(4, (gpr)(int32_t)d); } }
-                        fprintf(dbg, "  last proj-ish mtx %08x:%08x\n", pr, pa);
-                        fflush(dbg);
-                        break;
-                    }
-                    if ((x0 >> 24) == 0xDF) break;
-                }
-            }
-        }
         if (!kseg0(start, 0) || !kseg0(end, 0) || (end <= start) || ((end - start) > PART_BYTES) ||
             ((uint32_t)list > start)) {
             return;
@@ -2084,9 +2055,9 @@ namespace {
         if (((int32_t)(list + list_bytes - end) - (head + BANNER_COMMANDS) * 8) < (list_bytes / 4)) {
             return;
         }
-        // The part's modelview, the last loaded before the call (Mario Party 2 loads an identity projection and draws
-        // through the modelview, the camera's view and projection in it), and nothing between it and the banner that
-        // loads another. Its address is physical, as RT64 reads it.
+        // The part's modelview, the last loaded before the call, and nothing between it and the banner that loads or
+        // pops another. It takes a point to the camera's space, the eye at its origin, the projection applied after it.
+        // Its address is physical, as RT64 reads it.
         uint32_t modelview = 0;
         for (uint32_t c = start; c < (uint32_t)call; c += 8) {
             uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
@@ -2106,9 +2077,6 @@ namespace {
         for (int i = 0; i < 16; i++) {
             elements[i] = element(rdram, matrix, i);
         }
-        { static FILE* mdbg = getenv("MP_BANNER_LOG") ? fopen((std::string(getenv("MP_BANNER_LOG")) + ".mtx").c_str(), "w") : nullptr; static int mn = 0;
-          if (mdbg && mn++ < 60) { fprintf(mdbg, "mv %08x end %08x:", modelview, end); for (int i = 0; i < 16; i++) fprintf(mdbg, " %g", elements[i]);
-            fprintf(mdbg, "\n"); fflush(mdbg); } }
         // A point v goes to v M (a row vector), the camera's space, the eye at its origin: scaled toward the eye, it is
         // drawn where it was, a little nearer.
         for (int r = 0; r < 4; r++) {
