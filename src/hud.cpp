@@ -41,6 +41,10 @@
 //   puts them at hardcoded 4:3 places, so in a wider window they sat in its middle, the right ones over the scene.
 //   mp_hud_side_group does the same for one sprite group a minigame made itself, with the x it put it at (Mario
 //   Party 3's Rockin' Raceway, each player's portrait and carrots).
+// - mp_hud_split_group where a minigame drawn as a split screen (CAMERA_VIEW_SPLIT, patches/camera_view.c) has put a
+//   sprite group over one of its pieces, with the x of that piece's middle: in a wider window each piece is drawn
+//   wider and its middle moves out from the window's, so the group is moved as far, and stays over its piece's scene
+//   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -512,6 +516,15 @@ namespace {
     Side sides[SIDES];
     int32_t side_members = 0;
     int sides_next = 0;
+    // The groups drawn over a piece of a split screen (mp_hud_split_group), 0 for none, with the x of that piece's
+    // middle on the screen.
+    struct Split {
+        gpr group;
+        float middle;
+    };
+    Split splits[SIDES];
+    int32_t split_members = 0;
+    int splits_next = 0;
     // A bar across the screen (mp_hud_bar): its pieces' groups, 0 for none, and their pictures' data, and the rows of the
     // screen over it, from bar_top up to bar_bottom.
     struct BarPiece {
@@ -906,6 +919,18 @@ namespace {
         return any;
     }
 
+    // Whether this sprite's group is drawn over a split screen's piece, as mp_hud_split_group set, with the x of that
+    // piece's middle on the screen in middle.
+    bool split_of(uint8_t* rdram, gpr sprite, float& middle) {
+        for (const Split& known : splits) {
+            if ((known.group != 0) && has_member(rdram, known.group, split_members, sprite)) {
+                middle = known.middle;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The side of the window this sprite's group is drawn at, as mp_hud_side_sprites set: -1 left, 1 right, 0 none.
     int side_of(uint8_t* rdram, gpr sprite) {
         for (const Side& known : sides) {
@@ -1111,6 +1136,35 @@ extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, in
     }
 }
 
+// mp_hud_split_group(group, members, middle): the group at group, its members' addresses at members bytes into it, is
+// drawn over a piece of a split screen (a camera's view drawn as CAMERA_VIEW_SPLIT, patches/camera_view.c) whose middle
+// is at x middle on the screen: in a wider window it is moved as far as that piece's middle is (split_times), so it
+// stays over the piece's scene (Mario Party's Face Lift, each player's hand over their face, a quarter of the screen).
+// Until the group is killed; called again for a group, it takes the new middle.
+extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, int32_t middle) {
+    split_members = members;
+    if (group == 0) {
+        return;
+    }
+    Split* slot = nullptr;
+    for (Split& known : splits) {
+        if (known.group == group) {
+            slot = &known;
+        }
+    }
+    for (Split& known : splits) {
+        if ((slot == nullptr) && (known.group == 0)) {
+            slot = &known;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &splits[splits_next];
+        splits_next = (splits_next + 1) % SIDES;
+    }
+    slot->group = group;
+    slot->middle = (float)middle;
+}
+
 // mp_hud_bar(ids, count, basic, groups, members, top, bottom): count of the game's basic sprites, their indexes at ids
 // (as mp_hud_side_sprites reads them), are the pieces of a bar across the screen, whose sprites are over it from row top
 // of the screen up to bottom. Every sprite drawn from one of the pieces' pictures (the bar's other tiles, the same
@@ -1186,6 +1240,11 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             known.group = 0;
         }
     }
+    for (Split& known : splits) {
+        if (known.group == group) {
+            known.group = 0;
+        }
+    }
     for (BarPiece& piece : bar) {
         if (piece.group == group) {
             piece.group = 0;
@@ -1210,6 +1269,7 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
 extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(messages, 0, sizeof(messages));
     std::memset(sides, 0, sizeof(sides));
+    std::memset(splits, 0, sizeof(splits));
     std::memset(bar, 0, sizeof(bar));
     for (Window& window : windows) {
         window = Window();
@@ -2405,7 +2465,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // texels right by as the screen's pixels: the alignment adds their share of the stretch, as it does the whole
     // pixels'. Bobsled Run's racers, placed at their progress's whole pixel and nudged by the part below it, moved
     // the stretch's third of a pixel on each whole pixel and none between, a step every few game frames.
-    bool over_bar = (panel < 0) && (side == 0) && (with_bar == OnBar::Over);
+    // A sprite of a group over a split screen's piece (mp_hud_split_group): moved as far as the piece's middle is, its
+    // middle's distance from the screen's times how much wider than 4:3 the pieces are drawn (camera_view.c's
+    // split_times: the window's, or the picture's widest where that is narrower) less the distance it already has.
+    float split_middle = 0.0f;
+    bool split = (panel < 0) && (side == 0) && !picture_4x3 && split_of(rdram, sprite, split_middle);
+    bool over_bar = (panel < 0) && (side == 0) && !split && (with_bar == OnBar::Over);
     if (over_bar) {
         float x = bar_sprite_x(rdram, sprite);
         auto nudged = nudges.find(sprite);
@@ -2414,7 +2479,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         }
         fraction = std::clamp(x / (float)SCREEN_W, 0.0f, 1.0f);
     }
-    sprite_aligned = !picture_4x3 && (over_bar || (side != 0) ||
+    sprite_aligned = !picture_4x3 && (over_bar || split || (side != 0) ||
                                       ((panel >= 0) && ((panels[panel].side != 0) || (fraction != 0.5f))));
     if (!sprite_aligned) {
         // Any other sprite in the 4:3 middle (none of a panel's, a side's or the bar's) is drawn where it is, as a
@@ -2449,7 +2514,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     float half = picture_short_half();
     uint16_t origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * fraction);
     int32_t offset = -(int32_t)((origin * SCREEN_W * 4) / G_EX_ORIGIN_RIGHT);
-    if (half > 0.0f) {
+    if (split) {
+        float aspect = picture_aspect();
+        if ((picture_widest > 4.0f / 3.0f) && (picture_widest < aspect)) {
+            aspect = picture_widest;
+        }
+        float moved = (split_middle - HALF) * (aspect / (4.0f / 3.0f) - 1.0f);
+        origin = G_EX_ORIGIN_CENTER;
+        offset = (int32_t)std::lround((moved - HALF) * 4.0f);
+    } else if (half > 0.0f) {
         origin = G_EX_ORIGIN_CENTER;
         offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
     }
