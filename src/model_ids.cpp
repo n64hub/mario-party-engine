@@ -734,10 +734,9 @@ namespace {
     // How far a part that passed the eye may stand off where another model's part would carry it, at most, to have
     // gone with it (the header says how): a hundredth of how far apart they are.
     constexpr float WENT_WITH = 0.01f;
-    // How far a camera's eye moved, at most, in its near plane's distances, and how far it turned, at most (the cosine of
-    // a quarter of a degree), to have stood still (the header says why).
-    constexpr float STILL_STEP = 0.01f;
-    constexpr float STILL_TURN = 0.9999905f;
+    // How far a part's camera's eye may have moved, at most, for the part to have come past it of its own (the header
+    // says how): half as far as the part's step.
+    constexpr float EYE_SHARE = 0.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
     // in and the last frame the part was. And whether it was put back as another part of its model's copy jumped
@@ -824,15 +823,15 @@ namespace {
     constexpr float NEW_PLACE = 0.001f;
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
-    // its near plane's distances, and whether it stood still since the setup before), and whether it cut to another shot
-    // there. And what takes a point of its view back
+    // its near plane's distances, and how far it moved in the world since the setup before, infinitely far where that
+    // isn't known or it jumped), and whether it cut to another shot there. And what takes a point of its view back
     // into the world (where its view can be inverted), and how many times it was set up since the frame's first part.
     struct View {
         bool known;
         float eye[3];
         float forward[3];
         float step;
-        bool still;
+        float moved;
         bool world;
         float t[3];
         float to_world[3][3];
@@ -909,7 +908,7 @@ namespace {
     bool camera_cut(uint8_t* rdram, gpr view, gpr projection, View& last) {
         bool known = last.known;
         last.known = false;
-        last.still = false;
+        last.moved = INFINITY;
 
         // The near plane's distance, from a perspective that sets w from z (w = z * m23): m32 / (m22 + m23).
         float m22 = element(rdram, projection, 10);
@@ -974,7 +973,7 @@ namespace {
             last.forward[c] = forward[c];
         }
         last.step = jumped ? 0.0f : step;
-        last.still = known && !jumped && std::isfinite(step) && (step <= STILL_STEP) && (turn >= STILL_TURN);
+        last.moved = (known && !jumped && std::isfinite(step)) ? (step * near_distance) : INFINITY;
         return jumped;
     }
 
@@ -1364,10 +1363,11 @@ namespace {
                 }
                 float sight = way[2];
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) &&
-                         !(views[camera_of(id)].still && went_with(id, it->second, origin, frame));
+                         !((views[camera_of(id)].moved <= (EYE_SHARE * std::sqrt(long_way))) &&
+                           went_with(id, it->second, origin, frame));
                 if ((getenv("MP_RING_LOG") != nullptr) && (nearest <= (PASSING * PASSING * sight * sight))) {
-                    fprintf(stderr, "RING %d PASS %08x with%d still%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1,
-                            views[camera_of(id)].still ? 1 : 0, std::sqrt(nearest), sight);
+                    fprintf(stderr, "RING %d PASS %08x with%d eye %.1f step %.1f near %.1f sight %.1f\n", frame, id, passed ? 0 : 1,
+                            views[camera_of(id)].moved, std::sqrt(long_way), std::sqrt(nearest), sight);
                 }
             }
             float axis[3];
