@@ -340,6 +340,31 @@
 // (n64hub/mario-party-2-recomp#207). After, each of the belts' 4 parts is drawn from its stand-in 146 times, from its
 // first put-back on. A part drawn in the frame before keeps its own: Bobsled Run's course pieces, drawn each frame,
 // keep theirs.
+// A part put back as another part of its model's copy jumps another way isn't looping: its model swung, the part with
+// it. Mario Party 2's Bobsled Run, before the race, swings a part of a character of 16 parts 3.1 units a frame and back
+// 10.9 every 12 frames, while the parts beside it swing back the other way, 27.5 and 10.5 units, and the frame between
+// drew it from its stand-in 3 times, on past where it turned. Cake Factory swings a part of another back 13.9 units as
+// two beside it jump 100 to 135 degrees off it, drawn from its stand-in 3 times, and puts back 6 of a third's 13 parts
+// together, 6 to 9 units each but 65 to 77 degrees off one another, drawn 6 times (n64hub/mario-party-2-recomp#207). A
+// loop's parts go back alone or along one line: Cake Factory's belts are models of one part each, the screen before a
+// minigame scrolls models of 3 and 4 parts, each part put back 8000 units by the same move, and Bobsled Run brings four
+// models of 3 parts on toward the eye, one part stepping 16 to 23 units a frame and put back 80 to 115 every 6 or 7
+// frames, the other two stepping 5 to 7 and put back 25 to 55 in the same frame, their jumps within 26 degrees of one
+// another in all but a few frames, drawn from stand-ins 76 times in one play of the race. So a part put back where
+// another part of its copy drawn in the frame jumped off its step (its step less its step of the frame before) by 5
+// units or more, more than 60 degrees off this part's jump, is not drawn from its stand-in until 150 frames pass
+// without it put back, nor is a part of the copy put back before that part in the frame. On the same plays the two
+// swinging parts are refused all 6 of their draws and the four models keep 73 of their 76 at any bound from 37 to 90
+// degrees; at 60 the 13-part character keeps 2 of its 6, and the belts keep their 146 each. A model put back whole, its
+// parts by one move, is not told from a loop: Bobsled Run's sleds, models of 3 parts standing in the middle of each
+// view, are put back 6 to 115 units at a time, all parts by one move. At 30 frames a second they are kept off their
+// stand-ins only as no put-back came within a quarter of the one before (27 put-backs of the two found their stand-ins
+// kept and drawn the frame before); at 60 they are drawn from them 17 times in a race, in two runs of a few frames
+// each. Nor does where a part is put back tell them: a loop's part put back comes back near where its last put-back
+// left it only on the screen before a minigame and on the belts; Bobsled Run's four looping models come back 0.9 of
+// their back off it (the median), the sleds 0.8 to 1. In the game itself, at 60 frames a second, Cake Factory's
+// characters draw nothing from stand-ins (12 draws without the rule, at 30) and its belts 146 each, Bobsled Run's
+// swinging part nothing (3 without it), the four looping models 118 and the sleds their 17, the same in two plays.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -656,6 +681,12 @@ namespace {
         gpr again[AGAINS];
         // The stand-in's ID it is drawn in (put back, the header says how), or 0.
         uint32_t wrap_id;
+        // Whether it was drawn in the two frames before, and then its jump off its step: its step into this frame less
+        // its step into the frame before. And the stand-in it was put back under in this frame, or -1 (wrap_tag; the
+        // header says why).
+        bool jumps;
+        float jump[3];
+        int32_t wrapped;
     };
     constexpr size_t PLACED = 512;
     Placed placed[PLACED];
@@ -687,14 +718,16 @@ namespace {
     constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
-    // in and the last frame the part was. The stand-in's ID is its place here, in a range clear of the engine's other
-    // groups and the HUD's.
+    // in and the last frame the part was. And whether it was put back as another part of its model's copy jumped
+    // another way, since it was first: never drawn from its stand-in. The stand-in's ID is its place here, in a range
+    // clear of the engine's other groups and the HUD's.
     struct Wrap {
         uint32_t id;
         float back[3];
         int32_t wrapped;
         int32_t stood;
         int32_t seen;
+        bool with_model;
     };
     constexpr int32_t WRAPS = 16;
     Wrap wraps[WRAPS];
@@ -703,6 +736,9 @@ namespace {
     constexpr int32_t WRAP_KEPT = 150;
     // How far a move back may lie from the one before, at most, to be the same: a quarter of that one.
     constexpr float WRAP_SAME = 0.25f;
+    // How near a jump of another part of a put-back part's model's copy lies to the part's own, at most, to be along
+    // it, its put-back (the header says how): the cosine of 60 degrees.
+    constexpr float WRAP_ALONG = 0.5f;
     // A stand-in's commands: its gEXEnable and group (three), a branch past its matrix (eight commands of floats), the
     // matrix's load (two), one vertex and the pop; more than the part's own ID's load (wrap_tag) takes.
     constexpr int32_t STAND_IN_BYTES = 16 * 8;
@@ -1576,6 +1612,7 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
             p.keep = u.keep;
             p.jumped = u.jumped;
             p.course = true;
+            p.wrapped = -1;
         }
         group(rdram, at, u.id, u.keep, position_of(u.keep, turning_camera[u.camera], u.jumped));
         at += 16;
@@ -1596,7 +1633,8 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
 // back before, drawn at its matrix moved on by that move: its group, the matrix's floats in the list (branched past),
 // gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
 // was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
-// the list hasn't room.
+// the list hasn't room. And never from the stand-in where the part was put back as another part of its model's copy
+// jumped another way (the header says why).
 static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
                     int32_t frame, gpr list, int32_t list_bytes) {
     here.wrap_id = 0;
@@ -1615,6 +1653,35 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far (the header
     // says why).
     const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
+    // step by 5 units or more, more than 60 degrees off this part's jump. And a part of the copy put back before it in
+    // this frame is marked so where this part jumped 5 units or more, more than 60 degrees off its jump (the header
+    // says why).
+    here.wrapped = -1;
+    bool with_model = false;
+    for (size_t i = 0; here.jumps && (i < placed_count); i++) {
+        const Placed& other = placed[i];
+        if (other.course || !other.jumps || ((other.id >> COPY_SHIFT) != (here.id >> COPY_SHIFT))) {
+            continue;
+        }
+        float facing = 0.0f;
+        float other_length = 0.0f;
+        float here_length = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            facing += here.jump[c] * other.jump[c];
+            other_length += other.jump[c] * other.jump[c];
+            here_length += here.jump[c] * here.jump[c];
+        }
+        if (facing >= (WRAP_ALONG * std::sqrt(other_length * here_length))) {
+            continue;
+        }
+        if (put_back && (other_length >= (MOVING * MOVING))) {
+            with_model = true;
+        }
+        if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id) && (here_length >= (MOVING * MOVING))) {
+            wraps[other.wrapped].with_model = true;
+        }
+    }
     int32_t index = -1;
     int32_t free = -1;
     int32_t gone = -1;
@@ -1650,7 +1717,9 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         const bool stood = (w.stood == frame - 1);
         std::memcpy(w.back, back, sizeof(back));
         w.wrapped = frame;
-        if (same && stood && kept && room) {
+        w.with_model = w.with_model || with_model;
+        here.wrapped = index;
+        if (same && stood && kept && room && !w.with_model) {
             GfxCommand enable;
             gEXEnable(&enable);
             MEM_W(0, at) = enable.values.word0;
@@ -1675,7 +1744,8 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             return at;
         }
         index = free;
-        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame };
+        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame, with_model };
+        here.wrapped = index;
     }
     if ((index < 0) || !room) {
         return at;
@@ -1892,6 +1962,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // Its step of the frame before, where it was drawn in the three frames before and that step was about as long as
     // its step before it (within a quarter), for a part put back (wrap_tag; the header says why).
     bool steady = here.stepped && (last_seen->second.before_frame == frame - 2) && last_seen->second.before_stepped;
+    here.jumps = here.stepped && (last_seen->second.before_frame == frame - 2);
+    for (int c = 0; c < 3; c++) {
+        here.jump[c] = here.jumps ? ((origin[c] - last_seen->second.origin[c]) -
+                                     (last_seen->second.origin[c] - last_seen->second.before[c])) : 0.0f;
+    }
     float was_step[3] = {};
     float was_length = 0.0f;
     float step_before = 0.0f;
@@ -1947,6 +2022,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.doubt = false;
     here.jumped = jumped;
     here.wrap_id = 0;
+    here.wrapped = -1;
     here.own = (now.sign != 0) && (!keep || !paired);
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
     const bool model_before = model_drawn_before(id, frame);
