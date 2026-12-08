@@ -1418,6 +1418,16 @@ namespace {
     // By the sprite's address.
     std::unordered_map<gpr, Scaled> scaled;
 
+    // A sprite drawn in strips, as join_strips last saw it: its first strip's steps, and how many times in a row since
+    // they last changed it has been drawn at them.
+    struct Steps {
+        int32_t dsdx, dtdy;
+        int still;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Steps> sprite_steps;
+
     // A display list's command, its two words.
     struct Command {
         uint32_t w0, w1;
@@ -1879,7 +1889,21 @@ namespace {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
         }
-        if (!lined && !laid) {
+        if (!lined && !laid && (key != 0) && (strips.size() > 1)) {
+            // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
+            // drawn without joins (see the header).
+            auto found = sprite_steps.find(key);
+            if (found == sprite_steps.end()) {
+                sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 2};
+            } else if ((found->second.dsdx != strips[0].dsdx) || (found->second.dtdy != strips[0].dtdy)) {
+                found->second = {strips[0].dsdx, strips[0].dtdy, 0};
+            } else if (found->second.still < 2) {
+                found->second.still++;
+            }
+            if (sprite_steps[key].still < 2) {
+                std::fill(joins.begin(), joins.end(), 0);
+                any = false;
+            }
             unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
         }
         if (!any) {
