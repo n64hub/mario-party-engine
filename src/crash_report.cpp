@@ -175,7 +175,8 @@ void write_stack(const CONTEXT* faulted) {
     // The thread's stack, unwound with each function's own unwind data, as a debugger does without symbols.
     CONTEXT ctx = *faulted;
     put("\r\nStack (innermost first):\r\n");
-    for (int i = 0; i < 64 && ctx.Rip != 0; i++) {
+    // A first frame at 0 is a call through a null pointer: shown, and its caller found as a leaf's.
+    for (int i = 0; i < 64 && (ctx.Rip != 0 || i == 0); i++) {
         char at[MAX_PATH * 3 + 32];
         where(reinterpret_cast<const void*>(ctx.Rip), at, sizeof(at));
         put("  %2d %s\r\n", i, at);
