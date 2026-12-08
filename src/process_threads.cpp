@@ -51,6 +51,7 @@
 #include "ultramodern/ultramodern.hpp"
 #include "lightweightsemaphore.h"
 #include "process_threads.h"
+#include "crash_report.h"
 
 // ultramodern's (threads.cpp): which game thread this native thread is.
 extern thread_local PTR(OSThread) thread_self;
@@ -299,6 +300,10 @@ extern "C" void recomp_prc_resume(uint8_t* rdram, recomp_context* ctx) {
         std::lock_guard lock{ workers_mutex };
         running[key] = w;
     }
+    // What a crash report names (crash_report.h).
+    mp_crash_report::game.rdram.store(rdram, std::memory_order_relaxed);
+    mp_crash_report::game.process.store(key, std::memory_order_relaxed);
+    mp_crash_report::game.process_entry.store(w->entry, std::memory_order_relaxed);
 #ifdef MP_PROCESS_STATS
     auto start = stats_clock::now();
     int32_t reason = run_until_back(w);
