@@ -416,8 +416,6 @@
 // in.
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1514,12 +1512,6 @@ namespace {
                     next.set_off = (past > 0.0f) && (back >= (MOVING * MOVING));
                 }
                 jumped = jump ? (leapt ? LEAPT : (next.set_off ? STILL : JUMPED)) : STILL;
-                if ((getenv("MP_JUMP_LOG") != nullptr) && (jump || next.set_off)) {
-                    fprintf(stderr, "JUMP %d %08x step %.2f before %.3f cos %.3f reach %.1f share %.4f leapt %d bf %d "
-                            "eye %.2f at %.1f %.1f %.1f set_off %d\n", frame, id, step, before, cosine, reach, step / reach,
-                            leapt ? 1 : 0, frame - it->second.before_frame, views[camera_of(id)].moved, origin[0],
-                            origin[1], origin[2], next.set_off ? 1 : 0);
-                }
             }
             // Where it eased to a stop and turned back: its step and its step of the frame before under 5 units, the
             // one against the other. Kept while it steps under 5 units a frame.
@@ -2408,11 +2400,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     else {
         group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun);
-    }
-    if ((getenv("MP_TRACE") != nullptr) && ((id >> 16) == (uint32_t)strtoul(getenv("MP_TRACE"), nullptr, 16))) {
-        fprintf(stderr, "TRACE %d %08x at %.2f %.2f %.2f jumped %d cam %d kept %d steady %d wrap %08x pos %d\n", frame, id,
-                origin[0], origin[1], origin[2], here.jumped, turning_camera[camera], kept ? 1 : 0, steady ? 1 : 0,
-                here.wrap_id, position_of(kept, turning_camera[camera], here.jumped));
     }
     at += 16;
     if (placed_count < PLACED) {
