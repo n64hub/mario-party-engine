@@ -2784,6 +2784,12 @@ namespace {
 // modelview, pushed and popped around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
 // model loads them) and the banner's commands below.
 namespace {
+    // A command at an offset into a list, its two words.
+    struct Words {
+        uint32_t offset;
+        uint32_t word0;
+        uint32_t word1;
+    };
     // Each offset from the banner's first command, its gDPSetTextureImage (whose address is the model's).
     constexpr Words IGLOO_BANNER[] = {
         { 0x000, 0xFD100000, 0 },          { 0x068, 0x01010020, 0x010033D0 }, { 0x070, 0x07000204, 0x00000406 },
