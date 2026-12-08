@@ -399,6 +399,19 @@
 // against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
 // the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
 //
+// A model whose texture the game scrolls, moving its vertices' texture coordinates on each frame and not its matrix
+// (`mp_model_scrolled`, which a game's hook calls with the model's slot and the texture's width and height in texels),
+// has its parts' texture coordinates interpolated too (gEXMatrixGroup's texcoord component, AUTO, where every other
+// tag skips it), for the next two frames after a call. RT64 takes a step of the coordinates between the game's frames
+// only where the part's vertices stand where they stood; it wraps the step at a point (gEXSetTexcoordWrapPoint, written
+// after the part's tag), and the engine sets it to the texture's size, so the step where the game wraps the scroll back
+// a whole texture is the scroll's own small one. Mario Party 1's opening scrolls its green-screen intro's backdrop, a
+// model filling the screen behind Toad and the star, 4.2 texels a frame: untagged, every frame between drew the
+// backdrop where the frame before had it, and frame_check read the scene as the frame before again, the whole picture,
+// in runs of 20 to 71 frames. On the first map plan (1280x720, 60 Hz, 2D backgrounds at 4:3), the picture held
+// amid motion in 139 frames before and 33 after, a part held in 175 and 22, a part off the rest in 8 and 3; the
+// backdrop moved 15 pixels a frame (of 640) in each of a game frame's two frames, evenly, as the scene ran.
+//
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
 // is left untagged, for RT64 to pair as before, so the tags never take the room the game draws the rest of its frame
