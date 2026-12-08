@@ -326,6 +326,13 @@
 // shown swept the upper and the lower belts back, and 7 held the belts alone while the rest of the picture moved;
 // after, none, and the belts held only where the whole picture did (the host showing a game frame's second frame as its
 // first, 28 times, 67 before).
+// And a part is put back only where it stepped on evenly before: its step of the frame before about as long as its step
+// before that (within a quarter). Mario Party 2's Bobsled Run bobs a sled's parts as it slides (steps of 4.1, 4.0 and
+// 2.6 units, then 11.7 back) and loops a part of the course through steps of 2, 0, 2, 0.6, 0.4, 2, 0 and 2 units, then
+// 5 back, each moving back about as far again and again: drawn from a stand-in, the frame between drew them further
+// back than they went (the sled about 13 units where it went 11.7), apart from the rest of their model, and the frame
+// checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
+// frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -337,16 +344,6 @@
 #include <unordered_map>
 
 #include "display_list.h"
-#include <cstdio>
-#include <cstdlib>
-static int dbg_why = 0;
-static bool dbg_on() {
-    static int on = -1;
-    if (on < 0) {
-        on = (std::getenv("MP_SNAP_LOG") != nullptr) ? 1 : 0;
-    }
-    return on == 1;
-}
 
 namespace {
     constexpr int32_t SLOTS = 128;
@@ -528,7 +525,8 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that. And its matrix's first three rows in that frame, as they are.
+    // in before that. And its matrix's first three rows in that frame, as they are. And its step into that frame before
+    // (its origin there less its origin in the frame before that), where it was drawn in both, or 0.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -537,6 +535,8 @@ namespace {
         int32_t before_frame;
         float before[3];
         float rows[9];
+        bool before_stepped;
+        float before_step[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -1191,8 +1191,10 @@ namespace {
         bool blinked = false;
         bool passed = false;
         if (it != seen.end()) {
+            next.before_stepped = (it->second.before_frame == it->second.frame - 1);
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
+                next.before_step[c] = next.before_stepped ? (it->second.origin[c] - it->second.before[c]) : 0.0f;
             }
         }
         if (paired) {
@@ -1272,9 +1274,6 @@ namespace {
         }
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
-        dbg_why = (far ? 1 : 0) | (spun ? 2 : 0) | (blinked ? 4 : 0) | (passed ? 8 : 0) |
-                  (((it != seen.end()) && (it->second.pose.sign != now.sign)) ? 16 : 0) | ((it == seen.end()) ? 32 : 0) |
-                  ((now.sign == 0) ? 64 : 0);
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -1488,8 +1487,7 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
     uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
-                   component, component, component,
-                   keep ? G_EX_COMPONENT_INTERPOLATE : G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
+                   component, component, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
                    G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
         MEM_W(i * 8, at) = commands[i].values.word0;
@@ -1502,10 +1500,6 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 // turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     uint8_t position = position_of(keep, turned, p.jumped);
-    if (dbg_on()) {
-        std::fprintf(stderr, "SNAPRE id=%08x keep=%d pos=%u turned=%u jumped=%u wrap=%08x\n", p.id, keep ? 1 : 0,
-                     position, turned, p.jumped, p.wrap_id);
-    }
     if (p.wrap_id != 0) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
     }
@@ -1589,7 +1583,8 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
 // nothing, and the part to be drawn in its stand-in's group (here.wrap_id); otherwise its stand-in, where it was put
 // back before, drawn at its matrix moved on by that move: its group, the matrix's floats in the list (branched past),
 // gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
-// was drawn in the two frames before, `was_step` its step of the frame before then. Nothing where the list hasn't room.
+// was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
+// the list hasn't room.
 static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
                     int32_t frame, gpr list, int32_t list_bytes) {
     here.wrap_id = 0;
@@ -1869,11 +1864,21 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
         std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
     }
-    // Its step of the frame before, where it was drawn in the two frames before, for a part put back (wrap_tag).
-    const bool steady = here.stepped && (last_seen->second.before_frame == frame - 2);
+    // Its step of the frame before, where it was drawn in the three frames before and that step was about as long as
+    // its step before it (within a quarter), for a part put back (wrap_tag; the header says why).
+    bool steady = here.stepped && (last_seen->second.before_frame == frame - 2) && last_seen->second.before_stepped;
     float was_step[3] = {};
+    float was_length = 0.0f;
+    float step_before = 0.0f;
     for (int c = 0; steady && (c < 3); c++) {
         was_step[c] = last_seen->second.origin[c] - last_seen->second.before[c];
+        was_length += was_step[c] * was_step[c];
+        step_before += last_seen->second.before_step[c] * last_seen->second.before_step[c];
+    }
+    if (steady) {
+        was_length = std::sqrt(was_length);
+        step_before = std::sqrt(step_before);
+        steady = std::fabs(was_length - step_before) <= (WRAP_SAME * step_before);
     }
     bool paired = false;
     bool turned = false;
@@ -2004,13 +2009,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
-    if (dbg_on()) {
-        std::fprintf(stderr,
-                     "SNAP f=%d id=%08x cam=%u keep=%d kept=%d paired=%d own=%d why=%d jumped=%u turning=%u spun=%d "
-                     "o=%.1f,%.1f,%.1f\n",
-                     frame, id, camera, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, dbg_why,
-                     here.jumped, turning_camera[camera], here.spun ? 1 : 0, origin[0], origin[1], origin[2]);
-    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
