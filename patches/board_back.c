@@ -151,6 +151,10 @@ void board_back_zoom_held(s32 held) {
     zoom_held = held;
 }
 
+s32 board_back_sides_filled(void) {
+    return zoom_held && board_back_4x3();
+}
+
 void board_back_scene_widest(f32 widest) {
     scene_widest = widest;
 }
