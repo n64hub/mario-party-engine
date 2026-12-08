@@ -401,12 +401,14 @@
 // A part that eased to a stop and turned back, then set off past where it turned, is neither put back nor jumped: it
 // set off from its easy motion, as a thing let go does. Where a part stepped under 5 units a frame in the frame it
 // turned and the frame before (its step against the one before), and on under 5 units a frame since, coming 5 units or
-// more back from there, a move of 5 units or more from a step under 5 that lands past where it turned is interpolated,
-// however its camera turned or moved, unless it leapt. Mario Party 1's opening bobs its star over the green backdrop,
-// 0.08 to 1.61 units a frame, turning at 76.25 high and coming back to 63.09, then sends it up 20 units to 83.09, 435
-// units from the eye: steady, more than twice its step and against it, it was put back, at its new place in the
-// frame between, 20.8 pixels of 640 up where the game's own frame had it still. A loop's parts never ease to a stop:
-// the belts, the water and the course step on in one direction until put back.
+// more back from there, a move of 5 units or more against a step under 5 that lands past where it turned is
+// interpolated, however its camera turned or moved, unless it leapt. Mario Party 1's opening bobs its star over the
+// green backdrop, 0.08 to 1.61 units a frame, turning at 76.25 high and coming back to 63.09, then sends it up 20 units
+// to 83.09, 435 units from the eye: steady, more than twice its step and against it, it was put back, at its new place
+// in the frame between, 20.8 pixels of 640 up where the game's own frame had it still. A loop's parts never ease to a
+// stop: the belts, the water and the course step on in one direction until put back. And a move along its step is a
+// jump as before: on the same play, 451 frames before the star, all 112 parts drawn in one frame move 73 to 88 units
+// at once, along their steps of under 5: the 8 of them that had eased and turned would be drawn partway, the rest not.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -1499,9 +1501,9 @@ namespace {
                 bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
                              (step >= (LEAPING * reach));
                 leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
-                // Set off: from a step under 5 units, past where it eased to a stop and turned, having come 5 units
-                // or more back from there (the header says why).
-                if (it->second.eased && (it->second.before_frame == frame - 2) && (before < MOVING)) {
+                // Set off: from a step under 5 units, against it, past where it eased to a stop and turned, having come
+                // 5 units or more back from there (the header says why).
+                if (it->second.eased && (it->second.before_frame == frame - 2) && (before < MOVING) && (along < 0.0f)) {
                     float past = 0.0f;
                     float back = 0.0f;
                     for (int c = 0; c < 3; c++) {
