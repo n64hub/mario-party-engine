@@ -1658,6 +1658,20 @@ namespace {
         return true;
     }
 
+    // How a sprite's strips lie against each other, as a hash: how many, each one's tile and the texel its texture
+    // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
+    // that differ in one of them differ in it; one drawn at another scale alone does not.
+    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t k = 0; k < strips.size(); k++) {
+            int32_t joined = (k < joins.size()) && (joins[k] != 0);
+            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+                hash = (hash ^ (uint32_t)v) * 1099511628211ull;
+            }
+        }
+        return hash;
+    }
+
     // Where a strips picture's strips are (their edges and texture coordinates), as a hash: any two frames that differ
     // in one of them differ in it. With relative, their edges are counted from the first strip's corner, so a picture
     // moved whole, every strip as far, is placed as it was.
@@ -1679,20 +1693,24 @@ namespace {
     // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
     // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
-                         const std::vector<Strip>& strips, bool placed = false, bool laid = false) {
-        if ((key == 0) || (strips.size() < 2) || (!placed && !laid)) {
+                         const std::vector<Strip>& strips, bool placed = false, bool laid = false,
+                         uint64_t layout = 0) {
+        if ((key == 0) || (strips.size() < 2)) {
             return;
         }
-        uint64_t place = placed ? placement(strips) : placement(strips, true);
+        bool sprite = !placed && !laid;
+        uint64_t place = sprite ? layout : (placed ? placement(strips) : placement(strips, true));
+        int32_t dsdx = sprite ? 0 : strips[0].dsdx;
+        int32_t dtdy = sprite ? 0 : strips[0].dtdy;
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {strips[0].dsdx, strips[0].dtdy, 0, place};
+            scaled[key] = {dsdx, dtdy, 0, place};
             return;
         }
         Scaled& last = found->second;
-        if ((last.dsdx != strips[0].dsdx) || (last.dtdy != strips[0].dtdy) || (last.placed != place)) {
-            last.dsdx = strips[0].dsdx;
-            last.dtdy = strips[0].dtdy;
+        if ((last.dsdx != dsdx) || (last.dtdy != dtdy) || (last.placed != place)) {
+            last.dsdx = dsdx;
+            last.dtdy = dtdy;
             last.placed = place;
             last.palette ^= 1;
         }
@@ -1833,7 +1851,9 @@ namespace {
                     break;
             }
         }
-        unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        if (lined || laid) {
+            unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
         // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
@@ -1858,6 +1878,9 @@ namespace {
         for (size_t k = 0; k + 1 < strips.size(); k++) {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
+        }
+        if (!lined && !laid) {
+            unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
         }
         if (!any) {
             return;
