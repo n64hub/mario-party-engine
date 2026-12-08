@@ -346,7 +346,9 @@
 //   With Me draws its winner's banner and its row of tiles in strips loaded the same way in each game frame of the
 //   zoom, and sets a strip's lower edge a row higher in some than in others, and RT64 hashes a tile's texels to its
 //   lower edge and pairs a rectangle only with one of the same, so those strips went unpaired and stepped at the game's
-//   frame rate. The start sends a gEXEnable before the scene.
+//   frame rate. A size the game sets a single row farther than that is held where it was: the row of tiles is sized a
+//   row farther in a few game frames of the zoom, rows it loaded but drew in no frame before, and that strip went
+//   unpaired in the first of them. The start sends a gEXEnable before the scene.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -3578,6 +3580,9 @@ namespace {
     // 30 frames a second.
     constexpr uint32_t UNCUT_SIZE_CALLS = 120;
 
+    // A texel row in a tile size's coordinates (10.2).
+    constexpr uint32_t SIZE_ROW = 4;
+
     // By the caller's key.
     std::unordered_map<uint32_t, Uncut> uncut;
 
@@ -3598,7 +3603,9 @@ namespace {
 
     // Moves the lower edge of each tile size of a scene's commands the game set just after loading its texels down to
     // the farthest row the game set it to in the last UNCUT_SIZE_CALLS (the same texture, tile and other corners, in
-    // any scene), as far as the texels loaded reach: rows the game draws those texels with itself.
+    // any scene), as far as the texels loaded reach: rows the game draws those texels with itself. One the game moves
+    // a single row farther than that is held where it was, so a strip it first sizes a row farther in a frame of the
+    // zoom pairs with the frame before's (a row it then leaves out); farther still is taken as the game's new size.
     void steady_sizes(uint8_t* rdram, gpr start, int count) {
         uncut_calls++;
         for (auto it = uncut_sizes.begin(); it != uncut_sizes.end();) {
@@ -3625,10 +3632,13 @@ namespace {
                     continue;
                 }
                 UncutSize& size = uncut_sizes[{image, (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, ult, (w1 >> 12) & 0xFFF}];
-                if ((size.seen != 0) && (lrt < size.lrt) && (size.lrt <= load_lrt)) {
+                bool held = (size.seen != 0) && (size.lrt <= load_lrt) &&
+                    ((lrt < size.lrt) || (lrt == size.lrt + SIZE_ROW));
+                if (held) {
                     MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | size.lrt);
+                } else {
+                    size.lrt = lrt;
                 }
-                size.lrt = (size.seen != 0) ? std::max(size.lrt, lrt) : lrt;
                 size.seen = uncut_calls;
             }
         }
