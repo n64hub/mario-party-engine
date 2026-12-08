@@ -73,6 +73,11 @@
 // picture of 320x240 behind its 3D or a stage built only as wide as 4:3, wider for a stage whose 3D ends short of a
 // wide window's edges, its camera's view stopping where the stage does and black past it.
 //
+// A game's patch may zoom such a map about the screen's middle until it reaches the window's sides, its shape kept and
+// its top and bottom cut off by as much (board_back_view's scale), where the map is only scenery (Mario Party's
+// order-of-play scene). Zoomed, it reaches past 4:3, but the picture stays 4:3 when the patch says so
+// (board_back_zoom_held): what is drawn over the map keeps its 4:3 size and place, and the map alone fills the sides.
+//
 // RT64 reads extended commands only after a gEXEnable in the same display list (it forgets it at each list's start).
 
 #define SCREEN_W 320
@@ -91,8 +96,10 @@
 #define LINE_WORDS (68 * 2 / 8)
 #define RIGHT_COLUMNS 4
 // How far a map may reach past 4:3's sides, in the screen's pixels, and still leave its picture 4:3: a pixel, since
-// Mario Party 2 draws a map of the screen's size half a pixel right of 4:3 (its 3D's viewport centred at 159.5), from
-// 0.5 to 320.5, right on a half pixel's limit, where a float's rounding would decide.
+// Mario Party 2 and 3 draw a board's map half a pixel right of the screen's pixels (their 3D's viewport centred at
+// 159.5). A map of the screen's size they draw on the whole pixels, from 0 to 320 (a game's left_edge says why: from
+// 0.5 to 320.5 the tiles left a black strip at the picture's left edge), but a map their patch draws as the game does
+// would sit right on a half pixel's limit, where a float's rounding would decide.
 #define EDGE 1.0f
 #define WIDEST_4X3 (4.0f / 3.0f)
 
@@ -112,6 +119,11 @@ static Gfx* list;
 // Whether this frame's tiles are blended over the frame before's picture (board_back_begin_blended).
 static s32 blended;
 static Vtx* next_corner;
+// The screen's 320x240 to the clip space's -1..1, as guOrtho makes it at PROJECTION_SCALE: guMtxF2L truncates to 16.16
+// fixed point, which at a scale of 1 made x's 2 / 320 (409.6 / 65536) 409 / 65536, so a map from 0 to 320 was drawn to
+// 319.53: a black column at the picture's right edge, at 4:3 and at a window's own edge zoomed (y's 2 / 240 lost 0.06 of
+// a pixel). At 480 every entry is a whole number (3, -4, -480, 480): the same projection, exact.
+#define PROJECTION_SCALE 480.0f
 static Mtx projection;
 // A quarter of a pixel to a unit, for the black past a wipe placed finer than the tiles' pixels.
 static Mtx quarter;
@@ -137,6 +149,17 @@ s32 board_back_4x3(void) {
     f32 widest = board_back_widest();
 
     return (widest > 0.0f) && (widest <= WIDEST_4X3);
+}
+
+// Whether a zoomed map no wider than 4:3 still makes the picture 4:3 (board_back_zoom_held).
+static s32 zoom_held;
+
+void board_back_zoom_held(s32 held) {
+    zoom_held = held;
+}
+
+s32 board_back_sides_filled(void) {
+    return zoom_held && board_back_4x3();
 }
 
 void board_back_scene_widest(f32 widest) {
@@ -249,7 +272,7 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
     s32 i, j;
 
     if (projection.m[0][0] == 0) {
-        guOrtho(&projection, 0, SCREEN_W, SCREEN_H, 0, -1, 1, 1);
+        guOrtho(&projection, 0, SCREEN_W, SCREEN_H, 0, -1, 1, PROJECTION_SCALE);
     }
     gEXPushViewport((*gfx)++);
     gSPViewport((*gfx)++, &viewport);
@@ -286,7 +309,8 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
         map_left = map_right;
         map_right = swap;
     }
-    if ((map_width > 0) && (map_left >= -EDGE) && (map_right <= SCREEN_W + EDGE)) {
+    if ((map_width > 0) && (((map_left >= -EDGE) && (map_right <= SCREEN_W + EDGE)) ||
+                            (zoom_held && (scale > 1.0f) && (map_width <= SCREEN_W)))) {
         frame_4x3 = frame;
     } else {
         frame_4x3 = frame - 2;

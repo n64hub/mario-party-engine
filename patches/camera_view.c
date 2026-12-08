@@ -61,7 +61,13 @@
 //   4:3, as it fits the last piece's, with the HUD drawn after it: Desert Dash's left half, alone in its pass, was
 //   drawn otherwise than its right. A quarter draws none (Shell Shocked's, with the triangle in their own passes, drew
 //   their floors black with coloured dashes again): as wide for its height as the screen, its pass is fitted without
-//   it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   it. A scene whose right half, after the triangle, had RT64 texture it with what was drawn before it has that half
+//   draw none (camera_view_split_right_bare), fitted as the last piece is, with the HUD after it: Mario Party 3's End of
+//   the Line drew its right view's lane sign, the 1 on its post by the tunnels, as a square of the screen's own colours
+//   in specks, only the left view's sign whole. Only a half from the screen's middle (or a pixel right of it) goes
+//   without: a piece slid from there keeps the triangle, and End of the Line's right view, slid to no width at the
+//   screen's right side as the left player's view takes the screen, drew its sky over the window past 4:3's right edge,
+//   in a pass RT64 did not fit to 4:3 without it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
 //   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are
 //   origins (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
@@ -100,11 +106,15 @@
 #define SCREEN_W 320
 // The whole screen's right edge as some scenes give it, at the last pixel and not past it: Mario Party's Bowl Over,
 // Tightrope Treachery, Tug o' War and Chance Time set a camera's scissor to (0, 0, 319, 239), as do Mario Party 2's
-// Bowl Over, Chance Time and Rainbow Run and Mario Party 3's Fridged Bridges. The console leaves the screen's last
+// Bowl Over, Chance Time and Rainbow Run and Mario Party 3's Frigid Bridges. The console leaves the screen's last
 // column undrawn; RT64 kept such a camera's view inside 4:3, beside views of the whole screen that reach the window's
 // edges.
 #define SCREEN_LAST (SCREEN_W - 1)
 #define SCREEN_H 240
+// The whole screen's bottom edge as the same scenes give it, at the last line and not past it. The console leaves the
+// screen's last line undrawn, which a TV's overscan hid; the window showed it as a strip of the clear colour under the
+// 3D, along the window's whole width (Mario Party's Tightrope Treachery, about 9 pixels tall at 3840x2160).
+#define SCREEN_LAST_LINE (SCREEN_H - 1)
 #define WIDEST_4X3 (4.0f / 3.0f)
 #define BORDER_LEFT 16
 #define BORDER_TOP 12
@@ -156,6 +166,8 @@ static u16 wipe_origins[2];
 static s32 wipe_edges[4];
 // Whether the scene's 3D is cut at the border's bottom edge (camera_view_border_bottom).
 static s32 border_bottom;
+// Whether the scene's right half of a split screen draws no triangle in its pass (camera_view_split_right_bare).
+static s32 split_right_bare;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
@@ -217,6 +229,10 @@ s32 camera_view_widened(s32 left, s32 right) {
 
 void camera_view_border_bottom(s32 kept) {
     border_bottom = kept;
+}
+
+void camera_view_split_right_bare(s32 bare) {
+    split_right_bare = bare;
 }
 
 s32 camera_view_wipe(u16 origins[2], s32 edges[4]) {
@@ -316,13 +332,21 @@ static void new_pass(Gfx** gfx) {
     gDPSetDepthImage((*gfx)++, DEPTH_IMAGE);
 }
 
+// The whole screen's bottom edge, at 239 as some scenes give it.
+static s32 bottom_edge(s32 bottom) {
+    return (bottom == SCREEN_LAST_LINE) ? SCREEN_H : bottom;
+}
+
 void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     u16 left_origin = G_EX_ORIGIN_LEFT;
     u16 right_origin = G_EX_ORIGIN_RIGHT;
     f32 widest = board_back_widest();
-    s32 game_top = top, game_bottom = bottom;
+    s32 game_top, game_bottom;
     s32 sideways = (left > BORDER_LEFT) || ((left != 0) && (right < BORDER_RIGHT));
 
+    bottom = bottom_edge(bottom);
+    game_top = top;
+    game_bottom = bottom;
     spanning = FALSE;
     marking = FALSE;
     if (board_back_4x3() && (left == INSET_LEFT) && (top == INSET_TOP) && (right == INSET_RIGHT) &&
@@ -375,6 +399,16 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     // than 4:3.
     if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
+    }
+    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): the view inside 4:3 still, its edges from
+    // the window's centre. Mario Party's Tipsy Tourney's four views spilled their boxes over the clouds at 4:3's sides.
+    if (board_back_sides_filled() && (left < right)) {
+        gEXEnable((*gfx)++);
+        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, top,
+                      right - SCREEN_W / 2, bottom);
+        keep_wipe(left, top, right, bottom, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, G_EX_ORIGIN_CENTER,
+                  right - SCREEN_W / 2, top, bottom);
+        return;
     }
     gDPSetScissor((*gfx)++, G_SC_NON_INTERLACE, left, top, right, bottom);
     keep_wipe(left, top, right, bottom, G_EX_ORIGIN_NONE, left, G_EX_ORIGIN_NONE, right, top, bottom);
@@ -456,10 +490,13 @@ static s32 split_fitted_pass(s32 left, s32 top, s32 right, s32 bottom) {
 // quarter's outer edges, with origins, stopped at 16:9's sides in a wider window under the HUD placement 16:9: Mario
 // Party 3's Frigid Bridges at 2340x1234 had 72 pixels of black at each side. The left edge is truncated toward the
 // middle, under a pixel inside the window's left side, where RT64's snap to the grid of whole pixels takes it, and not
-// past it (a scissor left of the window's is no scissor to Vulkan). The snap takes a right edge from the centre down a
-// pixel, so a right edge at the window's side goes two past it, which the window cuts.
+// past it (a scissor left of the window's is no scissor to Vulkan); one a float's hair from a whole pixel is taken as on
+// it, as 21:9's is, 160 by 1.7499999 (2.3333333 over 1.3333334): truncated, it was a pixel inside, and Mario Party 3's
+// End of the Line at 1680x720 had a strip 3 pixels wide at the left view's side the 3D left alone. The snap takes a
+// right edge from the centre down a pixel, so a right edge at the window's side goes two past it, which the window cuts.
 static s32 split_centre_x(s32 x, f32 times) {
-    s32 from = (s32)((right_edge(x) - SCREEN_W / 2) * times);
+    f32 across = (right_edge(x) - SCREEN_W / 2) * times;
+    s32 from = (s32)(across + ((across < 0.0f) ? -0.01f : 0.01f));
 
     if ((right_edge(x) == SCREEN_W) && (times * WIDEST_4X3 >= mp_aspect_ratio() - 0.001f)) {
         from += 2;
@@ -474,6 +511,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     s32 right_x = 0;
     s32 fitted;
 
+    bottom = bottom_edge(bottom);
     if (!camera_view_split(left, right)) {
         camera_view_scissor(gfx, left, top, right, bottom);
         return;
@@ -497,7 +535,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     spanning = FALSE;
     marking = FALSE;
     new_pass(gfx);
-    if (split_half(top, bottom)) {
+    if (split_half(top, bottom) && !(split_right_bare && (left >= SCREEN_W / 2) && (left <= SCREEN_W / 2 + 1))) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);

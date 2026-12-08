@@ -47,7 +47,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Party's pause menu's Item List tint, `mp_hud_sprite_height`). Of a window's pictures only its tint, one all of one
   colour, is stretched; its other sprites, its text among them, stay in the 4:3 middle in line with each other, cut to
   where its tint is stretched to, so none of a menu's page parked off the screen or sliding in is drawn in the window's
-  sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`).
+  sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`), and one crossing 4:3's edges reaches past
+  them inside its tint as the sprites above do, so a page sliding across the window isn't cut off at 4:3's edges.
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
   drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
   bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
@@ -108,9 +109,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   place by RT64's own rule on the part's own steps, but a part has to move 5 units before its turn counts: RT64
   divided a step by its turn's cosine first, so a part easing to a stop and turning back read as a jump, and was put
   at its new place while its neighbours were drawn partway (Mario Party 3's Frigid Bridges, a dark hairline across
-  the bridge at a join between its ice blocks). A part whose move is only its model's, as where the model snaps back to
-  its size about another of its parts drawn before it, jumped as that part did: Mario Party 3's file select put its
-  chest's lid at its new place and drew the body partway as a file was picked, the sky through a gap between them.
+  the bridge at a join between its ice blocks). Nor is a part that eased to a stop, turned back, and then set off past
+  where it turned taken for one put back on a loop: Mario Party 1's opening bobs its star and then sends it up, and the
+  frame between drew it already 20 units up where the game's own frame had it still. A part whose move is only its
+  model's, as where the model snaps back to its size about another of its parts drawn before it, jumped as that part
+  did: Mario Party 3's file select put its chest's lid at its new place and drew the body partway as a file was
+  picked, the sky through a gap between them.
   A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
   keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
   were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
@@ -133,6 +137,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Each part's shadow is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal passed
   faces seen almost edge on through the faces in front of them, dark lines at a high resolution down and inside the
   green pipe (its inner walls) and across a character under the claw (a leg's through the shoe in front of it).
+  A model whose texture the game scrolls (`mp_model_scrolled`, with the texture's size) has its texture coordinates
+  interpolated too, the step wrapped at the texture's size: Mario Party 1's green-screen intro scrolls its backdrop,
+  and untagged, every frame between drew it where the frame before had it, the whole picture held.
 - `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
   mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
   picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
@@ -142,6 +149,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
+- `patches/gfx_tasks.c`: a frame's 3D sent to the RSP as one task, in a game that names its send (`GFX_TASK_SEND`).
+  The model walk ends a task each time the next model is drawn with another of the 3D microcodes (F3DEX2,
+  F3DEX2.NoN, F3DLX2.Rej), so how many tasks a frame's 3D took changed with the models drawn, and RT64, which pairs a
+  frame's tasks with the frame before's by their places, paired a 3D task with another frame's sky and drew its
+  models at the game's rate in the frames between (Mario Party 3's Parasol Plummet at 120 Hz). Such tasks are joined,
+  the end of each one's display list rewritten to switch the near plane's clipping as the next one's microcode does.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
   patch that has to know how far past 4:3 the window shows (Mario Party's board camera, kept where the wider picture
   stays on the map), and for `src/hud.cpp`, whether a scene drawn no wider than an aspect past 4:3 stops short of the
@@ -222,6 +235,12 @@ Anything else the games share comes here when a change needs it in more than one
   | `PAD_LOCK`         | the lock the reads take          | `D_800D12D0`        | `D_800D81A0_D8DA0`    | `D_800ABFA0_main`        |
   | `PAD_LOCK_MESG`    | its message                      | `D_800D12E8`        | `D_800D81B8_D8DB8`    | `D_800ABFB8_main`        |
   | `PAD_CONTROLLERS`  | how many controllers there are   | `D_800F3778`        | `gNumOfControllers`   | `gNumOfControllers`      |
+  | `GFX_TASK_SEND`    | sends a task (optional)          |                     |                       | `func_8000EF64_main`     |
+  | `GFX_TASK_NEXT`    | the ring's next message for it   |                     |                       | `func_8000EF10_main`     |
+  | `GFX_TASK_QUEUE`   | the swap-chain thread's queue    |                     |                       | `gSwapChainMesgQueue`    |
+  | `GFX_TASK_COUNT`   | how many messages are in it      |                     |                       | `gSwapChainMesgTotal`    |
+  | `GFX_TASK_3D`      | a 3D microcode's index (macro)   |                     |                       | `(u) <= 2`               |
+  | `GFX_TASK_NEAR_CLIP` | whether one clips at near      |                     |                       | `(u) == 0`               |
 
   `HuPrcCall`, `HuPrcSleep`, `HuPrcTerminate`, `HuPrcCurrentGet`, `Process` and its fields, and the `EXEC_PROCESS_*`
   values have the same names in every game.

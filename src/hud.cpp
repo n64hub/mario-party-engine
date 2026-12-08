@@ -41,6 +41,10 @@
 //   puts them at hardcoded 4:3 places, so in a wider window they sat in its middle, the right ones over the scene.
 //   mp_hud_side_group does the same for one sprite group a minigame made itself, with the x it put it at (Mario
 //   Party 3's Rockin' Raceway, each player's portrait and carrots).
+// - mp_hud_split_group where a minigame drawn as a split screen (CAMERA_VIEW_SPLIT, patches/camera_view.c) has put a
+//   sprite group over one of its pieces, with the x of that piece's middle: in a wider window each piece is drawn
+//   wider and its middle moves out from the window's, so the group is moved as far, and stays over its piece's scene
+//   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -113,7 +117,11 @@
 //   down with the camera by part of a line a frame: the game rounds each strip's edges to whole lines, so some strips
 //   kept their size and texels and others didn't, RT64 paired the ones that did with the frame before's and slid them
 //   over the frames between while the rest stood where the game put them, and a thin black line of the clear behind
-//   opened across the window at each join slid away from the strip above it.
+//   opened across the window at each join slid away from the strip above it. So is a picture a game draws in its own
+//   code (mp_hud_picture_start), by its first texture image: Mario Party 2's Honeycomb Havoc draws its sky, tree and
+//   ground in 48 strips of five rows (func_8007A7FC_7B3FC) and shakes them up and down by under two lines each game
+//   frame after a block is hit, every strip 4.75 or 5 lines tall in another order each time, and the same lines opened
+//   across the window in the frames between.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -152,7 +160,9 @@
 //   Mushroom Village tints Item List's page with two such sprites (its halves, x 0 and 160), and Current Standings'
 //   with sprites as wide as the screen: Standings' tint covered the window, Item List's only the 4:3 middle, and its
 //   left half, which mp_hud_sprite_reach took for one reaching past 4:3 (from its x less its width), was drawn a pixel
-//   left of the right half, a line of the village between them down the middle.
+//   left of the right half, a line of the village between them down the middle. Mario Party 3 says it too: End of the
+//   Line's views each draw their sky, and the fades over them (black into a tunnel, white before the finish), as a
+//   160 by 240 sprite, which covered only the view's 4:3 part, black past it, while the game's hook said no height.
 // - mp_hud_sprite_groups, from a game's hook just before mp_hud_sprite_start, the sprite manager's table of groups'
 //   addresses, how many it holds and its groups' members' offset, to find a sprite's group (mp_hud_sprite_texels).
 // - mp_hud_sprite_texels, from a game's hook just before mp_hud_sprite_start, the address of the sprite's frame's texels
@@ -170,8 +180,14 @@
 //   flipped every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame before's:
 //   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
 //   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
-//   strips missing as wide as a page slides in a frame. A picture of a group with no such tint (a minigame's sky) is
-//   stretched as before. Such a picture drawn from the top of the screen across its width (a backdrop) whose last rows
+//   strips missing as wide as a page slides in a frame. So the window's other sprites step with its tints in a game
+//   frame any of them moved in (unpair_stepped, their mirror bits flipped as a leapt sprite's are, in every other such
+//   frame), and pair as before while they hold still. The page's text, drawn on the rows of its tints, stepped with
+//   them already (RT64 takes a rect moved along its row onto most of the place of one at its scale left unpaired for
+//   another picture come there), and so did a glove level with one of those rows, while the gloves between rows glided:
+//   Item List's fourth row of gloves (No Koopa, No Boo) stood up to 15 pixels apart from the others as the page slid. A
+//   picture of a group with no such tint (a minigame's sky) is stretched as before.
+//   Such a picture drawn from the top of the screen across its width (a backdrop) whose last rows
 //   stop up to 8 lines short of the bottom edge has its lowest strips go on to that edge, drawing the same rows of the
 //   picture over more lines: Shy Guy Says' sea, 160 by 118 drawn at twice its size, covers 236 of the 240 lines, and
 //   in the 4 under it the game's dark fill showed through the waves drawn over it, a dark blue band along the bottom
@@ -185,7 +201,11 @@
 //   picture is. Mario Party 2's func_8007A7FC_7B3FC draws Balloon Burst's platforms and pumps, gauges and all, as 46
 //   rectangles a few rows each, each covering the scissor's whole width: RT64 by itself stretched them over the
 //   window, the gauges a third wider than the 4:3 middle the scene's 3D (their needles) is drawn in, the needles off
-//   them.
+//   them. In a wider picture, one whose rectangles reach across the screen (a backdrop) goes on to its bottom and sides
+//   as a sprite's picture does (picture_to_bottom, picture_to_sides) and is stretched over the window
+//   (G_EX_ASPECT_STRETCH): RT64 by itself stretches only a rectangle reaching the scissor's right edge, and Mario Party
+//   2's Honeycomb Havoc draws its sky, tree and ground with it from x 0 to 319 and 2.5 lines short of the bottom, so
+//   they stayed in the 4:3 middle with black beside and under them.
 //   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
@@ -195,7 +215,9 @@
 //   moved or grew, and RT64 paired none of them with the frame before's: Mario Party 3's Bobbing Bow-loons' brick wall
 //   (func_8004BCE4_main), as the minigame's opening zooms out over it, stepped once a game frame while the towers in
 //   front of it moved on every frame. One that would reach past 1023 moved, which a corner's 12 bits can't hold, stays
-//   cut. mp_hud_view_picture_end joins the picture's strips as mp_hud_sprite_end does a sprite's, each edge between
+//   cut. In a 4:3 picture its rectangles are kept 4:3 (G_EX_ASPECT_ADJUST) till mp_hud_view_picture_end, moved or not:
+//   one the screen's size covers the scissor's width, which RT64 stretches over the window, and the wall, as the zoom
+//   stopped, snapped to a window's width over 4:3's wider. mp_hud_view_picture_end joins the picture's strips as mp_hud_sprite_end does a sprite's, each edge between
 //   two of them first moved down onto a line's top, the strip under it starting as much further into its texture:
 //   Mario Party 3's Bounce 'n' Trounce draws its curtains and cloud canopy as a 320-texel picture 1.47 times its size,
 //   five rows a strip (each loading six, the next strip's first too), its edges every 7.33 lines, part way down one,
@@ -365,6 +387,20 @@
 //   the screen. Mario Party 2's Lights Out draws its room's front railing and its dark corners as a sprite picture
 //   in front of the 3D, and the dark around the players' lights in its own code: at 16:9 the railing was stretched
 //   wider than the room's 3D and the dark cut off at 4:3's edges, a grey band of the room at each side.
+// - recomp_hud_picture_sides, from a game's patch as each scene starts, says what a 4:3 picture (recomp_hud_widest) has
+//   at the window's sides: 0 black, as before; 1 a picture as wide as the screen with its edges carried to the
+//   window's, as recomp_hud_front_pictures carries them (a title on white, its sides white); 2 what the scene draws
+//   there itself: a map behind it zoomed past 4:3's sides (patches/board_back.h's board_back_zoom_held: a board's
+//   opening scene), or a picture as wide as the screen that a function draws in its own code, zoomed about the screen's
+//   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
+//   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
+//   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
+//   views). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
+//   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
+//   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
+//   sprites, keeps its 4:3 size and place either way. And it isn't a 4:3 picture to src/wipe.cpp, whose wipe then
+//   covers the window and which leaves its sides as the scene draws them, not black.
 // - mp_hud_rowed_start and mp_hud_rowed_end, from the same hooks, for a picture whose strips each load their own rows
 //   and size the tile they draw from at row 0, as many rows tall: every such tile in the span is sized at the rows
 //   the LoadTile before it loaded, and the t of each texture rectangle drawn from it goes as far on, so each draws the
@@ -374,7 +410,10 @@
 //   160 by 120 picture each (func_8010BA6C_spotlight_swim), and as the lights moved, a strip took on the texels
 //   another strip a few dozen lines away had held in the frame before, was paired with it and, in a frame between
 //   the game's, drawn on its way from there: a band of strips across the pool, a bright line above it and a dark one
-//   below. Each at its own rows, a strip pairs only with itself.
+//   below. Each at its own rows, a strip pairs only with itself. Each strip's LoadTile and tile also reach a row
+//   further each way, as far as the picture's other strips load, its rectangles' t staying at its own rows: filtered
+//   with only its own two rows, each strip's light stepped at the next, a hard edge every four of the N64's lines
+//   (36 pixels at 2160), banded across the spotlights; with the rows beside it, the light goes on across the edge.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -502,6 +541,15 @@ namespace {
     Side sides[SIDES];
     int32_t side_members = 0;
     int sides_next = 0;
+    // The groups drawn over a piece of a split screen (mp_hud_split_group), 0 for none, with the x of that piece's
+    // middle on the screen.
+    struct Split {
+        gpr group;
+        float middle;
+    };
+    Split splits[SIDES];
+    int32_t split_members = 0;
+    int splits_next = 0;
     // A bar across the screen (mp_hud_bar): its pieces' groups, 0 for none, and their pictures' data, and the rows of the
     // screen over it, from bar_top up to bar_bottom.
     struct BarPiece {
@@ -637,25 +685,35 @@ namespace {
     gpr sprite_texels = 0;
     int32_t sprite_texel_bytes = 0;
     // A picture of one colour, a window's tint, stretched over the window: the sprite (0 for none), and where on the
-    // screen the game last drew it, from left to right (none of it where they are equal).
+    // screen the game last drew it, from left to right (none of it where they are equal), and whether that moved from
+    // where it drew it the time before.
     struct Tint {
         gpr sprite = 0;
         float left = 0.0f;
         float right = 0.0f;
+        bool moved = false;
     };
-    // A window: the group that drew a tint (0 for none), and its tints.
+    // A window: the group that drew a tint (0 for none), and its tints. And whether its other sprites have their mirror
+    // bits flipped (unpair_stepped), and the game frame (tints_frame) that was last turned in.
     struct Window {
         gpr group = 0;
         Tint tints[TINTS];
+        bool stepped_flipped = false;
+        uint32_t stepped_frame = 0;
     };
     Window windows[WINDOWS];
     int windows_next = 0;
-    // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints.
+    // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints, and whether
+    // it is unpaired from the frame before as its window's tint moved (unpair_stepped).
     gpr picture_tint = 0;
     bool sprite_clipped = false;
-    // The tints drawn this game frame, and whether this frame's have their mirror bits flipped (unpair_tint).
+    bool sprite_stepped = false;
+    bool sprite_step_moved = false;
+    // The tints drawn this game frame, whether this frame's have their mirror bits flipped (unpair_tint), and a count
+    // of game frames tints were drawn in, from the first.
     std::unordered_set<gpr> tints_seen;
     bool tints_flipped = false;
+    uint32_t tints_frame = 0;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -664,6 +722,13 @@ namespace {
     // window's (mp_hud_sprite_end).
     bool front_pictures = false;
     bool sprite_front = false;
+    // What a 4:3 picture has at the window's sides (recomp_hud_picture_sides), and whether the sprite being drawn is a
+    // picture as wide as the screen whose edges are carried to them (mp_hud_sprite_end).
+    constexpr int32_t SIDES_BLACK = 0;
+    constexpr int32_t SIDES_CARRIED = 1;
+    constexpr int32_t SIDES_FILLED = 2;
+    int32_t picture_sides = SIDES_BLACK;
+    bool sprite_sides = false;
 
     float mem_f32(uint8_t* rdram, gpr address) {
         uint32_t bits = (uint32_t)MEM_W(0, address);
@@ -896,6 +961,18 @@ namespace {
         return any;
     }
 
+    // Whether this sprite's group is drawn over a split screen's piece, as mp_hud_split_group set, with the x of that
+    // piece's middle on the screen in middle.
+    bool split_of(uint8_t* rdram, gpr sprite, float& middle) {
+        for (const Split& known : splits) {
+            if ((known.group != 0) && has_member(rdram, known.group, split_members, sprite)) {
+                middle = known.middle;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The side of the window this sprite's group is drawn at, as mp_hud_side_sprites set: -1 left, 1 right, 0 none.
     int side_of(uint8_t* rdram, gpr sprite) {
         for (const Side& known : sides) {
@@ -1101,6 +1178,35 @@ extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, in
     }
 }
 
+// mp_hud_split_group(group, members, middle): the group at group, its members' addresses at members bytes into it, is
+// drawn over a piece of a split screen (a camera's view drawn as CAMERA_VIEW_SPLIT, patches/camera_view.c) whose middle
+// is at x middle on the screen: in a wider window it is moved as far as that piece's middle is (split_times), so it
+// stays over the piece's scene (Mario Party's Face Lift, each player's hand over their face, a quarter of the screen).
+// Until the group is killed; called again for a group, it takes the new middle.
+extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, int32_t middle) {
+    split_members = members;
+    if (group == 0) {
+        return;
+    }
+    Split* slot = nullptr;
+    for (Split& known : splits) {
+        if (known.group == group) {
+            slot = &known;
+        }
+    }
+    for (Split& known : splits) {
+        if ((slot == nullptr) && (known.group == 0)) {
+            slot = &known;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &splits[splits_next];
+        splits_next = (splits_next + 1) % SIDES;
+    }
+    slot->group = group;
+    slot->middle = (float)middle;
+}
+
 // mp_hud_bar(ids, count, basic, groups, members, top, bottom): count of the game's basic sprites, their indexes at ids
 // (as mp_hud_side_sprites reads them), are the pieces of a bar across the screen, whose sprites are over it from row top
 // of the screen up to bottom. Every sprite drawn from one of the pieces' pictures (the bar's other tiles, the same
@@ -1176,6 +1282,11 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             known.group = 0;
         }
     }
+    for (Split& known : splits) {
+        if (known.group == group) {
+            known.group = 0;
+        }
+    }
     for (BarPiece& piece : bar) {
         if (piece.group == group) {
             piece.group = 0;
@@ -1200,6 +1311,7 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
 extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(messages, 0, sizeof(messages));
     std::memset(sides, 0, sizeof(sides));
+    std::memset(splits, 0, sizeof(splits));
     std::memset(bar, 0, sizeof(bar));
     for (Window& window : windows) {
         window = Window();
@@ -1218,6 +1330,9 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     leap_unpairing = false;
     leap_seen.clear();
     sprite_leapt = false;
+    sprite_stepped = false;
+    sprite_step_moved = false;
+    tints_frame = 0;
     turned_sprites.clear();
     sprite_drawn_past.clear();
 }
@@ -1233,8 +1348,16 @@ extern "C" void recomp_hud_front_pictures(uint8_t* rdram, recomp_context* ctx) {
     front_pictures = ctx->r4 != 0;
 }
 
+// recomp_hud_picture_sides(sides), a native the patches call, sides in a0.
+extern "C" void recomp_hud_picture_sides(uint8_t* rdram, recomp_context* ctx) {
+    int32_t sides = (int32_t)ctx->r4;
+    picture_sides = ((sides == SIDES_CARRIED) || (sides == SIDES_FILLED)) ? sides : SIDES_BLACK;
+}
+
+// A 4:3 picture whose sides are filled (recomp_hud_picture_sides) isn't one to src/wipe.cpp, whose wipe covers the
+// window then.
 bool mp_display_list::picture_is_4x3() {
-    return picture_4x3;
+    return picture_4x3 && (picture_sides == SIDES_BLACK);
 }
 
 float mp_display_list::picture_short_half() {
@@ -2105,11 +2228,37 @@ namespace {
             tints_seen.clear();
             tints_seen.insert(tint);
             tints_flipped = !tints_flipped;
+            tints_frame++;
         }
         if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
         flip_drawn_tiles(rdram, start, end, false);
+    }
+
+    // Whether a sprite of the window, drawn now, is unpaired from the frame before: in a game frame any of its tints
+    // moved in, so it steps with them (see the header). The window's sprites have their mirror bits flipped in every
+    // other such frame, in the first one too, and keep the last one's while its tints hold still, so the sprites of a
+    // window at rest pair as before. moved says whether its tints moved in this game frame.
+    bool window_stepped(Window& window, bool& moved) {
+        moved = false;
+        for (const Tint& tint : window.tints) {
+            moved = moved || ((tint.sprite != 0) && tint.moved);
+        }
+        if (moved && (window.stepped_frame != tints_frame)) {
+            window.stepped_frame = tints_frame;
+            window.stepped_flipped = !window.stepped_flipped;
+        }
+        return window.stepped_flipped;
+    }
+
+    // A window's sprite, its commands from start to end, in a game frame window_stepped flips: its tiles' mirror bits
+    // flipped where they have no mask, s's and t's both, as a leapt sprite's are.
+    void unpair_stepped(uint8_t* rdram, gpr start, gpr end) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        flip_drawn_tiles(rdram, start, end, true);
     }
 
     // A sprite drawn in a game frame a list's cursor leapt in (mp_hud_cursor_at), its commands from start to end:
@@ -2204,6 +2353,10 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
     sprite_reaching = true;
     const int32_t reach = reach_past_4x3();
     sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+    // A window's sprite keeps the scissor to its tints it opened with.
+    if (sprite_clipped) {
+        return;
+    }
     GfxCommand commands[6];
     gEXEnable(&commands[0]);
     scissor_to_window(&commands[1]);
@@ -2249,6 +2402,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
     sprite_picture = (width >= SCREEN_W) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
+    sprite_sides = false;
     picture_tint = 0;
     gpr texels = sprite_texels;
     int32_t texel_bytes = sprite_texel_bytes;
@@ -2277,6 +2431,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
         sprite_picture = false;
         sprite_clipped = true;
+        sprite_stepped = window_stepped(*window, sprite_step_moved);
         uint16_t left = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_left / SCREEN_W);
         uint16_t right = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_right / SCREEN_W);
         GfxCommand commands[5];
@@ -2284,9 +2439,23 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         gEXSetScissorAlign(&commands[1], left, right, 0, 0, -SCREEN_W, 0, 0, 0, SCREEN_W, SCREEN_H);
         whole_screen(&commands[4]);
         open_emit(rdram, gfx, commands, 5);
+        // One reaching past 4:3's edges reaches as any other sprite in the middle does (below), its x moved so that the
+        // game draws it whole rather than cut off at the screen's left edge, under that scissor still: a page sliding
+        // in from the left had its text cut off at 4:3's left edge, inside its own tint, "ck" of Minus Block.
+        if (sprite_boxed) {
+            if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
+                reach_start(rdram, gfx);
+            }
+        } else if ((width <= 0.0f) || (at && reaches_past_4x3(sprite_x, width))) {
+            reach_start(rdram, gfx);
+        } else if (!at) {
+            sprite_reach_pending = true;
+            sprite_reach_width = width;
+        }
         return;
     }
     sprite_front = front_pictures && !picture_4x3 && sprite_picture && (width >= SCREEN_W);
+    sprite_sides = picture_4x3 && (picture_sides == SIDES_CARRIED) && sprite_picture && (width >= SCREEN_W);
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -2378,7 +2547,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // texels right by as the screen's pixels: the alignment adds their share of the stretch, as it does the whole
     // pixels'. Bobsled Run's racers, placed at their progress's whole pixel and nudged by the part below it, moved
     // the stretch's third of a pixel on each whole pixel and none between, a step every few game frames.
-    bool over_bar = (panel < 0) && (side == 0) && (with_bar == OnBar::Over);
+    // A sprite of a group over a split screen's piece (mp_hud_split_group): moved as far as the piece's middle is, its
+    // middle's distance from the screen's times how much wider than 4:3 the pieces are drawn (camera_view.c's
+    // split_times: the window's, or the picture's widest where that is narrower) less the distance it already has.
+    float split_middle = 0.0f;
+    bool split = (panel < 0) && (side == 0) && !picture_4x3 && split_of(rdram, sprite, split_middle);
+    bool over_bar = (panel < 0) && (side == 0) && !split && (with_bar == OnBar::Over);
     if (over_bar) {
         float x = bar_sprite_x(rdram, sprite);
         auto nudged = nudges.find(sprite);
@@ -2387,7 +2561,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         }
         fraction = std::clamp(x / (float)SCREEN_W, 0.0f, 1.0f);
     }
-    sprite_aligned = !picture_4x3 && (over_bar || (side != 0) ||
+    sprite_aligned = !picture_4x3 && (over_bar || split || (side != 0) ||
                                       ((panel >= 0) && ((panels[panel].side != 0) || (fraction != 0.5f))));
     if (!sprite_aligned) {
         // Any other sprite in the 4:3 middle (none of a panel's, a side's or the bar's) is drawn where it is, as a
@@ -2422,7 +2596,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     float half = picture_short_half();
     uint16_t origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * fraction);
     int32_t offset = -(int32_t)((origin * SCREEN_W * 4) / G_EX_ORIGIN_RIGHT);
-    if (half > 0.0f) {
+    if (split) {
+        float aspect = picture_aspect();
+        if ((picture_widest > 4.0f / 3.0f) && (picture_widest < aspect)) {
+            aspect = picture_widest;
+        }
+        float moved = (split_middle - HALF) * (aspect / (4.0f / 3.0f) - 1.0f);
+        origin = G_EX_ORIGIN_CENTER;
+        offset = (int32_t)std::lround((moved - HALF) * 4.0f);
+    } else if (half > 0.0f) {
         origin = G_EX_ORIGIN_CENTER;
         offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
     }
@@ -2759,8 +2941,104 @@ namespace {
         return true;
     }
 
+    // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
+    int32_t zoomed(int32_t at, int32_t centre, float zoom) {
+        return (int32_t)std::lround(centre + (at - centre) * zoom);
+    }
+
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre until the screen's
+    // width reaches the window's (see the header): its edges as far from the centre as zoom times as far, its texture
+    // stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that met still
+    // meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there was one.
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        float zoom = picture_aspect() * 0.75f;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
+            return false;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        std::vector<Command> out;
+        GfxCommand open[4];
+        gEXEnable(&open[0]);
+        gEXPushScissor(&open[1]);
+        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, 0,
+                      FRONT_WIDE + HALF, SCREEN_H);
+        add(out, open, 4);
+        bool zoomed_any = false;
+        for (int i = 0; i < count; i++) {
+            if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
+                ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
+                out.push_back(commands[i]);
+                continue;
+            }
+            const Command* rect = &commands[i];
+            i += 2;
+            int32_t lrx = (rect[0].w0 >> 12) & 0xFFF;
+            int32_t lry = rect[0].w0 & 0xFFF;
+            int32_t tile = (rect[0].w1 >> 24) & 0x7;
+            int32_t ulx = (rect[0].w1 >> 12) & 0xFFF;
+            int32_t uly = rect[0].w1 & 0xFFF;
+            int32_t s = (int16_t)(rect[1].w1 >> 16);
+            int32_t t = (int16_t)(rect[1].w1 & 0xFFFF);
+            int32_t dsdx = (int16_t)(rect[2].w1 >> 16);
+            int32_t dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel
+            // its lower right edge is on.
+            bool copy = (dsdx == 4 * STEP_ONE);
+            int32_t step = copy ? STEP_ONE : dsdx;
+            int32_t past = copy ? 4 : 0;
+            int32_t left = zoomed(ulx, HALF * 4, zoom);
+            int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
+            int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
+            int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
+            // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
+            // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
+            float from_x = HALF * 4 + (left - HALF * 4) / zoom;
+            float from_y = SCREEN_H * 2 + (top - SCREEN_H * 2) / zoom;
+            int32_t new_s = (int32_t)std::lround(s + (from_x - ulx) * step / 128.0f);
+            int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
+            int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
+            int32_t new_dtdy = (int32_t)std::lround(dtdy / zoom);
+            GfxCommand zoomed_rect[3];
+            gEXTextureRectangle(zoomed_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right, bottom, tile, new_s,
+                                new_t, new_dsdx, new_dtdy);
+            add(out, zoomed_rect, 3);
+            zoomed_any = true;
+        }
+        if (!zoomed_any) {
+            return false;
+        }
+        GfxCommand close[1];
+        gEXPopScissor(&close[0]);
+        add(out, close, 1);
+        for (size_t i = 0; i < out.size(); i++) {
+            MEM_W((int32_t)(i * 8), start) = (int32_t)out[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), start) = (int32_t)out[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)(out.size() * 8));
+        return true;
+    }
+
     // Where the picture mp_hud_front_picture_start started is in the display list, 0 for none.
     gpr front_start = 0;
+    // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
+    gpr zoomed_start = 0;
+}
+
+// A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
+// picture's sides are the scene's own (recomp_hud_picture_sides 2; see the header).
+extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
+    zoomed_start = (picture_4x3 && (picture_sides == SIDES_FILLED)) ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+}
+
+extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
+    gpr start = zoomed_start;
+    zoomed_start = 0;
+    zoom_to_sides(rdram, gfx, start);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -2782,6 +3060,24 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
     carry_sides(rdram, gfx, start, prefix, 2, suffix, 2);
 }
 
+namespace {
+    // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
+    gpr own_start = 0;
+
+    // Whether the texture rectangles from start to end reach together from the screen's left edge to its right.
+    bool spans_screen(uint8_t* rdram, gpr start, gpr end) {
+        int left = SCREEN_W * 4, right = 0;
+        for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+            uint32_t w0 = (uint32_t)MEM_W(0, at);
+            if ((w0 >> 24) == 0xE4) {
+                left = std::min(left, (int)(((uint32_t)MEM_W(4, at) >> 12) & 0xFFF));
+                right = std::max(right, (int)((w0 >> 12) & 0xFFF));
+            }
+        }
+        return (left <= 0) && (right >= SCREEN_W * 4);
+    }
+}
+
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
     own_picture = picture_4x3;
     if (own_picture) {
@@ -2790,9 +3086,49 @@ extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
         emit(rdram, gfx, commands, 2);
     }
+    own_start = (int32_t)MEM_W(0, gfx);
 }
 
 extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
+    // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
+    // picture behind the scene is, by its first texture image.
+    gpr start = own_start;
+    own_start = 0;
+    gpr end = (int32_t)MEM_W(0, gfx);
+    for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+        if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
+            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true);
+            break;
+        }
+    }
+    // In a picture wider than 4:3, a backdrop (the picture's rectangles reaching across the screen) goes on to the
+    // screen's bottom and sides where it stops a few lines or pixels short of them, as a sprite's does, and is
+    // stretched over the window: its commands are moved two on for the aspect before them, and RT64's own is put back
+    // after them. Nothing is added for any other picture, so the game's display list grows only by a backdrop's four.
+    // RT64 by itself stretches only a rectangle reaching the pass's scissor's right edge: Mario Party 2's Honeycomb
+    // Havoc draws its sky, tree and ground (func_8007A7FC_7B3FC) from x 0 to 319, and they stayed in the 4:3 middle,
+    // black beside them, and 2.5 lines short of the screen's bottom, a black band under them.
+    if (!own_picture && (start != 0)) {
+        end = (int32_t)MEM_W(0, gfx);
+        picture_to_bottom(rdram, start, end);
+        picture_to_sides(rdram, start, end);
+        if (spans_screen(rdram, start, end)) {
+            for (gpr at = end - 8; at >= start; at -= 8) {
+                MEM_W(16, at) = MEM_W(0, at);
+                MEM_W(20, at) = MEM_W(4, at);
+            }
+            GfxCommand commands[4];
+            gEXEnable(&commands[0]);
+            gEXSetRectAspect(&commands[1], G_EX_ASPECT_STRETCH);
+            gEXEnable(&commands[2]);
+            gEXSetRectAspect(&commands[3], G_EX_ASPECT_AUTO);
+            MEM_W(0, gfx) = (int32_t)start;
+            emit(rdram, gfx, commands, 2);
+            MEM_W(0, gfx) = (int32_t)(end + 16);
+            emit(rdram, gfx, &commands[2], 2);
+        }
+        return;
+    }
     if (own_picture) {
         own_picture = false;
         GfxCommand commands[2];
@@ -2813,7 +3149,8 @@ namespace {
     // Where the picture's strips start in the display list, after the scissor its code writes, for join_strips at
     // mp_hud_view_picture_end: 0 for none.
     gpr view_strips = 0;
-    // Whether mp_hud_wide_strips_picture_start set the rectangles' aspect, for mp_hud_view_picture_end to put back.
+    // Whether mp_hud_wide_strips_picture_start or mp_hud_view_picture_start set the rectangles' aspect, for
+    // mp_hud_view_picture_end to put back.
     bool strips_wide = false;
 }
 
@@ -2821,6 +3158,19 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
                                           float bottom, int32_t scissor) {
     view_moved = 0;
     strips_key = 0;
+    // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
+    // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
+    // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
+    // 4:3 till the zoom stopped with it the screen's size, then a window's width over 4:3's wider in one frame, cut
+    // back to the 4:3 middle (its bricks 1.4 times as wide in a 1.9:1 window, their rows as high), and narrowed again
+    // as the closing zoomed in.
+    if (picture_4x3) {
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
+        emit(rdram, gfx, commands, 2);
+        strips_wide = true;
+    }
     view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
     int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
     int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
@@ -2954,6 +3304,25 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
     MEM_W(command + 4, moved_end) = end_word1;
 }
 
+// The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
+// commands at commands, for one it moved). How many commands it wrote.
+static int reach_end(uint8_t* rdram, GfxCommand* commands) {
+    bool moved = sprite_reaching && (sprite_moved != 0);
+    sprite_reaching = false;
+    if (!moved) {
+        return 0;
+    }
+    if (sprite_moved_float) {
+        MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
+        sprite_moved_float = false;
+    } else {
+        MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
+    }
+    sprite_moved = 0;
+    gEXSetRectAlign(commands, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    return 2;
+}
+
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
@@ -2964,10 +3333,18 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
     }
+    // A leapt sprite of a window whose tints moved is unpaired by their flip alone: both flip the same bits.
     if (sprite_leapt) {
         sprite_leapt = false;
-        unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+        if (!sprite_step_moved) {
+            unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+        }
     }
+    if (sprite_stepped) {
+        sprite_stepped = false;
+        unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+    }
+    sprite_step_moved = false;
     lift_end(rdram, gfx);
     gpr drawn_from = sprite_start;
     sprite_start = 0;
@@ -2996,11 +3373,14 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     if (sprite_clipped) {
         sprite_clipped = false;
-        GfxCommand commands[5];
-        gEXEnable(&commands[0]);
-        scissor_own(&commands[1]);
-        whole_screen(&commands[4]);
-        close_emit(rdram, gfx, commands, 5);
+        GfxCommand commands[7];
+        int count = 0;
+        gEXEnable(&commands[count++]);
+        count += reach_end(rdram, &commands[count]);
+        scissor_own(&commands[count]);
+        count += 3;
+        whole_screen(&commands[count++]);
+        close_emit(rdram, gfx, commands, count);
         return;
     }
     if (sprite_picture) {
@@ -3016,7 +3396,9 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             for (Window& window : windows) {
                 for (Tint& tint : window.tints) {
                     if ((window.group != 0) && (tint.sprite == picture_tint)) {
+                        const float left = tint.left, right = tint.right;
                         drawn_across(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), tint.left, tint.right);
+                        tint.moved = (tint.left != left) || (tint.right != right);
                     }
                 }
             }
@@ -3032,6 +3414,12 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
                 carry_sides(rdram, gfx, drawn_from);
             }
         }
+        if (sprite_sides) {
+            sprite_sides = false;
+            if (!sprite_empty) {
+                carry_sides(rdram, gfx, drawn_from);
+            }
+        }
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
@@ -3039,21 +3427,10 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         return;
     }
     if (sprite_reaching) {
-        sprite_reaching = false;
         GfxCommand commands[7];
         int count = 0;
         gEXEnable(&commands[count++]);
-        if (sprite_moved != 0) {
-            if (sprite_moved_float) {
-                MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
-                sprite_moved_float = false;
-            } else {
-                MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
-            }
-            sprite_moved = 0;
-            gEXSetRectAlign(&commands[count], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
-            count += 2;
-        }
+        count += reach_end(rdram, &commands[count]);
         scissor_own(&commands[count]);
         count += 3;
         whole_screen(&commands[count++]);
@@ -3320,15 +3697,24 @@ namespace {
     // The most commands of a picture mp_hud_rowed_end looks at.
     constexpr int ROWED_COMMANDS = 16384;
 
+    // A tile's SetTile, as far as a strip's rows reaching further reads it.
+    struct RowedTile {
+        uint32_t fmt = 0, siz = 0, line = 0, tmem = 0, cmt = 0, maskt = 0;
+    };
+
     // A SetTileSize at row 0 just after a LoadTile of as many rows elsewhere: its command's index, the rows it is
     // moved to (10.2), and the RDPHALF_1 (its rectangle's s and t) of each texture rectangle drawn from it, whose t
-    // goes as far on. -1 for none.
+    // goes as far on. -1 for none. The LoadTile's index too, the image it loads from and both tiles' SetTile as they
+    // were then, for its rows to reach one further each way (mp_hud_rowed_end).
     struct Rowed {
         int at = -1;
         uint32_t ult = 0;
         uint32_t lrt = 0;
         bool movable = true;
         std::vector<int> halves;
+        int load_at = -1;
+        uint32_t image = 0;
+        RowedTile loaded, drawn;
     };
 }
 
@@ -3346,16 +3732,79 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
+    // The rows each image's LoadTiles in the span load, from the first to the last (10.2): as far as a strip's rows
+    // reach.
+    std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> image_rows;
+    auto rows_of = [&](uint32_t image) -> std::pair<uint32_t, uint32_t>* {
+        for (auto& rows : image_rows) {
+            if (rows.first == image) {
+                return &rows.second;
+            }
+        }
+        return nullptr;
+    };
+    {
+        uint32_t image = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((w0 >> 24) == 0xFD) {
+                image = w1;
+            }
+            else if ((w0 >> 24) == 0xF4) {
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (lrt < ult) {
+                    continue;
+                }
+                if (auto* rows = rows_of(image)) {
+                    rows->first = std::min(rows->first, ult);
+                    rows->second = std::max(rows->second, lrt);
+                }
+                else {
+                    image_rows.push_back({image, {ult, lrt}});
+                }
+            }
+        }
+    }
     Rowed rowed[8];
+    // Each tile's SetTile, and the one the last LoadTile loaded through as it was then.
+    RowedTile tiles[8];
+    RowedTile load_tile;
     // Moves a tile's SetTileSize and its rectangles' t onto the rows it loaded, when every rectangle drawn from it
-    // can be: the tile samples t less its top row, so each draws the same texels.
+    // can be: the tile samples t less its top row, so each draws the same texels. Its LoadTile and SetTileSize also
+    // reach a row further each way, as far as the image's other strips load, so the filter at a strip's top and
+    // bottom edges reads the rows of the strips beside it rather than its own edge row again: Spotlight Swim's light,
+    // two rows of 160 by 120 a strip four lines high, was filtered down each strip and stepped at the next, a hard
+    // edge every four of the screen's lines (36 pixels at 2160 lines), banded across the lights. The rectangles' t
+    // stay at the strip's own rows, so each draws the same texels as before, only filtered on into the next. Left at
+    // its own rows where the tile wraps or mirrors in t, doesn't sample what the LoadTile loaded, or where the extra
+    // rows don't fit in TMEM.
     auto move = [&](uint32_t tile) {
         Rowed& r = rowed[tile];
         if ((r.at >= 0) && r.movable && !r.halves.empty()) {
+            uint32_t ult = r.ult, lrt = r.lrt;
+            const std::pair<uint32_t, uint32_t>* rows = (r.load_at >= 0) ? rows_of(r.image) : nullptr;
+            const RowedTile& drawn = r.drawn;
+            if ((rows != nullptr) && ((ult & 3) == 0) && ((lrt & 3) == 0) && (drawn.line == r.loaded.line) &&
+                (drawn.tmem == r.loaded.tmem) && (drawn.line > 0) && ((drawn.maskt == 0) || (drawn.cmt & 2))) {
+                uint32_t reach_ult = (ult >= rows->first + 4) ? ult - 4 : rows->first;
+                uint32_t reach_lrt = std::min(lrt + 4, rows->second);
+                // TMEM's 512 words, half of them for a colour-indexed or 32-bit texture.
+                uint32_t words = ((drawn.fmt == 2) || (drawn.siz == 3)) ? 256 : 512;
+                if (((reach_ult != ult) || (reach_lrt != lrt)) &&
+                    (drawn.tmem + drawn.line * ((reach_lrt - reach_ult) / 4 + 1) <= words)) {
+                    uint32_t l0 = (uint32_t)MEM_W(r.load_at * 8, start);
+                    uint32_t l1 = (uint32_t)MEM_W(r.load_at * 8 + 4, start);
+                    MEM_W(r.load_at * 8, start) = (int32_t)((l0 & ~0xFFFu) | reach_ult);
+                    MEM_W(r.load_at * 8 + 4, start) = (int32_t)((l1 & ~0xFFFu) | reach_lrt);
+                    ult = reach_ult;
+                    lrt = reach_lrt;
+                }
+            }
             uint32_t w0 = (uint32_t)MEM_W(r.at * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(r.at * 8 + 4, start);
-            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | r.ult);
-            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | r.lrt);
+            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | ult);
+            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | lrt);
             for (int half : r.halves) {
                 uint32_t h1 = (uint32_t)MEM_W(half * 8 + 4, start);
                 int32_t t = (int16_t)(h1 & 0xFFFF) + (int32_t)r.ult * 8;
@@ -3364,25 +3813,37 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         }
         r = Rowed();
     };
-    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and texel size: none after a LoadBlock or a
+    // The last LoadTile's rows and texel size, its index and the image it loaded from: none after a LoadBlock or a
     // LoadTLUT.
-    uint32_t siz[8] = {};
     bool load_set = false;
-    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0;
+    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0, image = 0;
+    int load_at = -1;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         switch (w0 >> 24) {
-            case 0xF5:
-                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+            case 0xFD:
+                image = w1;
                 break;
+            case 0xF5: {
+                RowedTile& t = tiles[(w1 >> 24) & 7];
+                t.fmt = (w0 >> 21) & 7;
+                t.siz = (w0 >> 19) & 3;
+                t.line = (w0 >> 9) & 0x1FF;
+                t.tmem = w0 & 0x1FF;
+                t.cmt = (w1 >> 18) & 3;
+                t.maskt = (w1 >> 14) & 0xF;
+                break;
+            }
             case 0xF4: {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 load_ult = w0 & 0xFFF;
                 load_lrt = w1 & 0xFFF;
                 load_set = load_lrt >= load_ult;
-                load_siz = siz[tile];
+                load_siz = tiles[tile].siz;
+                load_tile = tiles[tile];
+                load_at = i;
                 break;
             }
             case 0xF3:
@@ -3394,10 +3855,15 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
-                if (load_set && (load_ult != 0) && (ult == 0) && (siz[tile] == load_siz) && (lrt == load_lrt - load_ult)) {
+                // At row 0 as well, the picture's first strip, whose rows can reach down.
+                if (load_set && (ult == 0) && (tiles[tile].siz == load_siz) && (lrt == load_lrt - load_ult)) {
                     rowed[tile].at = i;
                     rowed[tile].ult = load_ult;
                     rowed[tile].lrt = load_lrt;
+                    rowed[tile].load_at = load_at;
+                    rowed[tile].image = image;
+                    rowed[tile].loaded = load_tile;
+                    rowed[tile].drawn = tiles[tile];
                 }
                 break;
             }

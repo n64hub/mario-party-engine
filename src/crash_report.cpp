@@ -3,8 +3,12 @@
 // game gave install (its config folder), each named for the time it crashed:
 // - crash-<time>.txt: the game and its version, Windows's, the exception, the address it faulted at and the module
 //   and offset there, the thread it hit (its id and name), and that thread's native stack, each frame as module+offset.
-// - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at),
-//   which WinDbg or Visual Studio opens with the same release's .pdb.
+// - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at, and
+//   the game's 8 MB of RAM whole once a process has run), which WinDbg or Visual Studio opens with the same
+//   release's .pdb. Without the game's memory a crash in the game's code shows where it fell but not what broke it:
+//   a fault in the game's heap walk is the victim of a write that came frames before, and the heap is in RDRAM.
+// - after the stack, the game's: where its RAM is in the minidump, the process resumed last and the function it started
+//   at, and its scene and the scenes it came through, when its main said where it keeps them (crash_report.h).
 // Then a box names the two files and the game ends.
 //
 // Without it a crash ended a Windows build with no word at all: Windows's own report collection held the window,
@@ -171,7 +175,8 @@ void write_stack(const CONTEXT* faulted) {
     // The thread's stack, unwound with each function's own unwind data, as a debugger does without symbols.
     CONTEXT ctx = *faulted;
     put("\r\nStack (innermost first):\r\n");
-    for (int i = 0; i < 64 && ctx.Rip != 0; i++) {
+    // A first frame at 0 is a call through a null pointer: shown, and its caller found as a leaf's.
+    for (int i = 0; i < 64 && (ctx.Rip != 0 || i == 0); i++) {
         char at[MAX_PATH * 3 + 32];
         where(reinterpret_cast<const void*>(ctx.Rip), at, sizeof(at));
         put("  %2d %s\r\n", i, at);
@@ -193,6 +198,68 @@ void write_stack(const CONTEXT* faulted) {
 #endif
 }
 
+// The game's RAM as recompiled code reads it: a word at a time in the host's order, so a halfword's address is xored.
+uint32_t game_word(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const uint32_t*>(rdram + (vram - 0x80000000u));
+}
+
+int16_t game_half(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const int16_t*>(rdram + ((vram - 0x80000000u) ^ 2));
+}
+
+bool in_game_ram(uint32_t vram, uint32_t size) {
+    return vram >= 0x80000000u && vram - 0x80000000u + size <= mp_crash_report::game_memory_size;
+}
+
+void write_game_state() {
+    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
+    if (rdram == nullptr) {
+        return;
+    }
+    put("\r\nGame:\r\n");
+    put("Its RAM (0x80000000 on, 0x%llx bytes) is in the minidump at 0x%llx.\r\n",
+        static_cast<unsigned long long>(mp_crash_report::game_memory_size),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rdram)));
+    put("Process resumed last: 0x%08lx, started at 0x%08lx.\r\n",
+        static_cast<unsigned long>(mp_crash_report::game.process.load(std::memory_order_relaxed)),
+        static_cast<unsigned long>(mp_crash_report::game.process_entry.load(std::memory_order_relaxed)));
+    uint32_t scene = mp_crash_report::game.scene.load(std::memory_order_relaxed);
+    if (in_game_ram(scene, 4)) {
+        put("Scene (overlay): 0x%02lx\r\n", static_cast<unsigned long>(game_word(rdram, scene)));
+    }
+    uint32_t history = mp_crash_report::game.history.load(std::memory_order_relaxed);
+    uint32_t index = mp_crash_report::game.history_index.load(std::memory_order_relaxed);
+    int count = mp_crash_report::game.history_count.load(std::memory_order_relaxed);
+    if (count <= 0 || !in_game_ram(history, 8u * count) || !in_game_ram(index & ~3u, 4)) {
+        return;
+    }
+    int newest = game_half(rdram, index);
+    put("Scene history (overlay/event/stat), oldest first:");
+    for (int i = 0; i <= newest && i < count; i++) {
+        uint32_t entry = history + 8u * i;
+        put(" 0x%02lx/%d/%d", static_cast<unsigned long>(game_word(rdram, entry)), game_half(rdram, entry + 4),
+            game_half(rdram, entry + 6));
+    }
+    put("\r\n");
+}
+
+// Hands MiniDumpWriteDump the game's RAM as one more range to hold, once.
+BOOL CALLBACK dump_callback(void*, const PMINIDUMP_CALLBACK_INPUT input, PMINIDUMP_CALLBACK_OUTPUT output) {
+    static bool given = false;
+    if (input->CallbackType != MemoryCallback) {
+        return TRUE;
+    }
+    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
+    if (given || rdram == nullptr) {
+        output->MemorySize = 0;
+        return FALSE;
+    }
+    given = true;
+    output->MemoryBase = reinterpret_cast<ULONG64>(rdram);
+    output->MemorySize = static_cast<ULONG>(mp_crash_report::game_memory_size);
+    return TRUE;
+}
+
 void write_minidump(EXCEPTION_POINTERS* ep, DWORD thread_id) {
     if (write_dump == nullptr) {
         put("\r\nNo minidump: dbghelp.dll didn't load.\r\n");
@@ -209,7 +276,9 @@ void write_minidump(EXCEPTION_POINTERS* ep, DWORD thread_id) {
     info.ClientPointers = FALSE;
     auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules |
         MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory);
-    if (!write_dump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &info, nullptr, nullptr)) {
+    MINIDUMP_CALLBACK_INFORMATION callback{};
+    callback.CallbackRoutine = dump_callback;
+    if (!write_dump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &info, nullptr, &callback)) {
         put("\r\nThe minidump failed (error 0x%lx).\r\n", GetLastError());
     }
     CloseHandle(file);
@@ -232,6 +301,7 @@ DWORD WINAPI reporter(void*) {
     write_header(ep, thread_id);
     write_minidump(ep, thread_id);
     write_stack(ep->ContextRecord);
+    write_game_state();
     if (text != INVALID_HANDLE_VALUE) {
         CloseHandle(text);
     }
