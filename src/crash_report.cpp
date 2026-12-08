@@ -4,10 +4,11 @@
 // - crash-<time>.txt: the game and its version, Windows's, the exception, the address it faulted at and the module
 //   and offset there, the thread it hit (its id and name), and that thread's native stack, each frame as module+offset.
 // - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at, and
-//   the game's own memory whole once game_memory has named it), which WinDbg or Visual Studio opens with the same
+//   the game's 8 MB of RAM whole once a process has run), which WinDbg or Visual Studio opens with the same
 //   release's .pdb. Without the game's memory a crash in the game's code shows where it fell but not what broke it:
 //   a fault in the game's heap walk is the victim of a write that came frames before, and the heap is in RDRAM.
-// - after the stack, lines of the game's state from its describe callback, when it gave one.
+// - after the stack, the game's: where its RAM is in the minidump, the process resumed last and the function it started
+//   at, and its scene and the scenes it came through, when its main said where it keeps them (crash_report.h).
 // Then a box names the two files and the game ends.
 //
 // Without it a crash ended a Windows build with no word at all: Windows's own report collection held the window,
@@ -65,9 +66,6 @@ DWORD reporter_id = 0;
 volatile LONG claimed = 0;
 EXCEPTION_POINTERS* pending = nullptr;
 DWORD pending_thread = 0;
-const void* game_base = nullptr; // the game's RDRAM, which the minidump holds whole
-size_t game_size = 0;
-mp_crash_report::describe_fn game_describe = nullptr;
 wchar_t text_path[MAX_PATH + 64];
 wchar_t dump_path[MAX_PATH + 64];
 
@@ -199,40 +197,65 @@ void write_stack(const CONTEXT* faulted) {
 #endif
 }
 
-void write_game_state() {
-    if (game_describe == nullptr) {
-        return;
-    }
-    static char buf[4096];
-    size_t n = game_describe(buf, sizeof(buf));
-    if (n > sizeof(buf)) {
-        n = sizeof(buf);
-    }
-    put("\r\nGame:\r\n");
-    DWORD done = 0;
-    if (text != INVALID_HANDLE_VALUE && n > 0) {
-        WriteFile(text, buf, static_cast<DWORD>(n), &done, nullptr);
-    }
-    if (game_base != nullptr) {
-        put("Its memory (%llu bytes, from 0x80000000) is in the minidump at 0x%llx.\r\n",
-            static_cast<unsigned long long>(game_size),
-            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(game_base)));
-    }
+// The game's RAM as recompiled code reads it: a word at a time in the host's order, so a halfword's address is xored.
+uint32_t game_word(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const uint32_t*>(rdram + (vram - 0x80000000u));
 }
 
-// Hands MiniDumpWriteDump the game's memory as one more range to hold, once.
+int16_t game_half(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const int16_t*>(rdram + ((vram - 0x80000000u) ^ 2));
+}
+
+bool in_game_ram(uint32_t vram, uint32_t size) {
+    return vram >= 0x80000000u && vram - 0x80000000u + size <= mp_crash_report::game_memory_size;
+}
+
+void write_game_state() {
+    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
+    if (rdram == nullptr) {
+        return;
+    }
+    put("\r\nGame:\r\n");
+    put("Its RAM (0x80000000 on, 0x%llx bytes) is in the minidump at 0x%llx.\r\n",
+        static_cast<unsigned long long>(mp_crash_report::game_memory_size),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rdram)));
+    put("Process resumed last: 0x%08lx, started at 0x%08lx.\r\n",
+        static_cast<unsigned long>(mp_crash_report::game.process.load(std::memory_order_relaxed)),
+        static_cast<unsigned long>(mp_crash_report::game.process_entry.load(std::memory_order_relaxed)));
+    uint32_t scene = mp_crash_report::game.scene.load(std::memory_order_relaxed);
+    if (in_game_ram(scene, 4)) {
+        put("Scene (overlay): 0x%02lx\r\n", static_cast<unsigned long>(game_word(rdram, scene)));
+    }
+    uint32_t history = mp_crash_report::game.history.load(std::memory_order_relaxed);
+    uint32_t index = mp_crash_report::game.history_index.load(std::memory_order_relaxed);
+    int count = mp_crash_report::game.history_count.load(std::memory_order_relaxed);
+    if (count <= 0 || !in_game_ram(history, 8u * count) || !in_game_ram(index & ~3u, 4)) {
+        return;
+    }
+    int newest = game_half(rdram, index);
+    put("Scene history (overlay/event/stat), oldest first:");
+    for (int i = 0; i <= newest && i < count; i++) {
+        uint32_t entry = history + 8u * i;
+        put(" 0x%02lx/%d/%d", static_cast<unsigned long>(game_word(rdram, entry)), game_half(rdram, entry + 4),
+            game_half(rdram, entry + 6));
+    }
+    put("\r\n");
+}
+
+// Hands MiniDumpWriteDump the game's RAM as one more range to hold, once.
 BOOL CALLBACK dump_callback(void*, const PMINIDUMP_CALLBACK_INPUT input, PMINIDUMP_CALLBACK_OUTPUT output) {
     static bool given = false;
     if (input->CallbackType != MemoryCallback) {
         return TRUE;
     }
-    if (given || game_base == nullptr) {
+    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
+    if (given || rdram == nullptr) {
         output->MemorySize = 0;
         return FALSE;
     }
     given = true;
-    output->MemoryBase = reinterpret_cast<ULONG64>(game_base);
-    output->MemorySize = static_cast<ULONG>(game_size);
+    output->MemoryBase = reinterpret_cast<ULONG64>(rdram);
+    output->MemorySize = static_cast<ULONG>(mp_crash_report::game_memory_size);
     return TRUE;
 }
 
@@ -362,19 +385,8 @@ void mp_crash_report::install(const std::filesystem::path& dir, std::string_view
     std::set_terminate([] { on_abort(SIGABRT); });
 }
 
-void mp_crash_report::game_memory(const void* rdram, size_t size) {
-    game_base = rdram;
-    game_size = size;
-}
-
-void mp_crash_report::describe(describe_fn fn) {
-    game_describe = fn;
-}
-
 #else
 
 void mp_crash_report::install(const std::filesystem::path&, std::string_view) {}
-void mp_crash_report::game_memory(const void*, size_t) {}
-void mp_crash_report::describe(describe_fn) {}
 
 #endif
