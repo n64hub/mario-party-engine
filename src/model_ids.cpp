@@ -1355,7 +1355,7 @@ namespace {
                 }
                 float sight = way[2];
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) && !went_with(id, it->second, origin, frame);
-                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) { fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight); ring_pass_id = id; }
+                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) { fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f eye %.1f %.1f %.1f fw %.4f %.4f %.4f step %.3f known%d setups%d\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight, views[camera_of(id)].eye[0], views[camera_of(id)].eye[1], views[camera_of(id)].eye[2], views[camera_of(id)].forward[0], views[camera_of(id)].forward[1], views[camera_of(id)].forward[2], views[camera_of(id)].step, views[camera_of(id)].known ? 1 : 0, views[camera_of(id)].setups); ring_pass_id = id; }
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
