@@ -398,6 +398,17 @@
 // the minigame (1280x720 at 120 Hz), the pool's frames between that put-back were 10.8 to 12.0 off the frame before,
 // against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
 // the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
+// A part that eased to a stop and turned back, then set off past where it turned, is neither put back nor jumped: it
+// set off from its easy motion, as a thing let go does. Where a part stepped under 5 units a frame in the frame it
+// turned and the frame before (its step against the one before), and on under 5 units a frame since, coming 5 units or
+// more back from there, a move of 5 units or more against a step under 5 that lands past where it turned is
+// interpolated, however its camera turned or moved, unless it leapt. Mario Party 1's opening bobs its star over the
+// green backdrop, 0.08 to 1.61 units a frame, turning at 76.25 high and coming back to 63.09, then sends it up 20 units
+// to 83.09, 435 units from the eye: steady, more than twice its step and against it, it was put back, at its new place
+// in the frame between, 20.8 pixels of 640 up where the game's own frame had it still. A loop's parts never ease to a
+// stop: the belts, the water and the course step on in one direction until put back. And a move along its step is a
+// jump as before: on the same play, 451 frames before the star, all 112 parts drawn in one frame move 73 to 88 units
+// at once, along their steps of under 5: the 8 of them that had eased and turned would be drawn partway, the rest not.
 //
 // A model whose texture the game scrolls, moving its vertices' texture coordinates on each frame and not its matrix
 // (`mp_model_scrolled`, which a game's hook calls with the model's slot and the texture's width and height in texels),
@@ -647,6 +658,11 @@ namespace {
         float before_step[3];
         // Its pose in the frame it was drawn in before that, where it was drawn in one.
         Pose before_pose;
+        // Whether it eased to a stop and turned back (both steps under 5 units) and stepped under 5 units a frame since,
+        // and its origin where it turned. And whether it set off into that frame from there (the header says how).
+        bool eased;
+        float eased_at[3];
+        bool set_off;
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -1523,7 +1539,38 @@ namespace {
                 bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
                              (step >= (LEAPING * reach));
                 leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
-                jumped = jump ? (leapt ? LEAPT : JUMPED) : STILL;
+                // Set off: from a step under 5 units, against it, past where it eased to a stop and turned, having come
+                // 5 units or more back from there (the header says why).
+                if (it->second.eased && (it->second.before_frame == frame - 2) && (before < MOVING) && (along < 0.0f)) {
+                    float past = 0.0f;
+                    float back = 0.0f;
+                    for (int c = 0; c < 3; c++) {
+                        past += (origin[c] - it->second.eased_at[c]) * (origin[c] - it->second.origin[c]);
+                        back += (it->second.origin[c] - it->second.eased_at[c]) *
+                                (it->second.origin[c] - it->second.eased_at[c]);
+                    }
+                    next.set_off = (past > 0.0f) && (back >= (MOVING * MOVING));
+                }
+                jumped = jump ? (leapt ? LEAPT : (next.set_off ? STILL : JUMPED)) : STILL;
+            }
+            // Where it eased to a stop and turned back: its step and its step of the frame before under 5 units, the
+            // one against the other. Kept while it steps under 5 units a frame.
+            if (!moved) {
+                next.eased = it->second.eased;
+                std::memcpy(next.eased_at, it->second.eased_at, sizeof(next.eased_at));
+                if (it->second.before_frame == frame - 2) {
+                    float was = 0.0f;
+                    float against = 0.0f;
+                    for (int c = 0; c < 3; c++) {
+                        float b = it->second.origin[c] - it->second.before[c];
+                        was += b * b;
+                        against += b * (origin[c] - it->second.origin[c]);
+                    }
+                    if ((was < (MOVING * MOVING)) && (against < 0.0f)) {
+                        next.eased = true;
+                        std::memcpy(next.eased_at, it->second.origin, sizeof(next.eased_at));
+                    }
+                }
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
@@ -2266,6 +2313,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool spun = false;
     bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped, spun) && !cut[camera];
     std::memcpy(seen[id].rows, here.rows, sizeof(here.rows));
+    // A part that set off from where it eased to a stop isn't put back (the header says why).
+    steady = steady && !seen[id].set_off;
     // Whether it flew: moved a fortieth of its distance from the eye or more since the frame before.
     bool flew = false;
     if (paired) {
