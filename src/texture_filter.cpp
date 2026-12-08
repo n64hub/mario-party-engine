@@ -15,9 +15,12 @@
 //
 // A settings file from a build that saved every option (a desktop build before N64ModernRuntime-web 92ac891, a page
 // before d98135e) holds Texture Filtering at Original, the default it was written under, whether or not its player
-// chose it, so it is read as Nearest, as a file that leaves the option out is. Such a file is told by an option it
-// holds at its default, which a build that saves only what its player changed never writes; the next save rewrites
-// it so, and from then on its Texture Filtering is the player's.
+// chose it, so it is read as Nearest, as a file that leaves the option out is. Such a file is told by an option the
+// menu hides (Dev Mode, Graphics API, High Precision Framebuffer), which such a build wrote with the rest, held at its
+// default: a build that saves only what its player changed never writes an option at its default, and a launcher
+// writes only the options the menu shows, so a file a launcher wrote with Original and another option at its default
+// (Resolution set back to Auto, say) keeps its Original. The next save rewrites an old file without its defaults, and
+// from then on its Texture Filtering is the player's.
 
 #include <filesystem>
 #include <fstream>
@@ -74,16 +77,16 @@ namespace {
         return json_out.is_object();
     }
 
-    // Whether the Graphics tab's settings file holds an option other than skip_id at its default. Read as Config's
+    // Whether the Graphics tab's settings file holds an option the menu hides at its default. Read as Config's
     // load_config reads it: the file, or its backup.
-    bool saved_every_option(const recomp::config::ConfigSchema& schema, const std::string& skip_id) {
+    bool saved_every_option(const recomp::config::ConfigSchema& schema) {
         std::filesystem::path path = recomp::get_config_path() / (recompui::config::graphics::id + ".json");
         nlohmann::json json;
         if (!read_json(std::ifstream{path}, json) && !read_json(recomp::open_input_backup_file(path), json)) {
             return false;
         }
         for (const auto& option : schema.options) {
-            if (option.id != skip_id && json.contains(option.id) && json[option.id] == default_json(option)) {
+            if (option.hidden && json.contains(option.id) && json[option.id] == default_json(option)) {
                 return true;
             }
         }
@@ -101,7 +104,7 @@ void mp_texture_filter::default_nearest(recomp::config::Config& graphics) {
     const_cast<recomp::config::ConfigStorage&>(graphics.get_config_storage()).value_map[id] = nearest;
     recompui::renderer::set_texture_filter(recompui::renderer::TextureFilter::Nearest);
 
-    if (saved_every_option(schema, id)) {
+    if (saved_every_option(schema)) {
         graphics.on_json_parse_option(id, [nearest](const nlohmann::json&) -> recomp::config::ConfigValueVariant {
             return nearest;
         });
