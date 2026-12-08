@@ -410,7 +410,10 @@
 //   160 by 120 picture each (func_8010BA6C_spotlight_swim), and as the lights moved, a strip took on the texels
 //   another strip a few dozen lines away had held in the frame before, was paired with it and, in a frame between
 //   the game's, drawn on its way from there: a band of strips across the pool, a bright line above it and a dark one
-//   below. Each at its own rows, a strip pairs only with itself.
+//   below. Each at its own rows, a strip pairs only with itself. Each strip's LoadTile and tile also reach a row
+//   further each way, as far as the picture's other strips load, its rectangles' t staying at its own rows: filtered
+//   with only its own two rows, each strip's light stepped at the next, a hard edge every four of the N64's lines
+//   (36 pixels at 2160), banded across the spotlights; with the rows beside it, the light goes on across the edge.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -3694,15 +3697,24 @@ namespace {
     // The most commands of a picture mp_hud_rowed_end looks at.
     constexpr int ROWED_COMMANDS = 16384;
 
+    // A tile's SetTile, as far as a strip's rows reaching further reads it.
+    struct RowedTile {
+        uint32_t fmt = 0, siz = 0, line = 0, tmem = 0, cmt = 0, maskt = 0;
+    };
+
     // A SetTileSize at row 0 just after a LoadTile of as many rows elsewhere: its command's index, the rows it is
     // moved to (10.2), and the RDPHALF_1 (its rectangle's s and t) of each texture rectangle drawn from it, whose t
-    // goes as far on. -1 for none.
+    // goes as far on. -1 for none. The LoadTile's index too, the image it loads from and both tiles' SetTile as they
+    // were then, for its rows to reach one further each way (mp_hud_rowed_end).
     struct Rowed {
         int at = -1;
         uint32_t ult = 0;
         uint32_t lrt = 0;
         bool movable = true;
         std::vector<int> halves;
+        int load_at = -1;
+        uint32_t image = 0;
+        RowedTile loaded, drawn;
     };
 }
 
@@ -3720,16 +3732,79 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
+    // The rows each image's LoadTiles in the span load, from the first to the last (10.2): as far as a strip's rows
+    // reach.
+    std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> image_rows;
+    auto rows_of = [&](uint32_t image) -> std::pair<uint32_t, uint32_t>* {
+        for (auto& rows : image_rows) {
+            if (rows.first == image) {
+                return &rows.second;
+            }
+        }
+        return nullptr;
+    };
+    {
+        uint32_t image = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((w0 >> 24) == 0xFD) {
+                image = w1;
+            }
+            else if ((w0 >> 24) == 0xF4) {
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (lrt < ult) {
+                    continue;
+                }
+                if (auto* rows = rows_of(image)) {
+                    rows->first = std::min(rows->first, ult);
+                    rows->second = std::max(rows->second, lrt);
+                }
+                else {
+                    image_rows.push_back({image, {ult, lrt}});
+                }
+            }
+        }
+    }
     Rowed rowed[8];
+    // Each tile's SetTile, and the one the last LoadTile loaded through as it was then.
+    RowedTile tiles[8];
+    RowedTile load_tile;
     // Moves a tile's SetTileSize and its rectangles' t onto the rows it loaded, when every rectangle drawn from it
-    // can be: the tile samples t less its top row, so each draws the same texels.
+    // can be: the tile samples t less its top row, so each draws the same texels. Its LoadTile and SetTileSize also
+    // reach a row further each way, as far as the image's other strips load, so the filter at a strip's top and
+    // bottom edges reads the rows of the strips beside it rather than its own edge row again: Spotlight Swim's light,
+    // two rows of 160 by 120 a strip four lines high, was filtered down each strip and stepped at the next, a hard
+    // edge every four of the screen's lines (36 pixels at 2160 lines), banded across the lights. The rectangles' t
+    // stay at the strip's own rows, so each draws the same texels as before, only filtered on into the next. Left at
+    // its own rows where the tile wraps or mirrors in t, doesn't sample what the LoadTile loaded, or where the extra
+    // rows don't fit in TMEM.
     auto move = [&](uint32_t tile) {
         Rowed& r = rowed[tile];
         if ((r.at >= 0) && r.movable && !r.halves.empty()) {
+            uint32_t ult = r.ult, lrt = r.lrt;
+            const std::pair<uint32_t, uint32_t>* rows = (r.load_at >= 0) ? rows_of(r.image) : nullptr;
+            const RowedTile& drawn = r.drawn;
+            if ((rows != nullptr) && ((ult & 3) == 0) && ((lrt & 3) == 0) && (drawn.line == r.loaded.line) &&
+                (drawn.tmem == r.loaded.tmem) && (drawn.line > 0) && ((drawn.maskt == 0) || (drawn.cmt & 2))) {
+                uint32_t reach_ult = (ult >= rows->first + 4) ? ult - 4 : rows->first;
+                uint32_t reach_lrt = std::min(lrt + 4, rows->second);
+                // TMEM's 512 words, half of them for a colour-indexed or 32-bit texture.
+                uint32_t words = ((drawn.fmt == 2) || (drawn.siz == 3)) ? 256 : 512;
+                if (((reach_ult != ult) || (reach_lrt != lrt)) &&
+                    (drawn.tmem + drawn.line * ((reach_lrt - reach_ult) / 4 + 1) <= words)) {
+                    uint32_t l0 = (uint32_t)MEM_W(r.load_at * 8, start);
+                    uint32_t l1 = (uint32_t)MEM_W(r.load_at * 8 + 4, start);
+                    MEM_W(r.load_at * 8, start) = (int32_t)((l0 & ~0xFFFu) | reach_ult);
+                    MEM_W(r.load_at * 8 + 4, start) = (int32_t)((l1 & ~0xFFFu) | reach_lrt);
+                    ult = reach_ult;
+                    lrt = reach_lrt;
+                }
+            }
             uint32_t w0 = (uint32_t)MEM_W(r.at * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(r.at * 8 + 4, start);
-            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | r.ult);
-            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | r.lrt);
+            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | ult);
+            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | lrt);
             for (int half : r.halves) {
                 uint32_t h1 = (uint32_t)MEM_W(half * 8 + 4, start);
                 int32_t t = (int16_t)(h1 & 0xFFFF) + (int32_t)r.ult * 8;
@@ -3738,25 +3813,37 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         }
         r = Rowed();
     };
-    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and texel size: none after a LoadBlock or a
+    // The last LoadTile's rows and texel size, its index and the image it loaded from: none after a LoadBlock or a
     // LoadTLUT.
-    uint32_t siz[8] = {};
     bool load_set = false;
-    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0;
+    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0, image = 0;
+    int load_at = -1;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         switch (w0 >> 24) {
-            case 0xF5:
-                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+            case 0xFD:
+                image = w1;
                 break;
+            case 0xF5: {
+                RowedTile& t = tiles[(w1 >> 24) & 7];
+                t.fmt = (w0 >> 21) & 7;
+                t.siz = (w0 >> 19) & 3;
+                t.line = (w0 >> 9) & 0x1FF;
+                t.tmem = w0 & 0x1FF;
+                t.cmt = (w1 >> 18) & 3;
+                t.maskt = (w1 >> 14) & 0xF;
+                break;
+            }
             case 0xF4: {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 load_ult = w0 & 0xFFF;
                 load_lrt = w1 & 0xFFF;
                 load_set = load_lrt >= load_ult;
-                load_siz = siz[tile];
+                load_siz = tiles[tile].siz;
+                load_tile = tiles[tile];
+                load_at = i;
                 break;
             }
             case 0xF3:
@@ -3768,10 +3855,15 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
-                if (load_set && (load_ult != 0) && (ult == 0) && (siz[tile] == load_siz) && (lrt == load_lrt - load_ult)) {
+                // At row 0 as well, the picture's first strip, whose rows can reach down.
+                if (load_set && (ult == 0) && (tiles[tile].siz == load_siz) && (lrt == load_lrt - load_ult)) {
                     rowed[tile].at = i;
                     rowed[tile].ult = load_ult;
                     rowed[tile].lrt = load_lrt;
+                    rowed[tile].load_at = load_at;
+                    rowed[tile].image = image;
+                    rowed[tile].loaded = load_tile;
+                    rowed[tile].drawn = tiles[tile];
                 }
                 break;
             }

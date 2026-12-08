@@ -375,6 +375,17 @@
 // their back off it (the median), the sleds 0.8 to 1. In the game itself, at 60 frames a second, Cake Factory's
 // characters draw nothing from stand-ins (12 draws without the rule, at 30) and its belts 146 each, Bobsled Run's
 // swinging part nothing (3 without it), the four looping models 118 and the sleds their 17, the same in two plays.
+// A part put back and not drawn from its stand-in (the first time it is put back, or where its stand-in can't be) is
+// put at its new place however its camera turned or moved, unless its model's copy swung (above): drawn partway, the
+// frame between draws it half its move back, and that move is more than twice its step, where put at its new place it
+// holds a step at most. Mario Party 3's Spotlight Swim slides its pool's water, a plane wider than the pool, 4.1 units a
+// frame and puts it back 500 units every 126 frames, one length of its texture's tiles. Its camera stands still, but
+// most of its parts turn as the swimmers swim, so whether it seemed to turn tipped with the parts tagged after the
+// plane, and where it did, the first put-back's frames between drew the water's pattern partway, a jump across the
+// whole pool every play or two (n64hub/mario-party-3-recomp#288; every put-back did before the stand-ins). On a play of
+// the minigame (1280x720 at 120 Hz), the pool's frames between that put-back were 10.8 to 12.0 off the frame before,
+// against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
+// the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -673,6 +684,8 @@ namespace {
         // Whether it turned far on its way: its place interpolated, its turn at its own (the header says why).
         bool spun;
         uint8_t jumped;
+        // How far it jumped before it was found put back (wrap_tag), for where its model's copy turns out to have swung.
+        uint8_t jumped_before;
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
@@ -763,6 +776,8 @@ namespace {
     constexpr uint8_t STILL = 0;
     constexpr uint8_t JUMPED = 1;
     constexpr uint8_t LEAPT = 2;
+    // Put back with no stand-in to be drawn from: put at its new place however its camera turned (the header says why).
+    constexpr uint8_t PUT_BACK = 3;
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
 
@@ -1787,7 +1802,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     here.wrapped = -1;
     bool with_model = false;
     for (size_t i = 0; here.jumps && (i < placed_count); i++) {
-        const Placed& other = placed[i];
+        Placed& other = placed[i];
         if (other.course || !other.jumps || ((other.id >> COPY_SHIFT) != (here.id >> COPY_SHIFT))) {
             continue;
         }
@@ -1807,6 +1822,11 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         }
         if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id) && (here_length >= (MOVING * MOVING))) {
             wraps[other.wrapped].with_model = true;
+            if (other.jumped == PUT_BACK) {
+                other.jumped = other.jumped_before;
+                const uint32_t other_camera = camera_of(other.id);
+                regroup(rdram, other, drawn_kept(other, other_camera), turning_camera[other_camera]);
+            }
         }
     }
     int32_t index = -1;
@@ -1873,6 +1893,12 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         index = free;
         wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame, with_model };
         here.wrapped = index;
+    }
+    // Put back and not drawn from its stand-in: put at its new place however its camera turned or moved, unless its
+    // model's copy swung (the header says why).
+    if (put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
+        here.jumped_before = here.jumped;
+        here.jumped = PUT_BACK;
     }
     if ((index < 0) || !room) {
         return at;
@@ -2149,6 +2175,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.agains = 0;
     here.doubt = false;
     here.jumped = jumped;
+    here.jumped_before = jumped;
     here.wrap_id = 0;
     here.wrapped = -1;
     here.own = (now.sign != 0) && (!keep || !paired);
