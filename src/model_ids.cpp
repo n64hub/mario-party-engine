@@ -334,10 +334,12 @@
 // checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
 // frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
 // A part put back where all 16 stand-ins are kept takes the one whose part went undrawn longest, where it wasn't drawn
-// in the frame before: it is gone. Mario Party 2 puts back 16 parts or more of the screen before Cake
-// Factory's at once as it ends (moves, not along a way, each put back once), and all 16 stand-ins were theirs for 150
-// frames, so the belts, drawn from 2 seconds later, ran on without until 3 seconds after that: 11 put-backs of each
-// stepped (n64hub/mario-party-2-recomp#207).
+// in the frame before: it is gone. Mario Party 2 puts back parts of the screen before Cake Factory's 33 times in 6
+// frames as it ends, and the 16 stand-ins they took were theirs for 150 frames, so the belts, drawn from 2 seconds
+// later, ran on without one until 3 seconds after that, 11 put-backs of each part stepping
+// (n64hub/mario-party-2-recomp#207). After, each of the belts' 4 parts is drawn from its stand-in 146 times, from its
+// first put-back on. A part drawn in the frame before keeps its own: Bobsled Run's course pieces, drawn each frame,
+// keep theirs.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
