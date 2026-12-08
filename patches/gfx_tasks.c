@@ -10,9 +10,10 @@
 // them. In Mario Party 3's Parasol Plummet the sky is a task of its own and the 3D one or two, by the frame: in a
 // frame whose 3D is in one task more or one fewer than the frame before's, RT64 paired the 3D's task with the sky's
 // of the frame before, found none of the 3D's matrices there, and drew the characters, their parasols and the Koopas
-// where the game's frame has them in each frame between, so they moved at the game's rate at 120 Hz (120 Hz frame
-// dumps: frames 9850 and 9851, workloads 9207 to 9213, the 3D paired with the sky's workload and every one of its
-// world matrices left unpaired).
+// where the game's frame has them in each frame between, so they moved at the game's rate at 120 Hz (a 120 Hz frame
+// dump: in its frame 2400 none of the 219 draws over the 3D was paired, and over 47 frames sampled in the minigame
+// 11.3% of the perspective draws were unpaired, 6.7% with this, the rest the game's own: models it draws every other
+// frame as they blink).
 //
 // Here the 3D microcodes' tasks are sent as one: a task in one of them, not the frame's last and with nobody waiting
 // to hear it ran, is held, and the next task, when it is in one of them too and its display list starts where the
