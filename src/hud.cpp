@@ -174,8 +174,14 @@
 //   flipped every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame before's:
 //   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
 //   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
-//   strips missing as wide as a page slides in a frame. A picture of a group with no such tint (a minigame's sky) is
-//   stretched as before. Such a picture drawn from the top of the screen across its width (a backdrop) whose last rows
+//   strips missing as wide as a page slides in a frame. So the window's other sprites step with its tints in a game
+//   frame any of them moved in (unpair_stepped, their mirror bits flipped as a leapt sprite's are, in every other such
+//   frame), and pair as before while they hold still. The page's text, drawn on the rows of its tints, stepped with
+//   them already (RT64 takes a rect moved along its row onto most of the place of one at its scale left unpaired for
+//   another picture come there), and so did a glove level with one of those rows, while the gloves between rows glided:
+//   Item List's fourth row of gloves (No Koopa, No Boo) stood up to 15 pixels apart from the others as the page slid. A
+//   picture of a group with no such tint (a minigame's sky) is stretched as before.
+//   Such a picture drawn from the top of the screen across its width (a backdrop) whose last rows
 //   stop up to 8 lines short of the bottom edge has its lowest strips go on to that edge, drawing the same rows of the
 //   picture over more lines: Shy Guy Says' sea, 160 by 118 drawn at twice its size, covers 236 of the 240 lines, and
 //   in the 4 under it the game's dark fill showed through the waves drawn over it, a dark blue band along the bottom
@@ -641,25 +647,35 @@ namespace {
     gpr sprite_texels = 0;
     int32_t sprite_texel_bytes = 0;
     // A picture of one colour, a window's tint, stretched over the window: the sprite (0 for none), and where on the
-    // screen the game last drew it, from left to right (none of it where they are equal).
+    // screen the game last drew it, from left to right (none of it where they are equal), and whether that moved from
+    // where it drew it the time before.
     struct Tint {
         gpr sprite = 0;
         float left = 0.0f;
         float right = 0.0f;
+        bool moved = false;
     };
-    // A window: the group that drew a tint (0 for none), and its tints.
+    // A window: the group that drew a tint (0 for none), and its tints. And whether its other sprites have their mirror
+    // bits flipped (unpair_stepped), and the game frame (tints_frame) that was last turned in.
     struct Window {
         gpr group = 0;
         Tint tints[TINTS];
+        bool stepped_flipped = false;
+        uint32_t stepped_frame = 0;
     };
     Window windows[WINDOWS];
     int windows_next = 0;
-    // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints.
+    // The tint being drawn, 0 for none, and whether the sprite being drawn is a window's, cut to its tints, and whether
+    // it is unpaired from the frame before as its window's tint moved (unpair_stepped).
     gpr picture_tint = 0;
     bool sprite_clipped = false;
-    // The tints drawn this game frame, and whether this frame's have their mirror bits flipped (unpair_tint).
+    bool sprite_stepped = false;
+    bool sprite_step_moved = false;
+    // The tints drawn this game frame, whether this frame's have their mirror bits flipped (unpair_tint), and a count
+    // of game frames tints were drawn in, from the first.
     std::unordered_set<gpr> tints_seen;
     bool tints_flipped = false;
+    uint32_t tints_frame = 0;
     // The widest the picture is drawn, 0 for the window's width, and whether that is 4:3.
     float picture_widest = 0.0f;
     bool picture_4x3 = false;
@@ -1222,6 +1238,9 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     leap_unpairing = false;
     leap_seen.clear();
     sprite_leapt = false;
+    sprite_stepped = false;
+    sprite_step_moved = false;
+    tints_frame = 0;
     turned_sprites.clear();
     sprite_drawn_past.clear();
 }
@@ -2109,11 +2128,37 @@ namespace {
             tints_seen.clear();
             tints_seen.insert(tint);
             tints_flipped = !tints_flipped;
+            tints_frame++;
         }
         if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
         flip_drawn_tiles(rdram, start, end, false);
+    }
+
+    // Whether a sprite of the window, drawn now, is unpaired from the frame before: in a game frame any of its tints
+    // moved in, so it steps with them (see the header). The window's sprites have their mirror bits flipped in every
+    // other such frame, in the first one too, and keep the last one's while its tints hold still, so the sprites of a
+    // window at rest pair as before. moved says whether its tints moved in this game frame.
+    bool window_stepped(Window& window, bool& moved) {
+        moved = false;
+        for (const Tint& tint : window.tints) {
+            moved = moved || ((tint.sprite != 0) && tint.moved);
+        }
+        if (moved && (window.stepped_frame != tints_frame)) {
+            window.stepped_frame = tints_frame;
+            window.stepped_flipped = !window.stepped_flipped;
+        }
+        return window.stepped_flipped;
+    }
+
+    // A window's sprite, its commands from start to end, in a game frame window_stepped flips: its tiles' mirror bits
+    // flipped where they have no mask, s's and t's both, as a leapt sprite's are.
+    void unpair_stepped(uint8_t* rdram, gpr start, gpr end) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        flip_drawn_tiles(rdram, start, end, true);
     }
 
     // A sprite drawn in a game frame a list's cursor leapt in (mp_hud_cursor_at), its commands from start to end:
@@ -2285,6 +2330,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
         sprite_picture = false;
         sprite_clipped = true;
+        sprite_stepped = window_stepped(*window, sprite_step_moved);
         uint16_t left = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_left / SCREEN_W);
         uint16_t right = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_right / SCREEN_W);
         GfxCommand commands[5];
@@ -3021,10 +3067,18 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
     }
+    // A leapt sprite of a window whose tints moved is unpaired by their flip alone: both flip the same bits.
     if (sprite_leapt) {
         sprite_leapt = false;
-        unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+        if (!sprite_step_moved) {
+            unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+        }
     }
+    if (sprite_stepped) {
+        sprite_stepped = false;
+        unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+    }
+    sprite_step_moved = false;
     lift_end(rdram, gfx);
     gpr drawn_from = sprite_start;
     sprite_start = 0;
@@ -3076,7 +3130,9 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             for (Window& window : windows) {
                 for (Tint& tint : window.tints) {
                     if ((window.group != 0) && (tint.sprite == picture_tint)) {
+                        const float left = tint.left, right = tint.right;
                         drawn_across(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx), tint.left, tint.right);
+                        tint.moved = (tint.left != left) || (tint.right != right);
                     }
                 }
             }
