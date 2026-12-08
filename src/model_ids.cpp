@@ -26,6 +26,16 @@
 //   that part of the frame before, as a copy's number is kept: within a fiftieth of its distance from the eye of
 //   where its step goes on to, and turned under 75 degrees, the same side out. Another model put in the slot keeps
 //   none of the old one's parts, or stands elsewhere.
+//   And slots that draw the same data are told apart by where their parts are, not by the slot: Mario Party 3's Vine
+//   With Me draws each camera's vines (a top and the segments hanging from it) through 23 slots of one data, the vines
+//   450 units apart and scrolling 20 a frame, and each time one goes out past the left every slot takes the place of
+//   the vine after its own, the last a new vine's. With the slot's IDs every segment was paired with the one 450 units
+//   along, and the frames between drew the vines split and their segments floating across the gaps
+//   (n64hub/mario-party-3-recomp#287). So a slot's parts are drawn as the model, of the slots of its data and camera,
+//   whose first part the frame before lies within a fiftieth of its distance from the eye of where its first part's
+//   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
+//   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
+//   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -1182,6 +1192,123 @@ namespace {
         return false;
     }
 
+    // Each walked model a slot's parts were drawn as (the bits of their IDs from MODEL_SHIFT up: its camera, a slot and
+    // a generation): the last frame a slot's parts were, and its data. And each camera's slots: the model the slot's
+    // parts were last drawn as, in which frame, and the slot's data then (the header says how a slot's parts are drawn
+    // as another slot's model).
+    struct Followed {
+        int32_t frame;
+        gpr data;
+    };
+    std::unordered_map<uint32_t, Followed> followed;
+    struct Held {
+        int32_t frame;
+        uint32_t model;
+        gpr data;
+    };
+    Held held[CAMERAS][SLOTS];
+
+    // How far a part lies from where the nearest copy of it (part_id, with no copy's number) drawn in the frame before
+    // goes on to by its step, a share of its distance from the eye, or -1 where it wasn't drawn then.
+    float off_its_way(uint32_t part_id, const float origin[3], int32_t frame) {
+        auto found = copies.find(part_id);
+        if ((found == copies.end()) || (found->second.frame != frame - 1)) {
+            return -1.0f;
+        }
+        const Copies& c = found->second;
+        float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+        float nearest = -1.0f;
+        for (int i = 0; i < COPIES; i++) {
+            if (!(c.taken & (1u << i))) {
+                continue;
+            }
+            bool stepped = (c.stepped & (1u << i)) != 0;
+            float d = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                float to = c.now[i].origin[k] + (stepped ? c.now[i].step[k] : 0.0f);
+                d += (origin[k] - to) * (origin[k] - to);
+            }
+            d = std::sqrt(d) / std::fmax(reach, 1e-6f);
+            nearest = (std::isfinite(d) && ((nearest < 0.0f) || (d < nearest))) ? d : nearest;
+        }
+        return nearest;
+    }
+
+    // A walked part's ID as the model its slot's parts are drawn as in this frame, chosen at the slot's first part drawn
+    // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
+    // copy there and no other slot took that model yet; or else that of another slot of its camera with its data drawn
+    // in the frame before, not taken yet, whose same part it goes on from; or else, where it leapt off its way or its
+    // model was taken, a model neither frame drew; or else the one it had.
+    uint32_t followed_id(uint32_t id, const float origin[3], int32_t frame) {
+        constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
+        constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
+        uint32_t camera = camera_of(id);
+        uint32_t slot = (id >> MODEL_SHIFT) & (SLOTS - 1);
+        gpr data = slot_data[slot];
+        Held& h = held[camera][slot];
+        if (h.frame != frame) {
+            if (followed.size() > SLOTS * 64) {
+                for (auto it = followed.begin(); it != followed.end();) {
+                    it = ((frame - it->second.frame) > 60) ? followed.erase(it) : std::next(it);
+                }
+            }
+            uint32_t natural = id >> MODEL_SHIFT;
+            uint32_t own = ((h.frame == frame - 1) && (h.data == data)) ? h.model : natural;
+            auto part_of = [&](uint32_t model) { return (id & ~MODEL_BITS) | (model << MODEL_SHIFT); };
+            auto mine = followed.find(own);
+            bool own_free = (mine == followed.end()) || (mine->second.frame != frame);
+            float own_off = own_free ? off_its_way(part_of(own), origin, frame) : -1.0f;
+            uint32_t model = own;
+            if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
+                // The nearest other, of the lowest number where two lie as near.
+                uint32_t best = 0;
+                float best_off = 0.0f;
+                bool shared = false;
+                for (const auto& [other, f] : followed) {
+                    if ((other == own) || (f.data != data) || (f.frame < frame - 1) ||
+                        (camera_of(other << MODEL_SHIFT) != camera)) {
+                        continue;
+                    }
+                    shared = true;
+                    float off = (f.frame == frame - 1) ? off_its_way(part_of(other), origin, frame) : -1.0f;
+                    if ((off >= 0.0f) && (off <= COPY_NEAR) &&
+                        ((best == 0) || (off < best_off) || ((off == best_off) && (other < best)))) {
+                        best = other;
+                        best_off = off;
+                    }
+                }
+                if (best != 0) {
+                    model = best;
+                }
+                else if (!own_free || (shared && (own_off >= LEAPING))) {
+                    // Its own slot's, of a generation neither frame drew; the one it had where all eight were.
+                    for (uint32_t g = 1; g <= GENERATIONS; g++) {
+                        uint32_t fresh = (natural & ~GENERATION_BITS) |
+                                         (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
+                                             << (GENERATION_SHIFT - MODEL_SHIFT);
+                        auto drawn = followed.find(fresh);
+                        if ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) {
+                            model = fresh;
+                            break;
+                        }
+                    }
+                }
+            }
+            h = Held{ frame, model, data };
+            followed[model] = Followed{ frame, data };
+            if (model != natural) {
+                // Its copies counted as its walk queued them (mp_model_queued), under the ID it had.
+                auto walked = copies.find(id);
+                if (walked != copies.end()) {
+                    Copies& c = copies[part_of(model)];
+                    c.walk = walked->second.walk;
+                    c.walked = walked->second.walked;
+                }
+            }
+        }
+        return (id & ~MODEL_BITS) | (h.model << MODEL_SHIFT);
+    }
+
     // A walked part's ID with its slot's generation: the one it had before its data changed where the slot's first
     // part drawn since tells it is the same model loaded again (the header says how), the new one otherwise.
     uint32_t reloaded_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame) {
@@ -1932,6 +2059,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (!is_course(id)) {
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
+            id = followed_id(id, origin, frame);
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
