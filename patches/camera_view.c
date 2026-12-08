@@ -543,6 +543,52 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
 }
 
+// The game's picture (list) drawn with its x moved by x pixels, from the window's centre (camera_view_split_picture,
+// camera_view.h).
+static void split_picture_at(Gfx** gfx, Gfx* list, f32 x) {
+    f32 quarters = (x - SCREEN_W / 2) * 4.0f;
+    s32 offset = (s32)(quarters + ((quarters < 0.0f) ? -0.5f : 0.5f));
+
+    gEXSetRectAlign((*gfx)++, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, offset, 0, offset, 0);
+    gSPDisplayList((*gfx)++, list);
+}
+
+void camera_view_split_picture(Gfx** gfx, Gfx* start) {
+    Gfx* list = *gfx;
+    s32 count = *gfx - start;
+    f32 out;
+    s32 reach, side, i, times;
+
+    if ((count <= 0) || board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f)) {
+        return;
+    }
+    // How far each half's pieces' middles move out: half the pieces' width from the window's centre past 4:3's.
+    out = (SCREEN_W / 2 * split_times() - SCREEN_W / 2) / 2.0f;
+    if (out < 0.25f) {
+        return;
+    }
+    reach = (s32)(SCREEN_W / 2 + 2.0f * out + 0.999f) + 2;
+    for (i = 0; i < count; i++) {
+        list[i] = start[i];
+    }
+    gSPEndDisplayList(&list[count]);
+    *gfx = start;
+    gSPBranchList((*gfx)++, &list[count + 1]);
+    *gfx = &list[count + 1];
+    gEXEnable((*gfx)++);
+    gEXPushScissor((*gfx)++);
+    for (side = -1; side <= 1; side += 2) {
+        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, (side < 0) ? -reach : 0, 0,
+                      (side < 0) ? 0 : reach, SCREEN_H);
+        // Its own half moved out, then a copy a screen's width further out while the window's side is still past it.
+        for (times = 0; (times == 0) || ((times - 1) * SCREEN_W < out); times++) {
+            split_picture_at(gfx, list, side * (out + times * SCREEN_W));
+        }
+    }
+    gEXSetRectAlign((*gfx)++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    gEXPopScissor((*gfx)++);
+}
+
 void camera_view_span(Gfx** gfx) {
     if (spanning) {
         span_width(gfx, span_origins[0], span_edges[0], span_origins[1], span_edges[1]);

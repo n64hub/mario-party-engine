@@ -43,6 +43,17 @@ s32 camera_view_split(s32 left, s32 right);
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
+// The picture of the screen's size a split screen's pieces are drawn over: what the game drew from start to *gfx,
+// rectangles in the screen's 320x240 that repeat every 320 across, is taken into a list of its own after them, the
+// game's own skipped. In a picture wider than 4:3 its left half is drawn out to the window's left side, moved as far
+// as the middles of the pieces at the screen's left move (as camera_view_split_scissor draws them), with copies a
+// screen's width further out as many times as it takes, and its right half the same to the right, each under a
+// scissor from the window's centre to its side, from the window's centre as the pieces are (gEXSetRectAlign and
+// gEXSetScissor at G_EX_ORIGIN_CENTER). A picture with something of its own behind each piece (Mario Party 2's Face
+// Lift, a light behind each player's face) keeps it there, the two halves meeting at the window's centre (Face Lift's
+// pipe is drawn over the line). The list is in the frame's display list, after the game's commands, so it lives as
+// long as the frame does. At 4:3, or in a picture held to 4:3, the game's commands are left as they are.
+void camera_view_split_picture(Gfx** gfx, Gfx* start);
 // Whether the scene playing draws a half of its split screen from the screen's middle (or a pixel right of it) with no
 // triangle of no area in its pass, for a scene whose right half RT64 textured with what was drawn before it (camera_view.c says when). A
 // game's patch sets it as each scene starts.
