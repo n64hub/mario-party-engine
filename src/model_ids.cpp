@@ -194,6 +194,17 @@
 // cross well off to the side, 2.7 to 3.8 times it, and drawn partway they stay out of the frames between's view. At
 // 120 Hz the gap was 54 to 78 of the 86 columns of the landing's edge white in two or three frames between; with
 // this none are, and Bobsled Run's races show no more white frames than with every crossing drawn at its own.
+// But a part that passed the eye as its camera stood still, going with another model's part, is drawn partway. The
+// walk to Mario Party 2's Bobsled Run moves a tunnel past the players and the camera, both standing still: five
+// segments, each a model of its own, end to end 2,000 units apart, coming 120 units a frame. A segment's origin is on its
+// floor, 183 units below and beside the eye, coming 120 units along the line of sight, and as it passed the eye, drawn
+// at its place of the frame after while the segment ahead of it was drawn partway, the frame between showed a black
+// ring about 60 units wide between the two (three of the frames between in 24 seconds at 60 Hz). Went with: in the
+// other part's step into this frame (or into the frame before, where it isn't drawn in this one yet), this part's place
+// off it turned as it did, to within a hundredth of how far apart they are, as the next segment's does. Stood still:
+// its eye moved under a hundredth of its near plane's distance since the frame before and turned under a quarter of a
+// degree; the walk's eye didn't move at all as the segments passed. The race's mist banks go with the course and with
+// each other as well, but the eye flies past them, 3 to 5 of its near plane's distances a frame.
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
@@ -373,16 +384,7 @@
 
 #include <cmath>
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
 #include <unordered_map>
-
-// DEBUG (MP_RING_LOG): one line per part pushed, not for merge.
-static bool ring_log() { static const bool on = getenv("MP_RING_LOG") != nullptr; return on; }
-static unsigned int ring_pass_id = 0;
-static long long ring_mtx = 0;
-static long long ring_part_start = 0;
-static int ring_frame = 0;
 
 #include "display_list.h"
 
@@ -730,6 +732,10 @@ namespace {
     // How far a part that passed the eye may stand off where another model's part would carry it, at most, to have
     // gone with it (the header says how): a hundredth of how far apart they are.
     constexpr float WENT_WITH = 0.01f;
+    // How far a camera's eye moved, at most, in its near plane's distances, and how far it turned, at most (the cosine of
+    // a quarter of a degree), to have stood still (the header says why).
+    constexpr float STILL_STEP = 0.01f;
+    constexpr float STILL_TURN = 0.9999905f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
     // in and the last frame the part was. And whether it was put back as another part of its model's copy jumped
@@ -816,13 +822,15 @@ namespace {
     constexpr float NEW_PLACE = 0.001f;
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
-    // its near plane's distances), and whether it cut to another shot there. And what takes a point of its view back
+    // its near plane's distances, and whether it stood still since the setup before), and whether it cut to another shot
+    // there. And what takes a point of its view back
     // into the world (where its view can be inverted), and how many times it was set up since the frame's first part.
     struct View {
         bool known;
         float eye[3];
         float forward[3];
         float step;
+        bool still;
         bool world;
         float t[3];
         float to_world[3][3];
@@ -899,6 +907,7 @@ namespace {
     bool camera_cut(uint8_t* rdram, gpr view, gpr projection, View& last) {
         bool known = last.known;
         last.known = false;
+        last.still = false;
 
         // The near plane's distance, from a perspective that sets w from z (w = z * m23): m32 / (m22 + m23).
         float m22 = element(rdram, projection, 10);
@@ -963,6 +972,7 @@ namespace {
             last.forward[c] = forward[c];
         }
         last.step = jumped ? 0.0f : step;
+        last.still = known && !jumped && std::isfinite(step) && (step <= STILL_STEP) && (turn >= STILL_TURN);
         return jumped;
     }
 
@@ -1169,7 +1179,6 @@ namespace {
     // was is this part's own of the frame before, origin its place now.
     bool went_with(uint32_t id, const Seen& was, const float origin[3], int32_t frame) {
         uint32_t camera = camera_of(id);
-        bool any = false;
         for (const auto& [other, by] : seen) {
             if ((other == id) || (camera_of(other) != camera) || ((other >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
                 ((by.before[2] < 0.0f) != (by.origin[2] < 0.0f))) {
@@ -1202,12 +1211,10 @@ namespace {
                 apart += now * now;
             }
             if (std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f))) {
-                if (!ring_log()) return true;
-                any = true;
-                fprintf(stderr, "RING %d WITH %08x by %08x f%d off %.1f %.1f %.1f bystep %.1f %.1f %.1f err %.2f\n", frame, id, other, (by.frame == frame) ? 0 : 1, to[0] - by.origin[0], to[1] - by.origin[1], to[2] - by.origin[2], by.origin[0] - by.before[0], by.origin[1] - by.before[1], by.origin[2] - by.before[2], std::sqrt(off));
+                return true;
             }
         }
-        return any;
+        return false;
     }
 
     // Whether a part of the model loaded again, at origin and pose now, goes on from a copy of the same part of the
@@ -1354,8 +1361,8 @@ namespace {
                     nearest += at * at;
                 }
                 float sight = way[2];
-                passed = (nearest <= (PASSING * PASSING * sight * sight)) && !went_with(id, it->second, origin, frame);
-                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) { fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f eye %.1f %.1f %.1f fw %.4f %.4f %.4f step %.3f known%d setups%d\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight, views[camera_of(id)].eye[0], views[camera_of(id)].eye[1], views[camera_of(id)].eye[2], views[camera_of(id)].forward[0], views[camera_of(id)].forward[1], views[camera_of(id)].forward[2], views[camera_of(id)].step, views[camera_of(id)].known ? 1 : 0, views[camera_of(id)].setups); ring_pass_id = id; }
+                passed = (nearest <= (PASSING * PASSING * sight * sight)) &&
+                         !(views[camera_of(id)].still && went_with(id, it->second, origin, frame));
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
@@ -1435,7 +1442,6 @@ extern "C" void mp_model_slot_end(uint8_t*) {
 }
 
 extern "C" void mp_model_course(uint8_t*, int32_t camera) {
-    if (ring_log()) fprintf(stderr, "RING C cam%d\n", camera);
     course_camera = ((camera >= 0) && (camera < CAMERAS)) ? camera : -1;
     course_now.count = 0;
     course_mtx = 0;
@@ -1611,7 +1617,6 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 // A part in its stand-in's group (put back, the header says how) is drawn partway from the stand-in however its camera
 // turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
-    if (ring_log()) fprintf(stderr, "RING G %08x keep%d tc%d\n", p.id, keep ? 1 : 0, (int)turned);
     uint8_t position = position_of(keep, turned, p.jumped);
     if (p.wrap_id != 0) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
@@ -1852,10 +1857,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     part_start = at;
-    ring_mtx = mtx;
-    ring_part_start = at;
-    ring_pass_id = 0;
-    ring_frame = frame;
     part_list = list;
     part_list_bytes = list_bytes;
     through_matrix = 0;
@@ -1871,7 +1872,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         at = load_unloaded(rdram, at, frame, list, list_bytes);
     }
     if (queued[place] == 0) {
-        if (ring_log()) fprintf(stderr, "RING %d U0 p%d m%08x\n", frame, place, (uint32_t)queued_model[place]);
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
     if (is_loose(queued[place])) {
@@ -1964,7 +1964,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             (again || !before)) {
             through_matrix = at;
             through_id = 0;
-            if (ring_log()) fprintf(stderr, "RING %d T p%d %08x again%d before%d o %.1f %.1f %.1f\n", frame, place, id, again ? 1 : 0, before ? 1 : 0, element(rdram, mtx, 12), element(rdram, mtx, 13), element(rdram, mtx, 14));
             if (!again) {
                 Pose now = pose(rdram, mtx);
                 float origin[3];
@@ -1987,7 +1986,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         at = load_unloaded(rdram, at, frame, list, list_bytes);
         if (again) {
-            if (ring_log()) fprintf(stderr, "RING %d UA p%d %08x\n", frame, place, id);
             // No group of its camera and model: Bobsled Run draws both views with one camera, each through its own
             // matrix, so that group would pair a part across the views.
             return untagged(rdram, at, (int32_t)camera, 0);
@@ -2014,7 +2012,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             copies[id].walk = walk_number;
         }
         if (copy < 0) {
-            if (ring_log()) fprintf(stderr, "RING %d UC p%d %08x\n", frame, place, id);
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
@@ -2183,7 +2180,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
-    if (ring_log()) fprintf(stderr, "RING %d P p%d %08x c%u course%d keep%d kept%d paired%d own%d turn%d jump%d tc%d st%d o %.1f %.1f %.1f\n", frame, place, id, camera, here.course ? 1 : 0, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, turned ? 1 : 0, (int)here.jumped, (int)turning_camera[camera], here.stepped ? 1 : 0, origin[0], origin[1], origin[2]);
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
@@ -2661,56 +2657,7 @@ namespace {
     }
 }
 
-// DEBUG (MP_RING_LOG): a passed part's mesh in the camera's space, not for merge.
-static void ring_mesh(uint8_t* rdram, uint32_t start, uint32_t end, int depth, const float* m, float* lo, float* hi,
-                      int& n, int& unknown, int& budget) {
-    for (uint32_t c = start; (end == 0) || (c < end); c += 8) {
-        if ((--budget < 0) || (c < 0x80000000u) || (c >= 0x807FFFF8u)) return;
-        uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
-        uint32_t op = word0 >> 24;
-        if (op == 0xDF) return;
-        if ((op != 0x01) && (op != 0xDE)) continue;
-        uint32_t a = word1;
-        if ((a >> 24) == 0) a |= 0x80000000u;
-        if ((a < 0x80000000u) || (a >= 0x80800000u)) { unknown++; continue; }
-        if (op == 0x01) {
-            uint32_t count = (word0 >> 12) & 0xFF;
-            for (uint32_t i = 0; i < count; i++) {
-                gpr v = (gpr)(int32_t)(a + i * 16);
-                float x = (float)(int16_t)MEM_H(0, v), y = (float)(int16_t)MEM_H(2, v), z = (float)(int16_t)MEM_H(4, v);
-                for (int k = 0; k < 3; k++) {
-                    float p = x * m[k] + y * m[4 + k] + z * m[8 + k] + m[12 + k];
-                    if (p < lo[k]) lo[k] = p;
-                    if (p > hi[k]) hi[k] = p;
-                }
-                n++;
-            }
-        }
-        else if (depth < 6) {
-            ring_mesh(rdram, a, 0, depth + 1, m, lo, hi, n, unknown, budget);
-            if (((word0 >> 16) & 0xFF) == 1) return;
-        }
-    }
-}
-
-static void ring_mesh_log(uint8_t* rdram, gpr gfx) {
-    if (!ring_log() || (ring_pass_id == 0)) return;
-    float m[16];
-    for (int i = 0; i < 16; i++) {
-        int32_t whole = (int16_t)MEM_H(i * 2, ring_mtx);
-        uint32_t fraction = (uint16_t)MEM_HU(32 + i * 2, ring_mtx);
-        m[i] = (float)(int32_t)(((uint32_t)whole << 16) | fraction) / 65536.0f;
-    }
-    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-    int n = 0, unknown = 0, budget = 20000;
-    ring_mesh(rdram, (uint32_t)ring_part_start, (uint32_t)MEM_W(0, gfx), 0, m, lo, hi, n, unknown, budget);
-    fprintf(stderr, "RING %d MESH %08x n%d unk%d x %.0f %.0f y %.0f %.0f z %.0f %.0f\n", ring_frame, ring_pass_id, n,
-            unknown, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
-    ring_pass_id = 0;
-}
-
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
-    ring_mesh_log(rdram, gfx);
     banner_nearer(rdram, part_start, gfx, part_list, part_list_bytes);
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
