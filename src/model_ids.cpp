@@ -26,6 +26,16 @@
 //   that part of the frame before, as a copy's number is kept: within a fiftieth of its distance from the eye of
 //   where its step goes on to, and turned under 75 degrees, the same side out. Another model put in the slot keeps
 //   none of the old one's parts, or stands elsewhere.
+//   And slots that draw the same data are told apart by where their parts are, not by the slot: Mario Party 3's Vine
+//   With Me draws each camera's vines (a top and the segments hanging from it) through 23 slots of one data, the vines
+//   450 units apart and scrolling 20 a frame, and each time one goes out past the left every slot takes the place of
+//   the vine after its own, the last a new vine's. With the slot's IDs every segment was paired with the one 450 units
+//   along, and the frames between drew the vines split and their segments floating across the gaps
+//   (n64hub/mario-party-3-recomp#287). So a slot's parts are drawn as the model, of the slots of its data and camera,
+//   whose first part the frame before lies within a fiftieth of its distance from the eye of where its first part's
+//   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
+//   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
+//   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -1572,32 +1582,11 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
-// DEBUG (card 17965637978920000, to be removed): why a part went untagged.
-#include <cstdio>
-#include <cstdlib>
-namespace {
-    bool dbg_on() {
-        static int on = -1;
-        if (on < 0) {
-            on = (getenv("MP_MODEL_IDS_LOG") != nullptr) ? 1 : 0;
-        }
-        return on == 1;
-    }
-    uint8_t dbg_why[QUEUE];
-    int32_t dbg_slot[QUEUE];
-    gpr dbg_data[QUEUE];
-    int32_t dbg_part[QUEUE];
-}
-
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
     queued_model[place] = model;
-    dbg_why[place] = 0;
-    dbg_slot[place] = walking;
-    dbg_data[place] = (walking >= 0) ? walking_data : 0;
-    dbg_part[place] = part;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
         auto it = course_models.find(model);
         if (it == course_models.end()) {
@@ -1622,7 +1611,6 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     if ((walking < 0) || (model != walking_data) || (part < 0) || (part >= PARTS)) {
-        dbg_why[place] = (walking < 0) ? 1 : ((model != walking_data) ? 2 : 3);
         queued[place] = 0;
         return;
     }
@@ -1631,7 +1619,6 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         part_copies[part] = 0;
     }
     if (part_copies[part] >= COPIES) {
-        dbg_why[place] = 4;
         queued[place] = 0;
         return;
     }
@@ -1942,11 +1929,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         at = load_unloaded(rdram, at, frame, list, list_bytes);
     }
     if (queued[place] == 0) {
-        if (dbg_on()) {
-            fprintf(stderr, "MPID U %d %d %d %d %08X %08X %d %.1f %.1f %.1f\n", frame, drawing_camera, dbg_why[place],
-                    dbg_slot[place], (uint32_t)dbg_data[place], (uint32_t)queued_model[place], dbg_part[place],
-                    element(rdram, mtx, 12), element(rdram, mtx, 13), element(rdram, mtx, 14));
-        }
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
     if (is_loose(queued[place])) {
@@ -2088,16 +2070,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             copies[id].walk = walk_number;
         }
         if (copy < 0) {
-            if (dbg_on()) {
-                fprintf(stderr, "MPID U %d %d 5 %d %08X %08X %d %.1f %.1f %.1f\n", frame, (int)camera_of(id),
-                        dbg_slot[place], (uint32_t)dbg_data[place], (uint32_t)queued_model[place], dbg_part[place],
-                        origin[0], origin[1], origin[2]);
-            }
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
-        }
-        if (dbg_on() && !is_loose(id)) {
-            fprintf(stderr, "MPID T %d %d %d %08X %d %d %.1f %.1f %.1f %X\n", frame, (int)camera_of(id), dbg_slot[place],
-                    (uint32_t)dbg_data[place], dbg_part[place], copy, origin[0], origin[1], origin[2], id >> MODEL_SHIFT);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
     }
