@@ -348,9 +348,6 @@
 
 #include <cmath>
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
-#include <unordered_set>
 #include <unordered_map>
 
 #include "display_list.h"
@@ -1600,12 +1597,9 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
 // gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
 // was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
 // the list hasn't room.
-// DEBUG (MP_WRAP_LOG): what wrap_tag decided for the part last pushed.
-static struct { bool put_back; bool had; bool same; bool stood; int32_t index; float back[3]; float step[3]; float was[3]; } wrap_dbg;
 static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
                     int32_t frame, gpr list, int32_t list_bytes) {
     here.wrap_id = 0;
-    wrap_dbg = {};
     float step[3] = {};
     float back[3] = {};
     float along = 0.0f;
@@ -1644,14 +1638,6 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         wraps[index].seen = frame;
     }
     const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
-    wrap_dbg.put_back = put_back;
-    wrap_dbg.had = (index >= 0);
-    wrap_dbg.index = index;
-    for (int c = 0; c < 3; c++) {
-        wrap_dbg.back[c] = back[c];
-        wrap_dbg.step[c] = step[c];
-        wrap_dbg.was[c] = was_step[c];
-    }
     if (put_back && (index >= 0)) {
         Wrap& w = wraps[index];
         float off = 0.0f;
@@ -1662,8 +1648,6 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         }
         const bool same = off <= (WRAP_SAME * WRAP_SAME * size);
         const bool stood = (w.stood == frame - 1);
-        wrap_dbg.same = same;
-        wrap_dbg.stood = stood;
         std::memcpy(w.back, back, sizeof(back));
         w.wrapped = frame;
         if (same && stood && kept && room) {
@@ -2052,28 +2036,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     const bool kept = drawn_kept(here, camera);
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
-        static const bool wrap_log = getenv("MP_WRAP_LOG") != nullptr;
-        static std::unordered_set<uint32_t> wrap_models;
-        if (wrap_log) {
-            const uint32_t key = id >> MODEL_SHIFT;
-            if (wrap_dbg.put_back) {
-                wrap_models.insert(key);
-            }
-            if (wrap_models.count(key) != 0) {
-                fprintf(stderr, "WRAP %d %08x st%d pb%d o %.2f %.2f %.2f r %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f",
-                        frame, id, steady ? 1 : 0, wrap_dbg.put_back ? 1 : 0, origin[0], origin[1], origin[2],
-                        here.rows[0], here.rows[1], here.rows[2], here.rows[3], here.rows[4], here.rows[5], here.rows[6],
-                        here.rows[7], here.rows[8]);
-                if (wrap_dbg.put_back) {
-                    fprintf(stderr, " step %.2f %.2f %.2f was %.2f %.2f %.2f back %.2f %.2f %.2f had%d same%d stood%d kept%d",
-                            wrap_dbg.step[0], wrap_dbg.step[1], wrap_dbg.step[2], wrap_dbg.was[0], wrap_dbg.was[1],
-                            wrap_dbg.was[2], wrap_dbg.back[0], wrap_dbg.back[1], wrap_dbg.back[2], wrap_dbg.had ? 1 : 0,
-                            wrap_dbg.same ? 1 : 0, wrap_dbg.stood ? 1 : 0, (kept && paired && !here.own) ? 1 : 0);
-                }
-                fprintf(stderr, " w%x
-", here.wrap_id);
-            }
-        }
     }
     GfxCommand enable;
     gEXEnable(&enable);
