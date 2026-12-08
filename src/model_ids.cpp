@@ -629,12 +629,6 @@ namespace {
     Placed placed[PLACED];
     size_t placed_count = 0;
     int32_t placed_frame = 0;
-    // The display list they were tagged in. Each holds the addresses of its groups in that list, which a part drawn
-    // later in the frame rewrites (regroup), so they are the frame's only while the game draws into that list. The
-    // game's frame count (Mario Party 1's D_800F3848) stands still while it doesn't count frames, as through an
-    // overlay's change, and a list drawn then may sit where the last one's memory has gone to something else: a part
-    // matched to the last list's would rewrite that memory.
-    gpr placed_list = 0;
     // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
     // units or more since the frame before and how many flew, and whether either of the first two is most of them,
     // which their groups say.
@@ -1506,7 +1500,7 @@ static gpr untagged(uint8_t* rdram, gpr at, int32_t camera, gpr model) {
 static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_t list_bytes) {
     int32_t count = unloaded_count;
     unloaded_count = 0;
-    if ((count == 0) || (frame != unloaded_frame) || (frame != placed_frame) || (list != placed_list) ||
+    if ((count == 0) || (frame != unloaded_frame) || (frame != placed_frame) ||
         (((int32_t)(list + list_bytes - at) - TAG_BYTES - 8 - count * LOAD_BYTES) < (list_bytes / 4))) {
         return at;
     }
@@ -1853,10 +1847,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
-    if ((frame != placed_frame) || (list != placed_list)) {
+    if (frame != placed_frame) {
         placed_count = 0;
         placed_frame = frame;
-        placed_list = list;
         for (int c = 0; c < CAMERAS; c++) {
             paired_parts[c] = 0;
             turned_parts[c] = 0;
@@ -2305,8 +2298,7 @@ namespace {
     gpr again_tag(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list, int32_t list_bytes) {
         again_pushed = false;
         course_load.valid = false;
-        if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame) ||
-            (list != placed_list)) {
+        if ((place < 0) || (place >= QUEUE) || (queued[place] == 0) || (frame != placed_frame)) {
             return at;
         }
         if ((at < list) || (((int32_t)(list + list_bytes - at) - TAG_BYTES) < (list_bytes / 4))) {
