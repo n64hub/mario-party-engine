@@ -388,10 +388,17 @@
 // - recomp_hud_picture_sides, from a game's patch as each scene starts, says what a 4:3 picture (recomp_hud_widest) has
 //   at the window's sides: 0 black, as before; 1 a picture as wide as the screen with its edges carried to the
 //   window's, as recomp_hud_front_pictures carries them (a title on white, its sides white); 2 what the scene draws
-//   there itself, a map behind it zoomed past 4:3's sides (patches/board_back.h's board_back_zoom_held: Mario Party's
-//   clouds behind Tipsy Tourney's four views, and a board's opening scene). What else the scene draws, its 3D, its HUD
-//   and the game's other sprites, keeps its 4:3 size and place either way. And it isn't a 4:3 picture to src/wipe.cpp,
-//   whose wipe then covers the window and which leaves its sides as the scene draws them, not black.
+//   there itself: a map behind it zoomed past 4:3's sides (patches/board_back.h's board_back_zoom_held: a board's
+//   opening scene), or a picture as wide as the screen that a function draws in its own code, zoomed about the screen's
+//   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
+//   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
+//   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
+//   views). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
+//   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
+//   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
+//   sprites, keeps its 4:3 size and place either way. And it isn't a 4:3 picture to src/wipe.cpp, whose wipe then
+//   covers the window and which leaves its sides as the scene draws them, not black.
 // - mp_hud_rowed_start and mp_hud_rowed_end, from the same hooks, for a picture whose strips each load their own rows
 //   and size the tile they draw from at row 0, as many rows tall: every such tile in the span is sized at the rows
 //   the LoadTile before it loaded, and the t of each texture rectangle drawn from it goes as far on, so each draws the
@@ -2929,8 +2936,104 @@ namespace {
         return true;
     }
 
+    // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
+    int32_t zoomed(int32_t at, int32_t centre, float zoom) {
+        return (int32_t)std::lround(centre + (at - centre) * zoom);
+    }
+
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre until the screen's
+    // width reaches the window's (see the header): its edges as far from the centre as zoom times as far, its texture
+    // stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that met still
+    // meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there was one.
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        float zoom = picture_aspect() * 0.75f;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
+            return false;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        std::vector<Command> out;
+        GfxCommand open[4];
+        gEXEnable(&open[0]);
+        gEXPushScissor(&open[1]);
+        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, 0,
+                      FRONT_WIDE + HALF, SCREEN_H);
+        add(out, open, 4);
+        bool zoomed_any = false;
+        for (int i = 0; i < count; i++) {
+            if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
+                ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
+                out.push_back(commands[i]);
+                continue;
+            }
+            const Command* rect = &commands[i];
+            i += 2;
+            int32_t lrx = (rect[0].w0 >> 12) & 0xFFF;
+            int32_t lry = rect[0].w0 & 0xFFF;
+            int32_t tile = (rect[0].w1 >> 24) & 0x7;
+            int32_t ulx = (rect[0].w1 >> 12) & 0xFFF;
+            int32_t uly = rect[0].w1 & 0xFFF;
+            int32_t s = (int16_t)(rect[1].w1 >> 16);
+            int32_t t = (int16_t)(rect[1].w1 & 0xFFFF);
+            int32_t dsdx = (int16_t)(rect[2].w1 >> 16);
+            int32_t dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel
+            // its lower right edge is on.
+            bool copy = (dsdx == 4 * STEP_ONE);
+            int32_t step = copy ? STEP_ONE : dsdx;
+            int32_t past = copy ? 4 : 0;
+            int32_t left = zoomed(ulx, HALF * 4, zoom);
+            int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
+            int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
+            int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
+            // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
+            // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
+            float from_x = HALF * 4 + (left - HALF * 4) / zoom;
+            float from_y = SCREEN_H * 2 + (top - SCREEN_H * 2) / zoom;
+            int32_t new_s = (int32_t)std::lround(s + (from_x - ulx) * step / 128.0f);
+            int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
+            int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
+            int32_t new_dtdy = (int32_t)std::lround(dtdy / zoom);
+            GfxCommand zoomed_rect[3];
+            gEXTextureRectangle(zoomed_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right, bottom, tile, new_s,
+                                new_t, new_dsdx, new_dtdy);
+            add(out, zoomed_rect, 3);
+            zoomed_any = true;
+        }
+        if (!zoomed_any) {
+            return false;
+        }
+        GfxCommand close[1];
+        gEXPopScissor(&close[0]);
+        add(out, close, 1);
+        for (size_t i = 0; i < out.size(); i++) {
+            MEM_W((int32_t)(i * 8), start) = (int32_t)out[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), start) = (int32_t)out[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)(out.size() * 8));
+        return true;
+    }
+
     // Where the picture mp_hud_front_picture_start started is in the display list, 0 for none.
     gpr front_start = 0;
+    // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
+    gpr zoomed_start = 0;
+}
+
+// A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
+// picture's sides are the scene's own (recomp_hud_picture_sides 2; see the header).
+extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
+    zoomed_start = (picture_4x3 && (picture_sides == SIDES_FILLED)) ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+}
+
+extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
+    gpr start = zoomed_start;
+    zoomed_start = 0;
+    zoom_to_sides(rdram, gfx, start);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
