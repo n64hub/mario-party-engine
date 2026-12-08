@@ -134,6 +134,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Its shadow on the green pipe is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal
   passed the pipe's inner walls, seen almost edge on, through the faces in front of them, dark lines down the pipe
   at a high resolution.
+  A model whose texture the game scrolls (`mp_model_scrolled`, with the texture's size) has its texture coordinates
+  interpolated too, the step wrapped at the texture's size: Mario Party 1's green-screen intro scrolls its backdrop,
+  and untagged, every frame between drew it where the frame before had it, the whole picture held.
 - `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
   mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
   picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
