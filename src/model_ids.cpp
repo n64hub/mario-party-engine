@@ -326,6 +326,20 @@
 // shown swept the upper and the lower belts back, and 7 held the belts alone while the rest of the picture moved;
 // after, none, and the belts held only where the whole picture did (the host showing a game frame's second frame as its
 // first, 28 times, 67 before).
+// And a part is put back only where it stepped on evenly before: its step of the frame before about as long as its step
+// before that (within a quarter). Mario Party 2's Bobsled Run bobs a sled's parts as it slides (steps of 4.1, 4.0 and
+// 2.6 units, then 11.7 back) and loops a part of the course through steps of 2, 0, 2, 0.6, 0.4, 2, 0 and 2 units, then
+// 5 back, each moving back about as far again and again: drawn from a stand-in, the frame between drew them further
+// back than they went (the sled about 13 units where it went 11.7), apart from the rest of their model, and the frame
+// checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
+// frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
+// A part put back where all 16 stand-ins are kept takes the one whose part went undrawn longest, where it wasn't drawn
+// in the frame before: it is gone. Mario Party 2 puts back parts of the screen before Cake Factory's 33 times in 6
+// frames as it ends, and the 16 stand-ins they took were theirs for 150 frames, so the belts, drawn from 2 seconds
+// later, ran on without one until 3 seconds after that, 11 put-backs of each part stepping
+// (n64hub/mario-party-2-recomp#207). After, each of the belts' 4 parts is drawn from its stand-in 146 times, from its
+// first put-back on. A part drawn in the frame before keeps its own: Bobsled Run's course pieces, drawn each frame,
+// keep theirs.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -521,7 +535,8 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that. And its matrix's first three rows in that frame, as they are.
+    // in before that. And its matrix's first three rows in that frame, as they are. And its step into that frame before
+    // (its origin there less its origin in the frame before that), where it was drawn in both, or 0.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -530,6 +545,8 @@ namespace {
         int32_t before_frame;
         float before[3];
         float rows[9];
+        bool before_stepped;
+        float before_step[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -669,13 +686,15 @@ namespace {
     // half times how far it came along the line of sight in its step.
     constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
-    // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
-    // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
+    // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
+    // in and the last frame the part was. The stand-in's ID is its place here, in a range clear of the engine's other
+    // groups and the HUD's.
     struct Wrap {
         uint32_t id;
         float back[3];
         int32_t wrapped;
         int32_t stood;
+        int32_t seen;
     };
     constexpr int32_t WRAPS = 16;
     Wrap wraps[WRAPS];
@@ -1184,8 +1203,10 @@ namespace {
         bool blinked = false;
         bool passed = false;
         if (it != seen.end()) {
+            next.before_stepped = (it->second.before_frame == it->second.frame - 1);
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
+                next.before_step[c] = next.before_stepped ? (it->second.origin[c] - it->second.before[c]) : 0.0f;
             }
         }
         if (paired) {
@@ -1574,7 +1595,8 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
 // nothing, and the part to be drawn in its stand-in's group (here.wrap_id); otherwise its stand-in, where it was put
 // back before, drawn at its matrix moved on by that move: its group, the matrix's floats in the list (branched past),
 // gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
-// was drawn in the two frames before, `was_step` its step of the frame before then. Nothing where the list hasn't room.
+// was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
+// the list hasn't room.
 static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
                     int32_t frame, gpr list, int32_t list_bytes) {
     here.wrap_id = 0;
@@ -1595,6 +1617,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
     int32_t index = -1;
     int32_t free = -1;
+    int32_t gone = -1;
     for (int32_t i = 0; i < WRAPS; i++) {
         const bool kept_now = (wraps[i].id != 0) && ((frame - wraps[i].wrapped) <= WRAP_KEPT) && (wraps[i].wrapped <= frame);
         if (kept_now && (wraps[i].id == here.id)) {
@@ -1603,6 +1626,16 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         else if (!kept_now && (free < 0)) {
             free = i;
         }
+        else if (kept_now && (wraps[i].seen < frame - 1) && ((gone < 0) || (wraps[i].seen < wraps[gone].seen))) {
+            gone = i;
+        }
+    }
+    // Where none is free, the one whose part went undrawn longest, not drawn in the frame before (the header says why).
+    if (free < 0) {
+        free = gone;
+    }
+    if (index >= 0) {
+        wraps[index].seen = frame;
     }
     const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
     if (put_back && (index >= 0)) {
@@ -1642,7 +1675,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             return at;
         }
         index = free;
-        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2 };
+        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame };
     }
     if ((index < 0) || !room) {
         return at;
@@ -1856,11 +1889,21 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
         std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
     }
-    // Its step of the frame before, where it was drawn in the two frames before, for a part put back (wrap_tag).
-    const bool steady = here.stepped && (last_seen->second.before_frame == frame - 2);
+    // Its step of the frame before, where it was drawn in the three frames before and that step was about as long as
+    // its step before it (within a quarter), for a part put back (wrap_tag; the header says why).
+    bool steady = here.stepped && (last_seen->second.before_frame == frame - 2) && last_seen->second.before_stepped;
     float was_step[3] = {};
+    float was_length = 0.0f;
+    float step_before = 0.0f;
     for (int c = 0; steady && (c < 3); c++) {
         was_step[c] = last_seen->second.origin[c] - last_seen->second.before[c];
+        was_length += was_step[c] * was_step[c];
+        step_before += last_seen->second.before_step[c] * last_seen->second.before_step[c];
+    }
+    if (steady) {
+        was_length = std::sqrt(was_length);
+        step_before = std::sqrt(step_before);
+        steady = std::fabs(was_length - step_before) <= (WRAP_SAME * step_before);
     }
     bool paired = false;
     bool turned = false;
