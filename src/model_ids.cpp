@@ -182,6 +182,18 @@
 // pass it; each time a bank passed the eye from about 20 units in front of it to 60 behind, the frame between filled
 // the lower player's view with white. Drawn at its place of the frame after, a part that passed the eye is out of the
 // view in the frame between, as it is in the frame after.
+// That is, a part that came at the eye: its step came nearer the eye than two and a half times how far it came along
+// the line of sight in it. A part the camera goes by, off to the side of its way, crosses the eye's plane too, and
+// drawn at its place of the frame after while the parts beside it are drawn partway, it stands apart from them. Mario
+// Party 2's hub camera follows the player to Mini-Game Land moving sideways as much as forward, and in one frame the
+// staircase's landing and the floor beside it (and every part at their place) crossed the eye's plane about 330 units
+// below and beside it, coming 96 units along the line of sight in a step of 149: drawn at their place of the frame
+// after, the frames between showed a white gap between the carpet, drawn partway, and the landing's bottom step
+// (n64hub/mario-party-2-recomp#207). The mist banks pass 120 to 170 units below the eye, coming 80 to 105 units along
+// the line of sight: at most 1.9 times it, where the hub's floor and stairs passed 3.2 times it or more. A few banks
+// cross well off to the side, 2.7 to 3.8 times it, and drawn partway they stay out of the frames between's view. At
+// 120 Hz the gap was 54 to 78 of the 86 columns of the landing's edge white in two or three frames between; with
+// this none are, and Bobsled Run's races show no more white frames than with every crossing drawn at its own.
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
@@ -314,6 +326,45 @@
 // shown swept the upper and the lower belts back, and 7 held the belts alone while the rest of the picture moved;
 // after, none, and the belts held only where the whole picture did (the host showing a game frame's second frame as its
 // first, 28 times, 67 before).
+// And a part is put back only where it stepped on evenly before: its step of the frame before about as long as its step
+// before that (within a quarter). Mario Party 2's Bobsled Run bobs a sled's parts as it slides (steps of 4.1, 4.0 and
+// 2.6 units, then 11.7 back) and loops a part of the course through steps of 2, 0, 2, 0.6, 0.4, 2, 0 and 2 units, then
+// 5 back, each moving back about as far again and again: drawn from a stand-in, the frame between drew them further
+// back than they went (the sled about 13 units where it went 11.7), apart from the rest of their model, and the frame
+// checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
+// frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
+// A part put back where all 16 stand-ins are kept takes the one whose part went undrawn longest, where it wasn't drawn
+// in the frame before: it is gone. Mario Party 2 puts back parts of the screen before Cake Factory's 33 times in 6
+// frames as it ends, and the 16 stand-ins they took were theirs for 150 frames, so the belts, drawn from 2 seconds
+// later, ran on without one until 3 seconds after that, 11 put-backs of each part stepping
+// (n64hub/mario-party-2-recomp#207). After, each of the belts' 4 parts is drawn from its stand-in 146 times, from its
+// first put-back on. A part drawn in the frame before keeps its own: Bobsled Run's course pieces, drawn each frame,
+// keep theirs.
+// A part put back as another part of its model's copy jumps another way isn't looping: its model swung, the part with
+// it. Mario Party 2's Bobsled Run, before the race, swings a part of a character of 16 parts 3.1 units a frame and back
+// 10.9 every 12 frames, while the parts beside it swing back the other way, 27.5 and 10.5 units, and the frame between
+// drew it from its stand-in 3 times, on past where it turned. Cake Factory swings a part of another back 13.9 units as
+// two beside it jump 100 to 135 degrees off it, drawn from its stand-in 3 times, and puts back 6 of a third's 13 parts
+// together, 6 to 9 units each but 65 to 77 degrees off one another, drawn 6 times (n64hub/mario-party-2-recomp#207). A
+// loop's parts go back alone or along one line: Cake Factory's belts are models of one part each, the screen before a
+// minigame scrolls models of 3 and 4 parts, each part put back 8000 units by the same move, and Bobsled Run brings four
+// models of 3 parts on toward the eye, one part stepping 16 to 23 units a frame and put back 80 to 115 every 6 or 7
+// frames, the other two stepping 5 to 7 and put back 25 to 55 in the same frame, their jumps within 26 degrees of one
+// another in all but a few frames, drawn from stand-ins 76 times in one play of the race. So a part put back where
+// another part of its copy drawn in the frame jumped off its step (its step less its step of the frame before) by 5
+// units or more, more than 60 degrees off this part's jump, is not drawn from its stand-in until 150 frames pass
+// without it put back, nor is a part of the copy put back before that part in the frame. On the same plays the two
+// swinging parts are refused all 6 of their draws and the four models keep 73 of their 76 at any bound from 37 to 90
+// degrees; at 60 the 13-part character keeps 2 of its 6, and the belts keep their 146 each. A model put back whole, its
+// parts by one move, is not told from a loop: Bobsled Run's sleds, models of 3 parts standing in the middle of each
+// view, are put back 6 to 115 units at a time, all parts by one move. At 30 frames a second they are kept off their
+// stand-ins only as no put-back came within a quarter of the one before (27 put-backs of the two found their stand-ins
+// kept and drawn the frame before); at 60 they are drawn from them 17 times in a race, in two runs of a few frames
+// each. Nor does where a part is put back tell them: a loop's part put back comes back near where its last put-back
+// left it only on the screen before a minigame and on the belts; Bobsled Run's four looping models come back 0.9 of
+// their back off it (the median), the sleds 0.8 to 1. In the game itself, at 60 frames a second, Cake Factory's
+// characters draw nothing from stand-ins (12 draws without the rule, at 30) and its belts 146 each, Bobsled Run's
+// swinging part nothing (3 without it), the four looping models 118 and the sleds their 17, the same in two plays.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -497,6 +548,9 @@ namespace {
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
     gpr part_start = 0;
+    // The frame's display list and its length in bytes, as mp_model_push was given them, for banner_nearer.
+    gpr part_list = 0;
+    int32_t part_list_bytes = 0;
 
     // A part's matrix's axes (its first three rows, each made 1 long, or 0) and its determinant's sign (0 where it
     // collapses what it draws).
@@ -506,7 +560,8 @@ namespace {
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
-    // in before that. And its matrix's first three rows in that frame, as they are.
+    // in before that. And its matrix's first three rows in that frame, as they are. And its step into that frame before
+    // (its origin there less its origin in the frame before that), where it was drawn in both, or 0.
     struct Seen {
         int32_t frame;
         Pose pose;
@@ -515,6 +570,8 @@ namespace {
         int32_t before_frame;
         float before[3];
         float rows[9];
+        bool before_stepped;
+        float before_step[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -624,6 +681,12 @@ namespace {
         gpr again[AGAINS];
         // The stand-in's ID it is drawn in (put back, the header says how), or 0.
         uint32_t wrap_id;
+        // Whether it was drawn in the two frames before, and then its jump off its step: its step into this frame less
+        // its step into the frame before. And the stand-in it was put back under in this frame, or -1 (wrap_tag; the
+        // header says why).
+        bool jumps;
+        float jump[3];
+        int32_t wrapped;
     };
     constexpr size_t PLACED = 512;
     Placed placed[PLACED];
@@ -650,14 +713,21 @@ namespace {
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
+    // How near the eye a part's way passes, at most, for it to have passed the eye (the header says how): two and a
+    // half times how far it came along the line of sight in its step.
+    constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
-    // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
-    // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
+    // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
+    // in and the last frame the part was. And whether it was put back as another part of its model's copy jumped
+    // another way, since it was first: never drawn from its stand-in. The stand-in's ID is its place here, in a range
+    // clear of the engine's other groups and the HUD's.
     struct Wrap {
         uint32_t id;
         float back[3];
         int32_t wrapped;
         int32_t stood;
+        int32_t seen;
+        bool with_model;
     };
     constexpr int32_t WRAPS = 16;
     Wrap wraps[WRAPS];
@@ -666,6 +736,9 @@ namespace {
     constexpr int32_t WRAP_KEPT = 150;
     // How far a move back may lie from the one before, at most, to be the same: a quarter of that one.
     constexpr float WRAP_SAME = 0.25f;
+    // How near a jump of another part of a put-back part's model's copy lies to the part's own, at most, to be along
+    // it, its put-back (the header says how): the cosine of 60 degrees.
+    constexpr float WRAP_ALONG = 0.5f;
     // A stand-in's commands: its gEXEnable and group (three), a branch past its matrix (eight commands of floats), the
     // matrix's load (two), one vertex and the pop; more than the part's own ID's load (wrap_tag) takes.
     constexpr int32_t STAND_IN_BYTES = 16 * 8;
@@ -1166,8 +1239,10 @@ namespace {
         bool blinked = false;
         bool passed = false;
         if (it != seen.end()) {
+            next.before_stepped = (it->second.before_frame == it->second.frame - 1);
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
+                next.before_step[c] = next.before_stepped ? (it->second.origin[c] - it->second.before[c]) : 0.0f;
             }
         }
         if (paired) {
@@ -1200,7 +1275,25 @@ namespace {
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
-            passed = moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f));
+            if (moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f))) {
+                // Where its step came nearest the eye, against how far it came along the line of sight.
+                float way[3];
+                float long_way = 0.0f;
+                float toward = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    way[c] = origin[c] - it->second.origin[c];
+                    long_way += way[c] * way[c];
+                    toward -= it->second.origin[c] * way[c];
+                }
+                float t = std::fmin(std::fmax(toward / long_way, 0.0f), 1.0f);
+                float nearest = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    float at = it->second.origin[c] + (t * way[c]);
+                    nearest += at * at;
+                }
+                float sight = way[2];
+                passed = nearest <= (PASSING * PASSING * sight * sight);
+            }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1519,6 +1612,7 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
             p.keep = u.keep;
             p.jumped = u.jumped;
             p.course = true;
+            p.wrapped = -1;
         }
         group(rdram, at, u.id, u.keep, position_of(u.keep, turning_camera[u.camera], u.jumped));
         at += 16;
@@ -1538,7 +1632,9 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
 // nothing, and the part to be drawn in its stand-in's group (here.wrap_id); otherwise its stand-in, where it was put
 // back before, drawn at its matrix moved on by that move: its group, the matrix's floats in the list (branched past),
 // gEXMatrixFloat and one vertex, which RT64 makes a transform of the stand-in's ID, drawing nothing. `steady` where it
-// was drawn in the two frames before, `was_step` its step of the frame before then. Nothing where the list hasn't room.
+// was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
+// the list hasn't room. And never from the stand-in where the part was put back as another part of its model's copy
+// jumped another way (the header says why).
 static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
                     int32_t frame, gpr list, int32_t list_bytes) {
     here.wrap_id = 0;
@@ -1557,8 +1653,38 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far (the header
     // says why).
     const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
+    // step by 5 units or more, more than 60 degrees off this part's jump. And a part of the copy put back before it in
+    // this frame is marked so where this part jumped 5 units or more, more than 60 degrees off its jump (the header
+    // says why).
+    here.wrapped = -1;
+    bool with_model = false;
+    for (size_t i = 0; here.jumps && (i < placed_count); i++) {
+        const Placed& other = placed[i];
+        if (other.course || !other.jumps || ((other.id >> COPY_SHIFT) != (here.id >> COPY_SHIFT))) {
+            continue;
+        }
+        float facing = 0.0f;
+        float other_length = 0.0f;
+        float here_length = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            facing += here.jump[c] * other.jump[c];
+            other_length += other.jump[c] * other.jump[c];
+            here_length += here.jump[c] * here.jump[c];
+        }
+        if (facing >= (WRAP_ALONG * std::sqrt(other_length * here_length))) {
+            continue;
+        }
+        if (put_back && (other_length >= (MOVING * MOVING))) {
+            with_model = true;
+        }
+        if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id) && (here_length >= (MOVING * MOVING))) {
+            wraps[other.wrapped].with_model = true;
+        }
+    }
     int32_t index = -1;
     int32_t free = -1;
+    int32_t gone = -1;
     for (int32_t i = 0; i < WRAPS; i++) {
         const bool kept_now = (wraps[i].id != 0) && ((frame - wraps[i].wrapped) <= WRAP_KEPT) && (wraps[i].wrapped <= frame);
         if (kept_now && (wraps[i].id == here.id)) {
@@ -1567,6 +1693,16 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         else if (!kept_now && (free < 0)) {
             free = i;
         }
+        else if (kept_now && (wraps[i].seen < frame - 1) && ((gone < 0) || (wraps[i].seen < wraps[gone].seen))) {
+            gone = i;
+        }
+    }
+    // Where none is free, the one whose part went undrawn longest, not drawn in the frame before (the header says why).
+    if (free < 0) {
+        free = gone;
+    }
+    if (index >= 0) {
+        wraps[index].seen = frame;
     }
     const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
     if (put_back && (index >= 0)) {
@@ -1581,7 +1717,9 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         const bool stood = (w.stood == frame - 1);
         std::memcpy(w.back, back, sizeof(back));
         w.wrapped = frame;
-        if (same && stood && kept && room) {
+        w.with_model = w.with_model || with_model;
+        here.wrapped = index;
+        if (same && stood && kept && room && !w.with_model) {
             GfxCommand enable;
             gEXEnable(&enable);
             MEM_W(0, at) = enable.values.word0;
@@ -1606,7 +1744,8 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             return at;
         }
         index = free;
-        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2 };
+        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame, with_model };
+        here.wrapped = index;
     }
     if ((index < 0) || !room) {
         return at;
@@ -1648,6 +1787,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     part_start = at;
+    part_list = list;
+    part_list_bytes = list_bytes;
     through_matrix = 0;
     bool loaded_before = course_load.valid;
     course_load.valid = false;
@@ -1818,11 +1959,26 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
         std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
     }
-    // Its step of the frame before, where it was drawn in the two frames before, for a part put back (wrap_tag).
-    const bool steady = here.stepped && (last_seen->second.before_frame == frame - 2);
+    // Its step of the frame before, where it was drawn in the three frames before and that step was about as long as
+    // its step before it (within a quarter), for a part put back (wrap_tag; the header says why).
+    bool steady = here.stepped && (last_seen->second.before_frame == frame - 2) && last_seen->second.before_stepped;
+    here.jumps = here.stepped && (last_seen->second.before_frame == frame - 2);
+    for (int c = 0; c < 3; c++) {
+        here.jump[c] = here.jumps ? ((origin[c] - last_seen->second.origin[c]) -
+                                     (last_seen->second.origin[c] - last_seen->second.before[c])) : 0.0f;
+    }
     float was_step[3] = {};
+    float was_length = 0.0f;
+    float step_before = 0.0f;
     for (int c = 0; steady && (c < 3); c++) {
         was_step[c] = last_seen->second.origin[c] - last_seen->second.before[c];
+        was_length += was_step[c] * was_step[c];
+        step_before += last_seen->second.before_step[c] * last_seen->second.before_step[c];
+    }
+    if (steady) {
+        was_length = std::sqrt(was_length);
+        step_before = std::sqrt(step_before);
+        steady = std::fabs(was_length - step_before) <= (WRAP_SAME * step_before);
     }
     bool paired = false;
     bool turned = false;
@@ -1866,6 +2022,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.doubt = false;
     here.jumped = jumped;
     here.wrap_id = 0;
+    here.wrapped = -1;
     here.own = (now.sign != 0) && (!keep || !paired);
     // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
     const bool model_before = model_drawn_before(id, frame);
@@ -2257,7 +2414,181 @@ namespace {
     }
 }
 
+// Mario Party 2's Filet Relay has a banner over its igloo's door, a quad strip with ropes at its top corners. The
+// igloo's list draws the face around the door and then the banner, on the same plane (their depths a float's rounding
+// apart). The N64 draws a pixel nearer than what is there by its depth's slope (dz), so the later banner always wins
+// over the face: the banner whole, with its bowed top and the ropes' ends. RT64 draws only what is strictly nearer, so
+// which of the two wins depends on that rounding, a little different each frame: the banner's top cut straight and
+// the ropes gone, the cut jumping from one frame to the next, and at a high resolution more so
+// (n64hub/mario-party-2-recomp#202). So the banner is drawn at a modelview that puts it a BANNER_NEARER part of its
+// distance nearer the eye: the part's own, scaled toward the eye, so it lands on the same pixels with a nearer depth.
+// Its list is not one of its own, so the part's call to the igloo's list calls a copy of it made in the frame's display
+// list instead: the igloo's commands up to the banner, then the banner's own in the igloo's list (to its end) at that
+// modelview, pushed and popped around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
+// model loads them) and the banner's commands below.
+namespace {
+    // Each offset from the banner's first command, its gDPSetTextureImage (whose address is the model's).
+    constexpr Words IGLOO_BANNER[] = {
+        { 0x000, 0xFD100000, 0 },          { 0x068, 0x01010020, 0x010033D0 }, { 0x070, 0x07000204, 0x00000406 },
+        { 0x078, 0x07080A0C, 0x00080C0E }, { 0x080, 0x07101214, 0x00101416 }, { 0x088, 0x07181016, 0x0018161A },
+        { 0x090, 0x071C181A, 0x001C1A1E }, { 0x098, 0xD9FFFFFF, 0x00020000 }, { 0x0A0, 0xDF000000, 0x00000000 },
+    };
+    // The face's three vertex loads before it.
+    constexpr Words IGLOO_FACE[] = {
+        { 0x0E8, 0x0101D03A, 0x01002F60 }, { 0x098, 0x01020040, 0x01003130 }, { 0x048, 0x0100A014, 0x01003330 },
+    };
+    constexpr uint32_t BANNER_VERTICES = 0x068;
+    constexpr uint32_t BANNER_BYTES = 0x0A8;
+    // How far into the igloo's list the banner is looked for, in commands.
+    constexpr uint32_t IGLOO_COMMANDS = 128;
+    // Commands the copy takes after the igloo's: gEXEnable, the modelview's load and push (2), the banner's call, the pop
+    // and the end; and the branch past the copy and the modelview's floats (8).
+    constexpr int32_t BANNER_COMMANDS = 6 + 1 + 8;
+    // gSPMatrix(G_MTX_MODELVIEW | G_MTX_LOAD), the part's own; gEXMatrixFloat's parameters for G_MTX_MODELVIEW |
+    // G_MTX_LOAD | G_MTX_PUSH (as gSPMatrix's, G_MTX_PUSH's bit turned); and gSPPopMatrix(G_MTX_MODELVIEW).
+    constexpr uint32_t G_MTX_MODELVIEW_LOAD = 0xDA380003;
+    constexpr uint8_t MODELVIEW_LOAD_PUSH = 0x02;
+    constexpr uint32_t G_POPMTX_MODELVIEW = 0xD8380002;
+    // How much nearer the banner is put, a part of its distance: at the igloo, 400 away, under half a unit.
+    constexpr float BANNER_NEARER = 1.0f / 1024.0f;
+
+    // Whether the list at `list` loads or pops no matrix in its first `commands` (or to its end).
+    bool matrix_free(uint8_t* rdram, uint32_t list, uint32_t commands) {
+        if (!kseg0(list, commands * 8)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < commands; i++) {
+            uint32_t op = (uint32_t)MEM_W(0, (gpr)(int32_t)(list + 8 * i)) >> 24;
+            if ((op == G_MTX_COMMAND) || (op == 0xD8)) {
+                return false;
+            }
+            if (op == 0xDF) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Where the igloo's banner starts in the list at `list`, or 0.
+    uint32_t igloo_banner(uint8_t* rdram, uint32_t list) {
+        for (uint32_t i = 0; i < IGLOO_COMMANDS; i++) {
+            uint32_t at = list + 8 * i;
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)at);
+            if ((word0 >> 24) == 0xDF) {
+                return 0;
+            }
+            if ((word0 != IGLOO_BANNER[1].word0) || ((uint32_t)MEM_W(4, (gpr)(int32_t)at) != IGLOO_BANNER[1].word1) ||
+                (at < list + BANNER_VERTICES + IGLOO_FACE[0].offset)) {
+                continue;
+            }
+            uint32_t banner = at - BANNER_VERTICES;
+            for (const Words& command : IGLOO_BANNER) {
+                gpr c = (gpr)(int32_t)(banner + command.offset);
+                if (((uint32_t)MEM_W(0, c) != command.word0) ||
+                    ((command.word1 != 0) && ((uint32_t)MEM_W(4, c) != command.word1))) {
+                    return 0;
+                }
+            }
+            for (const Words& command : IGLOO_FACE) {
+                gpr c = (gpr)(int32_t)(banner - command.offset);
+                if (((uint32_t)MEM_W(0, c) != command.word0) || ((uint32_t)MEM_W(4, c) != command.word1)) {
+                    return 0;
+                }
+            }
+            return banner;
+        }
+        return 0;
+    }
+
+    // The part's call to the igloo's list, from `from` to *gfx, made a call to its copy as above, at *gfx.
+    void banner_nearer(uint8_t* rdram, gpr from, gpr gfx, gpr list, int32_t list_bytes) {
+        uint32_t start = (uint32_t)from, end = (uint32_t)MEM_W(0, gfx);
+        if (!kseg0(start, 0) || !kseg0(end, 0) || (end <= start) || ((end - start) > PART_BYTES) ||
+            ((uint32_t)list > start)) {
+            return;
+        }
+        gpr call = 0;
+        uint32_t igloo = 0, banner = 0;
+        for (uint32_t c = start; c < end; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 == G_DL) && kseg0(word1, IGLOO_COMMANDS * 8 + BANNER_BYTES) &&
+                ((banner = igloo_banner(rdram, word1)) != 0)) {
+                call = (gpr)(int32_t)c;
+                igloo = word1;
+                break;
+            }
+        }
+        if (call == 0) {
+            return;
+        }
+        int32_t head = (int32_t)(banner - igloo) / 8;
+        if (((int32_t)(list + list_bytes - end) - (head + BANNER_COMMANDS) * 8) < (list_bytes / 4)) {
+            return;
+        }
+        // The part's modelview, the last loaded before the call, and nothing between it and the banner that loads or
+        // pops another. It takes a point to the camera's space, the eye at its origin, the projection applied after it.
+        // Its address is physical, as RT64 reads it.
+        uint32_t modelview = 0;
+        for (uint32_t c = start; c < (uint32_t)call; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 >> 24) == G_MTX_COMMAND) {
+                modelview = (word0 == G_MTX_MODELVIEW_LOAD) ? word1 : 0;
+            }
+            else if (((word0 >> 24) == 0xD8) || ((word0 == G_DL) && !matrix_free(rdram, word1, IGLOO_COMMANDS))) {
+                modelview = 0;
+            }
+        }
+        if ((modelview == 0) || ((modelview & 0xFF000000u) != 0) || ((modelview & 7) != 0) ||
+            !matrix_free(rdram, igloo, (uint32_t)head)) {
+            return;
+        }
+        gpr matrix = (gpr)(int32_t)(0x80000000u | modelview);
+        float elements[16];
+        for (int i = 0; i < 16; i++) {
+            elements[i] = element(rdram, matrix, i);
+        }
+        // A point v goes to v M (a row vector), the camera's space, the eye at its origin: scaled toward the eye, it is
+        // drawn where it was, a little nearer.
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 3; c++) {
+                elements[r * 4 + c] *= 1.0f - BANNER_NEARER;
+            }
+        }
+        uint32_t copy = end + 8;
+        uint32_t floats = copy + (head + 6) * 8;
+        gpr at = (gpr)(int32_t)end;
+        auto put = [&](uint32_t word0, uint32_t word1) {
+            MEM_W(0, at) = (int32_t)word0;
+            MEM_W(4, at) = (int32_t)word1;
+            at += 8;
+        };
+        put(G_DL_BRANCH, floats + 8 * 8);
+        for (int32_t i = 0; i < head; i++) {
+            gpr c = (gpr)(int32_t)(igloo + 8 * i);
+            put((uint32_t)MEM_W(0, c), (uint32_t)MEM_W(4, c));
+        }
+        GfxCommand commands[3];
+        gEXEnable(&commands[0]);
+        gEXMatrixFloat(&commands[1], floats, MODELVIEW_LOAD_PUSH);
+        for (int i = 0; i < 3; i++) {
+            put(commands[i].values.word0, commands[i].values.word1);
+        }
+        put(G_DL, banner);
+        put(G_POPMTX_MODELVIEW, 64);
+        put(0xDF000000u, 0);
+        for (int i = 0; i < 8; i++) {
+            uint32_t word0, word1;
+            std::memcpy(&word0, &elements[i * 2], 4);
+            std::memcpy(&word1, &elements[i * 2 + 1], 4);
+            put(word0, word1);
+        }
+        MEM_W(4, call) = (int32_t)copy;
+        MEM_W(0, gfx) = (int32_t)at;
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
+    banner_nearer(rdram, part_start, gfx, part_list, part_list_bytes);
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
     part_start = 0;
