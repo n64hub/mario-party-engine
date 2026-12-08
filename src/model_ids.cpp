@@ -333,6 +333,11 @@
 // back than they went (the sled about 13 units where it went 11.7), apart from the rest of their model, and the frame
 // checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
 // frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
+// A part put back where all 16 stand-ins are kept takes the one whose stand-in went undrawn longest, where it wasn't
+// drawn in the frame before: its part is gone. Mario Party 2 puts back 16 parts or more of the screen before Cake
+// Factory's at once as it ends (moves, not along a way, each put back once), and all 16 stand-ins were theirs for 150
+// frames, so the belts, drawn from 2 seconds later, ran on without until 3 seconds after that: 11 put-backs of each
+// stepped (n64hub/mario-party-2-recomp#207).
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -1605,6 +1610,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
     int32_t index = -1;
     int32_t free = -1;
+    int32_t gone = -1;
     for (int32_t i = 0; i < WRAPS; i++) {
         const bool kept_now = (wraps[i].id != 0) && ((frame - wraps[i].wrapped) <= WRAP_KEPT) && (wraps[i].wrapped <= frame);
         if (kept_now && (wraps[i].id == here.id)) {
@@ -1613,6 +1619,14 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         else if (!kept_now && (free < 0)) {
             free = i;
         }
+        else if (kept_now && (wraps[i].stood < frame - 1) && ((gone < 0) || (wraps[i].stood < wraps[gone].stood))) {
+            gone = i;
+        }
+    }
+    // Where none is free, the one whose stand-in went undrawn longest, not drawn in the frame before (the header says
+    // why).
+    if (free < 0) {
+        free = gone;
     }
     const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
     if (put_back && (index >= 0)) {
