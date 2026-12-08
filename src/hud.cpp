@@ -341,11 +341,12 @@
 //   left and top edges went unpaired, so the scene was kept unpaired whole (mp_hud_rescaled_start) and stepped at the
 //   game's frame rate. Uncut, each rectangle pairs with itself and grows smoothly with the rest in the frames between.
 //   A rectangle the game moved both edges of to 0 shows nothing, and is left as it is. A tile size the game sets just
-//   after loading its texels (gDPSetTileSize after gDPLoadTile) a row lower than in the game frame before is held
-//   there, as far as the texels loaded reach: Vine With Me draws its winner's banner and its row of tiles in strips
-//   loaded the same way in each game frame of the zoom, and sets a strip's lower edge a row lower in some than in
-//   others, and RT64 hashes a tile's texels to its lower edge and pairs a rectangle only with one of the same, so those
-//   strips went unpaired and stepped at the game's frame rate. The start sends a gEXEnable before the scene.
+//   after loading its texels (gDPSetTileSize after gDPLoadTile) reaches down to the farthest row any of these scenes
+//   set the same in its last game frame that drew, as far as the texels loaded reach: Vine With Me draws its winner's
+//   banner and its row of tiles in strips loaded the same way in each game frame of the zoom, and sets a strip's lower
+//   edge a row higher in some than in others, and RT64 hashes a tile's texels to its lower edge and pairs a rectangle
+//   only with one of the same, so those strips went unpaired and stepped at the game's frame rate. The start sends a
+//   gEXEnable before the scene.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -3585,11 +3586,10 @@ namespace {
         return -(int32_t)std::lround((double)(cut - begins) * 128.0 / uncut_step(step));
     }
 
-    // A texel row in a tile size's 10.2.
-    constexpr uint32_t SIZE_ROW = 4;
-
-    // Holds the lower edge of each tile size of a scene's commands the game set just after loading its texels where it
-    // was a row lower in the game frame before (sizes, which takes this frame's), as far as the texels loaded reach.
+    // Moves the lower edge of each tile size of a scene's commands the game set just after loading its texels down to
+    // the farthest row any scene's last game frame that drew set it to (the same texture, tile and other corners), as
+    // far as the texels loaded reach: rows the game draws those texels with itself. The scene's sizes take this
+    // frame's.
     void steady_sizes(uint8_t* rdram, gpr start, int count, std::vector<UncutSize>& sizes) {
         std::vector<UncutSize> set;
         uint32_t image = 0;
@@ -3610,11 +3610,13 @@ namespace {
                 loaded = false;
                 UncutSize size{image, (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, w0 & 0xFFF, (w1 >> 12) & 0xFFF, w1 & 0xFFF};
                 if ((size.ult == load_ult) && (size.lrt < load_lrt)) {
-                    for (const UncutSize& other : sizes) {
-                        if ((other.image == size.image) && (other.tile == size.tile) && (other.uls == size.uls) &&
-                            (other.ult == size.ult) && (other.lrs == size.lrs) && (other.lrt > size.lrt) &&
-                            (other.lrt <= std::min(load_lrt, size.lrt + SIZE_ROW))) {
-                            size.lrt = other.lrt;
+                    for (const auto& [key, scene] : uncut) {
+                        for (const UncutSize& other : scene.sizes) {
+                            if ((other.image == size.image) && (other.tile == size.tile) && (other.uls == size.uls) &&
+                                (other.ult == size.ult) && (other.lrs == size.lrs) && (other.lrt > size.lrt) &&
+                                (other.lrt <= load_lrt)) {
+                                size.lrt = other.lrt;
+                            }
                         }
                     }
                     if (size.lrt != (w1 & 0xFFF)) {
