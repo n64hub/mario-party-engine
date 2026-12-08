@@ -61,7 +61,10 @@
 //   4:3, as it fits the last piece's, with the HUD drawn after it: Desert Dash's left half, alone in its pass, was
 //   drawn otherwise than its right. A quarter draws none (Shell Shocked's, with the triangle in their own passes, drew
 //   their floors black with coloured dashes again): as wide for its height as the screen, its pass is fitted without
-//   it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   it. A scene whose right half, after the triangle, had RT64 texture it with what was drawn before it has that half
+//   draw none (camera_view_split_right_bare), fitted as the last piece is, with the HUD after it: Mario Party 3's End of
+//   the Line drew its right view's lane sign, the 1 on its post by the tunnels, as a square of the screen's own colours
+//   in specks, only the left view's sign whole. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
 //   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are
 //   origins (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
@@ -160,6 +163,8 @@ static u16 wipe_origins[2];
 static s32 wipe_edges[4];
 // Whether the scene's 3D is cut at the border's bottom edge (camera_view_border_bottom).
 static s32 border_bottom;
+// Whether the scene's right half of a split screen draws no triangle in its pass (camera_view_split_right_bare).
+static s32 split_right_bare;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
@@ -221,6 +226,10 @@ s32 camera_view_widened(s32 left, s32 right) {
 
 void camera_view_border_bottom(s32 kept) {
     border_bottom = kept;
+}
+
+void camera_view_split_right_bare(s32 bare) {
+    split_right_bare = bare;
 }
 
 s32 camera_view_wipe(u16 origins[2], s32 edges[4]) {
@@ -510,7 +519,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     spanning = FALSE;
     marking = FALSE;
     new_pass(gfx);
-    if (split_half(top, bottom)) {
+    if (split_half(top, bottom) && !(split_right_bare && (left > 0))) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
