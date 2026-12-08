@@ -384,6 +384,8 @@
 
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 
 #include "display_list.h"
@@ -1363,6 +1365,10 @@ namespace {
                 float sight = way[2];
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) &&
                          !(views[camera_of(id)].still && went_with(id, it->second, origin, frame));
+                if ((getenv("MP_RING_LOG") != nullptr) && (nearest <= (PASSING * PASSING * sight * sight))) {
+                    fprintf(stderr, "RING %d PASS %08x with%d still%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1,
+                            views[camera_of(id)].still ? 1 : 0, std::sqrt(nearest), sight);
+                }
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
