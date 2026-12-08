@@ -1680,10 +1680,10 @@ namespace {
     // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false) {
-        if ((key == 0) || (strips.size() < 2)) {
+        if ((key == 0) || (strips.size() < 2) || (!placed && !laid)) {
             return;
         }
-        uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
+        uint64_t place = placed ? placement(strips) : placement(strips, true);
         auto found = scaled.find(key);
         if (found == scaled.end()) {
             scaled[key] = {strips[0].dsdx, strips[0].dtdy, 0, place};
