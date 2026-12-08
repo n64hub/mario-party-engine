@@ -379,9 +379,9 @@
 
 // DEBUG (MP_RING_LOG): one line per part pushed, not for merge.
 static bool ring_log() { static const bool on = getenv("MP_RING_LOG") != nullptr; return on; }
-static uint32_t ring_pass_id = 0;
-static int64_t ring_mtx = 0;
-static int64_t ring_part_start = 0;
+static unsigned int ring_pass_id = 0;
+static long long ring_mtx = 0;
+static long long ring_part_start = 0;
 static int ring_frame = 0;
 
 #include "display_list.h"
