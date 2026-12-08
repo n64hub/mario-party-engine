@@ -1488,7 +1488,8 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
     uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
-                   component, component, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
+                   component, component, component,
+                   keep ? G_EX_COMPONENT_INTERPOLATE : G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
                    G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
         MEM_W(i * 8, at) = commands[i].values.word0;
