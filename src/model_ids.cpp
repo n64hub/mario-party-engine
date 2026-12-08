@@ -1165,6 +1165,7 @@ namespace {
     // was is this part's own of the frame before, origin its place now.
     bool went_with(uint32_t id, const Seen& was, const float origin[3], int32_t frame) {
         uint32_t camera = camera_of(id);
+        bool any = false;
         for (const auto& [other, by] : seen) {
             if ((other == id) || (camera_of(other) != camera) || ((other >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
                 ((by.before[2] < 0.0f) != (by.origin[2] < 0.0f))) {
@@ -1197,10 +1198,12 @@ namespace {
                 apart += now * now;
             }
             if (std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f))) {
-                return true;
+                if (!ring_log()) return true;
+                any = true;
+                fprintf(stderr, "RING %d WITH %08x by %08x f%d off %.1f %.1f %.1f bystep %.1f %.1f %.1f err %.2f\n", frame, id, other, (by.frame == frame) ? 0 : 1, to[0] - by.origin[0], to[1] - by.origin[1], to[2] - by.origin[2], by.origin[0] - by.before[0], by.origin[1] - by.before[1], by.origin[2] - by.before[2], std::sqrt(off));
             }
         }
-        return false;
+        return any;
     }
 
     // Whether a part of the model loaded again, at origin and pose now, goes on from a copy of the same part of the
