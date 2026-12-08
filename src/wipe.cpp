@@ -96,7 +96,8 @@
 // leaves the red and yellow stripe between its teams' halves on the screen's last two lines once the halves join for
 // its winners, and Awful Tower's rightmost quarter shows another picture in the screen's last two columns.
 //
-// In a 4:3 window the rectangles cover nothing past the screen. RT64 reads extended commands only after a gEXEnable in
+// In a 4:3 window the rectangles cover nothing of the screen but the overscan's columns, their inner edges on the
+// picture's own (in a wider one RT64 rounds them, so they are drawn a pixel on). RT64 reads extended commands only after a gEXEnable in
 // the same display list, so each start sends one.
 
 #include <algorithm>
@@ -515,6 +516,13 @@ extern "C" gpr mp_wipe_picture_sides(uint8_t* rdram, gpr at) {
         return at;
     }
     int32_t half4 = (int32_t)std::lround(half * 4.0f);
+    // A pixel on, in quarter pixels, that each side's inner edge is drawn past it (below), in a window wider than 4:3:
+    // only there does RT64 round the edge back down, the 4:3 picture stretched across the window's pixels. In a 4:3
+    // window (Aspect Ratio Original) it draws the rectangles where they are, and the left one's edge a pixel on covered
+    // the picture's first column, the game's column 0, black down the whole height of every 4:3 scene (3 of a 1280x720
+    // window's pixels, on Mario Party 2's boards' openings), and the right one's started a pixel past the screen, a
+    // column short of the overscan it covers.
+    const int32_t on = (picture_aspect() > 4.0f / 3.0f + 0.001f) ? 4 : 0;
 
     GfxCommand commands[28];
     gEXEnable(&commands[0]);
@@ -532,14 +540,14 @@ extern "C" gpr mp_wipe_picture_sides(uint8_t* rdram, gpr at) {
     commands[9].values.word1 = 0x00010001;
     // From WIDE left of 4:3's left edge to the picture's: a fill rectangle reaches 3/4 of a pixel past its right edge
     // (RT64 draws it as a clear of its own area, under no scissor), taken off here. RT64 rounds an aligned rectangle's
-    // edges down to the game's pixels in the window, which put this one's right edge a pixel short of the picture's: it
-    // ends a pixel on. The columns the scene's overscan hid inside the picture's left edge go with it.
+    // edges down to the game's pixels in a wide window, which put this one's right edge a pixel short of the picture's:
+    // it ends a pixel on there. The columns the scene's overscan hid inside the picture's left edge go with it.
     gEXSetRectAlign(&commands[10], G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, (-WIDE - HALF) * 4, 0,
-                    4 - half4 - 3 + overscan[2] * 4, 0);
+                    on - half4 - 3 + overscan[2] * 4, 0);
     fill(&commands[12], 0, 0);
     // From the picture's right edge to WIDE right of 4:3's, its left edge a pixel on for the same reason, which put it
     // a pixel inside the picture, and the columns the overscan hid inside it.
-    gEXSetRectAlign(&commands[13], G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, half4 + (1 - SCREEN_W) * 4 - overscan[3] * 4,
+    gEXSetRectAlign(&commands[13], G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, half4 + on - SCREEN_W * 4 - overscan[3] * 4,
                     0, (WIDE - HALF) * 4, 0);
     fill(&commands[15], SCREEN_W, SCREEN_W);
     int count = 16;
