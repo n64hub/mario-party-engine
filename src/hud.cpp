@@ -160,7 +160,9 @@
 //   Mushroom Village tints Item List's page with two such sprites (its halves, x 0 and 160), and Current Standings'
 //   with sprites as wide as the screen: Standings' tint covered the window, Item List's only the 4:3 middle, and its
 //   left half, which mp_hud_sprite_reach took for one reaching past 4:3 (from its x less its width), was drawn a pixel
-//   left of the right half, a line of the village between them down the middle.
+//   left of the right half, a line of the village between them down the middle. Mario Party 3 says it too: End of the
+//   Line's views each draw their sky, and the fades over them (black into a tunnel, white before the finish), as a
+//   160 by 240 sprite, which covered only the view's 4:3 part, black past it, while the game's hook said no height.
 // - mp_hud_sprite_groups, from a game's hook just before mp_hud_sprite_start, the sprite manager's table of groups'
 //   addresses, how many it holds and its groups' members' offset, to find a sprite's group (mp_hud_sprite_texels).
 // - mp_hud_sprite_texels, from a game's hook just before mp_hud_sprite_start, the address of the sprite's frame's texels

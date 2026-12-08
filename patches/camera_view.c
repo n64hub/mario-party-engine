@@ -490,10 +490,13 @@ static s32 split_fitted_pass(s32 left, s32 top, s32 right, s32 bottom) {
 // quarter's outer edges, with origins, stopped at 16:9's sides in a wider window under the HUD placement 16:9: Mario
 // Party 3's Frigid Bridges at 2340x1234 had 72 pixels of black at each side. The left edge is truncated toward the
 // middle, under a pixel inside the window's left side, where RT64's snap to the grid of whole pixels takes it, and not
-// past it (a scissor left of the window's is no scissor to Vulkan). The snap takes a right edge from the centre down a
-// pixel, so a right edge at the window's side goes two past it, which the window cuts.
+// past it (a scissor left of the window's is no scissor to Vulkan); one a float's hair from a whole pixel is taken as on
+// it, as 21:9's is, 160 by 1.7499999 (2.3333333 over 1.3333334): truncated, it was a pixel inside, and Mario Party 3's
+// End of the Line at 1680x720 had a strip 3 pixels wide at the left view's side the 3D left alone. The snap takes a
+// right edge from the centre down a pixel, so a right edge at the window's side goes two past it, which the window cuts.
 static s32 split_centre_x(s32 x, f32 times) {
-    s32 from = (s32)((right_edge(x) - SCREEN_W / 2) * times);
+    f32 across = (right_edge(x) - SCREEN_W / 2) * times;
+    s32 from = (s32)(across + ((across < 0.0f) ? -0.01f : 0.01f));
 
     if ((right_edge(x) == SCREEN_W) && (times * WIDEST_4X3 >= mp_aspect_ratio() - 0.001f)) {
         from += 2;
