@@ -194,17 +194,18 @@
 // cross well off to the side, 2.7 to 3.8 times it, and drawn partway they stay out of the frames between's view. At
 // 120 Hz the gap was 54 to 78 of the 86 columns of the landing's edge white in two or three frames between; with
 // this none are, and Bobsled Run's races show no more white frames than with every crossing drawn at its own.
-// But a part that passed the eye as its camera stood still, going with another model's part, is drawn partway. The
-// walk to Mario Party 2's Bobsled Run moves a tunnel past the players and the camera, both standing still: five
-// segments, each a model of its own, end to end 2,000 units apart, coming 120 units a frame. A segment's origin is on its
-// floor, 183 units below and beside the eye, coming 120 units along the line of sight, and as it passed the eye, drawn
-// at its place of the frame after while the segment ahead of it was drawn partway, the frame between showed a black
-// ring about 60 units wide between the two (three of the frames between in 24 seconds at 60 Hz). Went with: in the
-// other part's step into this frame (or into the frame before, where it isn't drawn in this one yet), this part's place
-// off it turned as it did, to within a hundredth of how far apart they are, as the next segment's does. Stood still:
-// its eye moved under a hundredth of its near plane's distance since the frame before and turned under a quarter of a
-// degree; the walk's eye didn't move at all as the segments passed. The race's mist banks go with the course and with
-// each other as well, but the eye flies past them, 3 to 5 of its near plane's distances a frame.
+// But a part that came past the eye of its own, going with another model's part, is drawn partway: a step of its way
+// (not a jump, as RT64 weighs one), its camera's eye moving less than half as far in that frame. The walk to Mario
+// Party 2's Bobsled Run moves a tunnel past the players and the camera, both standing still: five segments, each a
+// model of its own, end to end 2,000 units apart, coming 120 units a frame. A segment's origin is on its floor, 183
+// units below and beside the eye, and as it passed the eye, drawn at its place of the frame after while the segment
+// ahead of it was drawn partway, the frame between showed a black ring about 60 units wide between the two (three of
+// the frames between in 24 seconds at 60 Hz; with this none are). Went with: in the other part's step into this frame
+// (or into the frame before, where it isn't drawn in this one yet), this part's place off it turned as it did, to
+// within a hundredth of how far apart they are, as the next segment's does. The walk's eye moved 0 to 0.23 times a
+// segment's step as it passed (the camera was still swinging round for the first). The race's mist banks go with the
+// course and with each other as well, but they come at the eye because it flies at them, 0.85 to 1.02 times their
+// step, and every one is still drawn at its place of the frame after.
 //
 // And a part drawn at its own matrix (new, mirrored, turned far, blinking or past the eye) draws every other part at
 // the same place (its origin within a hundredth of its distance from the eye, the same camera) at its own too, in that
@@ -384,8 +385,6 @@
 
 #include <cmath>
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
 #include <unordered_map>
 
 #include "display_list.h"
@@ -1203,7 +1202,8 @@ namespace {
             for (int c = 0; c < 3; c++) {
                 float turned = 0.0f;
                 for (int r = 0; r < 3; r++) {
-                    float t = by.before_pose.axes[0][r] * by.pose.axes[0][c] + by.before_pose.axes[1][r] * by.pose.axes[1][c] +
+                    float t = by.before_pose.axes[0][r] * by.pose.axes[0][c] +
+                              by.before_pose.axes[1][r] * by.pose.axes[1][c] +
                               by.before_pose.axes[2][r] * by.pose.axes[2][c];
                     turned += (from[r] - by.before[r]) * t;
                 }
@@ -1365,10 +1365,6 @@ namespace {
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) &&
                          !((jumped == STILL) && (views[camera_of(id)].moved <= (EYE_SHARE * std::sqrt(long_way))) &&
                            went_with(id, it->second, origin, frame));
-                if ((getenv("MP_RING_LOG") != nullptr) && (nearest <= (PASSING * PASSING * sight * sight))) {
-                    fprintf(stderr, "RING %d PASS %08x with%d eye %.1f step %.1f near %.1f sight %.1f\n", frame, id, passed ? 0 : 1,
-                            views[camera_of(id)].moved, std::sqrt(long_way), std::sqrt(nearest), sight);
-                }
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
