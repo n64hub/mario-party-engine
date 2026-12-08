@@ -379,6 +379,10 @@
 
 // DEBUG (MP_RING_LOG): one line per part pushed, not for merge.
 static bool ring_log() { static const bool on = getenv("MP_RING_LOG") != nullptr; return on; }
+static uint32_t ring_pass_id = 0;
+static int64_t ring_mtx = 0;
+static int64_t ring_part_start = 0;
+static int ring_frame = 0;
 
 #include "display_list.h"
 
@@ -1351,7 +1355,7 @@ namespace {
                 }
                 float sight = way[2];
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) && !went_with(id, it->second, origin, frame);
-                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight);
+                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) { fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight); ring_pass_id = id; }
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
@@ -1848,6 +1852,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     part_start = at;
+    ring_mtx = mtx;
+    ring_part_start = at;
+    ring_pass_id = 0;
+    ring_frame = frame;
     part_list = list;
     part_list_bytes = list_bytes;
     through_matrix = 0;
@@ -2653,7 +2661,56 @@ namespace {
     }
 }
 
+// DEBUG (MP_RING_LOG): a passed part's mesh in the camera's space, not for merge.
+static void ring_mesh(uint8_t* rdram, uint32_t start, uint32_t end, int depth, const float* m, float* lo, float* hi,
+                      int& n, int& unknown, int& budget) {
+    for (uint32_t c = start; (end == 0) || (c < end); c += 8) {
+        if ((--budget < 0) || (c < 0x80000000u) || (c >= 0x807FFFF8u)) return;
+        uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+        uint32_t op = word0 >> 24;
+        if (op == 0xDF) return;
+        if ((op != 0x01) && (op != 0xDE)) continue;
+        uint32_t a = word1;
+        if ((a >> 24) == 0) a |= 0x80000000u;
+        if ((a < 0x80000000u) || (a >= 0x80800000u)) { unknown++; continue; }
+        if (op == 0x01) {
+            uint32_t count = (word0 >> 12) & 0xFF;
+            for (uint32_t i = 0; i < count; i++) {
+                gpr v = (gpr)(int32_t)(a + i * 16);
+                float x = (float)(int16_t)MEM_H(0, v), y = (float)(int16_t)MEM_H(2, v), z = (float)(int16_t)MEM_H(4, v);
+                for (int k = 0; k < 3; k++) {
+                    float p = x * m[k] + y * m[4 + k] + z * m[8 + k] + m[12 + k];
+                    if (p < lo[k]) lo[k] = p;
+                    if (p > hi[k]) hi[k] = p;
+                }
+                n++;
+            }
+        }
+        else if (depth < 6) {
+            ring_mesh(rdram, a, 0, depth + 1, m, lo, hi, n, unknown, budget);
+            if (((word0 >> 16) & 0xFF) == 1) return;
+        }
+    }
+}
+
+static void ring_mesh_log(uint8_t* rdram, gpr gfx) {
+    if (!ring_log() || (ring_pass_id == 0)) return;
+    float m[16];
+    for (int i = 0; i < 16; i++) {
+        int32_t whole = (int16_t)MEM_H(i * 2, ring_mtx);
+        uint32_t fraction = (uint16_t)MEM_HU(32 + i * 2, ring_mtx);
+        m[i] = (float)(int32_t)(((uint32_t)whole << 16) | fraction) / 65536.0f;
+    }
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    int n = 0, unknown = 0, budget = 20000;
+    ring_mesh(rdram, (uint32_t)ring_part_start, (uint32_t)MEM_W(0, gfx), 0, m, lo, hi, n, unknown, budget);
+    fprintf(stderr, "RING %d MESH %08x n%d unk%d x %.0f %.0f y %.0f %.0f z %.0f %.0f\n", ring_frame, ring_pass_id, n,
+            unknown, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+    ring_pass_id = 0;
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
+    ring_mesh_log(rdram, gfx);
     banner_nearer(rdram, part_start, gfx, part_list, part_list_bytes);
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
