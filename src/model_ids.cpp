@@ -1455,11 +1455,32 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
+// DEBUG (card 17965637978920000, to be removed): why a part went untagged.
+#include <cstdio>
+#include <cstdlib>
+namespace {
+    bool dbg_on() {
+        static int on = -1;
+        if (on < 0) {
+            on = (getenv("MP_MODEL_IDS_LOG") != nullptr) ? 1 : 0;
+        }
+        return on == 1;
+    }
+    uint8_t dbg_why[QUEUE];
+    int32_t dbg_slot[QUEUE];
+    gpr dbg_data[QUEUE];
+    int32_t dbg_part[QUEUE];
+}
+
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
     queued_model[place] = model;
+    dbg_why[place] = 0;
+    dbg_slot[place] = walking;
+    dbg_data[place] = (walking >= 0) ? walking_data : 0;
+    dbg_part[place] = part;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
         auto it = course_models.find(model);
         if (it == course_models.end()) {
@@ -1484,6 +1505,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     if ((walking < 0) || (model != walking_data) || (part < 0) || (part >= PARTS)) {
+        dbg_why[place] = (walking < 0) ? 1 : ((model != walking_data) ? 2 : 3);
         queued[place] = 0;
         return;
     }
@@ -1492,6 +1514,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         part_copies[part] = 0;
     }
     if (part_copies[part] >= COPIES) {
+        dbg_why[place] = 4;
         queued[place] = 0;
         return;
     }
@@ -1802,6 +1825,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         at = load_unloaded(rdram, at, frame, list, list_bytes);
     }
     if (queued[place] == 0) {
+        if (dbg_on()) {
+            fprintf(stderr, "MPID U %d %d %d %d %08X %08X %d %.1f %.1f %.1f\n", frame, drawing_camera, dbg_why[place],
+                    dbg_slot[place], (uint32_t)dbg_data[place], (uint32_t)queued_model[place], dbg_part[place],
+                    element(rdram, mtx, 12), element(rdram, mtx, 13), element(rdram, mtx, 14));
+        }
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
     if (is_loose(queued[place])) {
@@ -1942,7 +1970,16 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             copies[id].walk = walk_number;
         }
         if (copy < 0) {
+            if (dbg_on()) {
+                fprintf(stderr, "MPID U %d %d 5 %d %08X %08X %d %.1f %.1f %.1f\n", frame, (int)camera_of(id),
+                        dbg_slot[place], (uint32_t)dbg_data[place], (uint32_t)queued_model[place], dbg_part[place],
+                        origin[0], origin[1], origin[2]);
+            }
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
+        }
+        if (dbg_on() && !is_loose(id)) {
+            fprintf(stderr, "MPID T %d %d %d %08X %d %d %.1f %.1f %.1f\n", frame, (int)camera_of(id), dbg_slot[place],
+                    (uint32_t)dbg_data[place], dbg_part[place], copy, origin[0], origin[1], origin[2]);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
     }
