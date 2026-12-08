@@ -2360,6 +2360,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     else {
         group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun);
     }
+    if ((getenv("MP_TRACE") != nullptr) && ((id >> 16) == (uint32_t)strtoul(getenv("MP_TRACE"), nullptr, 16))) {
+        fprintf(stderr, "TRACE %d %08x at %.2f %.2f %.2f jumped %d cam %d kept %d steady %d wrap %08x pos %d\n", frame, id,
+                origin[0], origin[1], origin[2], here.jumped, turning_camera[camera], kept ? 1 : 0, steady ? 1 : 0,
+                here.wrap_id, position_of(kept, turning_camera[camera], here.jumped));
+    }
     at += 16;
     if (placed_count < PLACED) {
         placed[placed_count++] = here;
