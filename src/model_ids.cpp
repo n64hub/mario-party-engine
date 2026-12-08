@@ -373,7 +373,12 @@
 
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
+
+// DEBUG (MP_RING_LOG): one line per part pushed, not for merge.
+static bool ring_log() { static const bool on = getenv("MP_RING_LOG") != nullptr; return on; }
 
 #include "display_list.h"
 
@@ -1372,6 +1377,7 @@ extern "C" void mp_model_slot_end(uint8_t*) {
 }
 
 extern "C" void mp_model_course(uint8_t*, int32_t camera) {
+    if (ring_log()) fprintf(stderr, "RING C cam%d\n", camera);
     course_camera = ((camera >= 0) && (camera < CAMERAS)) ? camera : -1;
     course_now.count = 0;
     course_mtx = 0;
@@ -1547,6 +1553,7 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
 // A part in its stand-in's group (put back, the header says how) is drawn partway from the stand-in however its camera
 // turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
+    if (ring_log()) fprintf(stderr, "RING G %08x keep%d tc%d\n", p.id, keep ? 1 : 0, (int)turned);
     uint8_t position = position_of(keep, turned, p.jumped);
     if (p.wrap_id != 0) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
@@ -1802,6 +1809,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         at = load_unloaded(rdram, at, frame, list, list_bytes);
     }
     if (queued[place] == 0) {
+        if (ring_log()) fprintf(stderr, "RING %d U0 p%d m%08x\n", frame, place, (uint32_t)queued_model[place]);
         return untagged(rdram, at, drawing_camera, queued_model[place]);
     }
     if (is_loose(queued[place])) {
@@ -1894,6 +1902,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             (again || !before)) {
             through_matrix = at;
             through_id = 0;
+            if (ring_log()) fprintf(stderr, "RING %d T p%d %08x again%d before%d o %.1f %.1f %.1f\n", frame, place, id, again ? 1 : 0, before ? 1 : 0, element(rdram, mtx, 12), element(rdram, mtx, 13), element(rdram, mtx, 14));
             if (!again) {
                 Pose now = pose(rdram, mtx);
                 float origin[3];
@@ -1916,6 +1925,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         at = load_unloaded(rdram, at, frame, list, list_bytes);
         if (again) {
+            if (ring_log()) fprintf(stderr, "RING %d UA p%d %08x\n", frame, place, id);
             // No group of its camera and model: Bobsled Run draws both views with one camera, each through its own
             // matrix, so that group would pair a part across the views.
             return untagged(rdram, at, (int32_t)camera, 0);
@@ -1942,6 +1952,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             copies[id].walk = walk_number;
         }
         if (copy < 0) {
+            if (ring_log()) fprintf(stderr, "RING %d UC p%d %08x\n", frame, place, id);
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
@@ -2110,6 +2121,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
+    if (ring_log()) fprintf(stderr, "RING %d P p%d %08x c%u course%d keep%d kept%d paired%d own%d turn%d jump%d tc%d st%d o %.1f %.1f %.1f\n", frame, place, id, camera, here.course ? 1 : 0, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, turned ? 1 : 0, (int)here.jumped, (int)turning_camera[camera], here.stepped ? 1 : 0, origin[0], origin[1], origin[2]);
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
