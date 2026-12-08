@@ -357,9 +357,14 @@
 // swinging parts are refused all 6 of their draws and the four models keep 73 of their 76 at any bound from 37 to 90
 // degrees; at 60 the 13-part character keeps 2 of its 6, and the belts keep their 146 each. A model put back whole, its
 // parts by one move, is not told from a loop: Bobsled Run's sleds, models of 3 parts standing in the middle of each
-// view, are put back 6 to 115 units at a time, all parts by one move, and are kept off their stand-ins only as no
-// put-back came within a quarter of the one before (27 put-backs of the two found their stand-ins kept and drawn the
-// frame before). AFTER_NUMBERS
+// view, are put back 6 to 115 units at a time, all parts by one move. At 30 frames a second they are kept off their
+// stand-ins only as no put-back came within a quarter of the one before (27 put-backs of the two found their stand-ins
+// kept and drawn the frame before); at 60 they are drawn from them 17 times in a race, in two runs of a few frames
+// each. Nor does where a part is put back tell them: a loop's part put back comes back near where its last put-back
+// left it only on the screen before a minigame and on the belts; Bobsled Run's four looping models come back 0.9 of
+// their back off it (the median), the sleds 0.8 to 1. In the game itself, at 60 frames a second, Cake Factory's
+// characters draw nothing from stand-ins (12 draws without the rule, at 30) and its belts 146 each, Bobsled Run's
+// swinging part nothing (3 without it), the four looping models 118 and the sleds their 17, the same in two plays.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
