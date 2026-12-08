@@ -1363,7 +1363,7 @@ namespace {
                 }
                 float sight = way[2];
                 passed = (nearest <= (PASSING * PASSING * sight * sight)) &&
-                         !((views[camera_of(id)].moved <= (EYE_SHARE * std::sqrt(long_way))) &&
+                         !((jumped == STILL) && (views[camera_of(id)].moved <= (EYE_SHARE * std::sqrt(long_way))) &&
                            went_with(id, it->second, origin, frame));
                 if ((getenv("MP_RING_LOG") != nullptr) && (nearest <= (PASSING * PASSING * sight * sight))) {
                     fprintf(stderr, "RING %d PASS %08x with%d eye %.1f step %.1f near %.1f sight %.1f\n", frame, id, passed ? 0 : 1,
