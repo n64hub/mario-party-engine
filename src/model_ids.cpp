@@ -405,6 +405,8 @@
 // in.
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1484,6 +1486,12 @@ namespace {
                              (step >= (LEAPING * reach));
                 leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
                 jumped = jump ? (leapt ? LEAPT : JUMPED) : STILL;
+                if ((getenv("MP_JUMP_LOG") != nullptr) && jump) {
+                    fprintf(stderr, "JUMP %d %08x step %.2f before %.3f cos %.3f reach %.1f share %.4f leapt %d bf %d "
+                            "eye %.2f at %.1f %.1f %.1f\n", frame, id, step, before, cosine, reach, step / reach,
+                            leapt ? 1 : 0, frame - it->second.before_frame, views[camera_of(id)].moved, origin[0],
+                            origin[1], origin[2]);
+                }
             }
             blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
                       same_place(it->second.before, origin);
