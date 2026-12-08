@@ -387,6 +387,20 @@
 //   the screen. Mario Party 2's Lights Out draws its room's front railing and its dark corners as a sprite picture
 //   in front of the 3D, and the dark around the players' lights in its own code: at 16:9 the railing was stretched
 //   wider than the room's 3D and the dark cut off at 4:3's edges, a grey band of the room at each side.
+// - recomp_hud_picture_sides, from a game's patch as each scene starts, says what a 4:3 picture (recomp_hud_widest) has
+//   at the window's sides: 0 black, as before; 1 a picture as wide as the screen with its edges carried to the
+//   window's, as recomp_hud_front_pictures carries them (a title on white, its sides white); 2 what the scene draws
+//   there itself: a map behind it zoomed past 4:3's sides (patches/board_back.h's board_back_zoom_held: a board's
+//   opening scene), or a picture as wide as the screen that a function draws in its own code, zoomed about the screen's
+//   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
+//   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
+//   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
+//   views). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
+//   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
+//   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
+//   sprites, keeps its 4:3 size and place either way. And it isn't a 4:3 picture to src/wipe.cpp, whose wipe then
+//   covers the window and which leaves its sides as the scene draws them, not black.
 // - mp_hud_rowed_start and mp_hud_rowed_end, from the same hooks, for a picture whose strips each load their own rows
 //   and size the tile they draw from at row 0, as many rows tall: every such tile in the span is sized at the rows
 //   the LoadTile before it loaded, and the t of each texture rectangle drawn from it goes as far on, so each draws the
@@ -396,7 +410,10 @@
 //   160 by 120 picture each (func_8010BA6C_spotlight_swim), and as the lights moved, a strip took on the texels
 //   another strip a few dozen lines away had held in the frame before, was paired with it and, in a frame between
 //   the game's, drawn on its way from there: a band of strips across the pool, a bright line above it and a dark one
-//   below. Each at its own rows, a strip pairs only with itself.
+//   below. Each at its own rows, a strip pairs only with itself. Each strip's LoadTile and tile also reach a row
+//   further each way, as far as the picture's other strips load, its rectangles' t staying at its own rows: filtered
+//   with only its own two rows, each strip's light stepped at the next, a hard edge every four of the N64's lines
+//   (36 pixels at 2160), banded across the spotlights; with the rows beside it, the light goes on across the edge.
 //
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
@@ -705,6 +722,13 @@ namespace {
     // window's (mp_hud_sprite_end).
     bool front_pictures = false;
     bool sprite_front = false;
+    // What a 4:3 picture has at the window's sides (recomp_hud_picture_sides), and whether the sprite being drawn is a
+    // picture as wide as the screen whose edges are carried to them (mp_hud_sprite_end).
+    constexpr int32_t SIDES_BLACK = 0;
+    constexpr int32_t SIDES_CARRIED = 1;
+    constexpr int32_t SIDES_FILLED = 2;
+    int32_t picture_sides = SIDES_BLACK;
+    bool sprite_sides = false;
 
     float mem_f32(uint8_t* rdram, gpr address) {
         uint32_t bits = (uint32_t)MEM_W(0, address);
@@ -1324,8 +1348,16 @@ extern "C" void recomp_hud_front_pictures(uint8_t* rdram, recomp_context* ctx) {
     front_pictures = ctx->r4 != 0;
 }
 
+// recomp_hud_picture_sides(sides), a native the patches call, sides in a0.
+extern "C" void recomp_hud_picture_sides(uint8_t* rdram, recomp_context* ctx) {
+    int32_t sides = (int32_t)ctx->r4;
+    picture_sides = ((sides == SIDES_CARRIED) || (sides == SIDES_FILLED)) ? sides : SIDES_BLACK;
+}
+
+// A 4:3 picture whose sides are filled (recomp_hud_picture_sides) isn't one to src/wipe.cpp, whose wipe covers the
+// window then.
 bool mp_display_list::picture_is_4x3() {
-    return picture_4x3;
+    return picture_4x3 && (picture_sides == SIDES_BLACK);
 }
 
 float mp_display_list::picture_short_half() {
@@ -2370,6 +2402,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
     sprite_picture = (width >= SCREEN_W) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
+    sprite_sides = false;
     picture_tint = 0;
     gpr texels = sprite_texels;
     int32_t texel_bytes = sprite_texel_bytes;
@@ -2422,6 +2455,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         return;
     }
     sprite_front = front_pictures && !picture_4x3 && sprite_picture && (width >= SCREEN_W);
+    sprite_sides = picture_4x3 && (picture_sides == SIDES_CARRIED) && sprite_picture && (width >= SCREEN_W);
     if (sprite_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -2907,8 +2941,104 @@ namespace {
         return true;
     }
 
+    // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
+    int32_t zoomed(int32_t at, int32_t centre, float zoom) {
+        return (int32_t)std::lround(centre + (at - centre) * zoom);
+    }
+
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre until the screen's
+    // width reaches the window's (see the header): its edges as far from the centre as zoom times as far, its texture
+    // stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that met still
+    // meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there was one.
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        float zoom = picture_aspect() * 0.75f;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
+            return false;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        std::vector<Command> out;
+        GfxCommand open[4];
+        gEXEnable(&open[0]);
+        gEXPushScissor(&open[1]);
+        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, 0,
+                      FRONT_WIDE + HALF, SCREEN_H);
+        add(out, open, 4);
+        bool zoomed_any = false;
+        for (int i = 0; i < count; i++) {
+            if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
+                ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
+                out.push_back(commands[i]);
+                continue;
+            }
+            const Command* rect = &commands[i];
+            i += 2;
+            int32_t lrx = (rect[0].w0 >> 12) & 0xFFF;
+            int32_t lry = rect[0].w0 & 0xFFF;
+            int32_t tile = (rect[0].w1 >> 24) & 0x7;
+            int32_t ulx = (rect[0].w1 >> 12) & 0xFFF;
+            int32_t uly = rect[0].w1 & 0xFFF;
+            int32_t s = (int16_t)(rect[1].w1 >> 16);
+            int32_t t = (int16_t)(rect[1].w1 & 0xFFFF);
+            int32_t dsdx = (int16_t)(rect[2].w1 >> 16);
+            int32_t dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel
+            // its lower right edge is on.
+            bool copy = (dsdx == 4 * STEP_ONE);
+            int32_t step = copy ? STEP_ONE : dsdx;
+            int32_t past = copy ? 4 : 0;
+            int32_t left = zoomed(ulx, HALF * 4, zoom);
+            int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
+            int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
+            int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
+            // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
+            // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
+            float from_x = HALF * 4 + (left - HALF * 4) / zoom;
+            float from_y = SCREEN_H * 2 + (top - SCREEN_H * 2) / zoom;
+            int32_t new_s = (int32_t)std::lround(s + (from_x - ulx) * step / 128.0f);
+            int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
+            int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
+            int32_t new_dtdy = (int32_t)std::lround(dtdy / zoom);
+            GfxCommand zoomed_rect[3];
+            gEXTextureRectangle(zoomed_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right, bottom, tile, new_s,
+                                new_t, new_dsdx, new_dtdy);
+            add(out, zoomed_rect, 3);
+            zoomed_any = true;
+        }
+        if (!zoomed_any) {
+            return false;
+        }
+        GfxCommand close[1];
+        gEXPopScissor(&close[0]);
+        add(out, close, 1);
+        for (size_t i = 0; i < out.size(); i++) {
+            MEM_W((int32_t)(i * 8), start) = (int32_t)out[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), start) = (int32_t)out[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)(out.size() * 8));
+        return true;
+    }
+
     // Where the picture mp_hud_front_picture_start started is in the display list, 0 for none.
     gpr front_start = 0;
+    // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
+    gpr zoomed_start = 0;
+}
+
+// A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
+// picture's sides are the scene's own (recomp_hud_picture_sides 2; see the header).
+extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
+    zoomed_start = (picture_4x3 && (picture_sides == SIDES_FILLED)) ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+}
+
+extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
+    gpr start = zoomed_start;
+    zoomed_start = 0;
+    zoom_to_sides(rdram, gfx, start);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -3284,6 +3414,12 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
                 carry_sides(rdram, gfx, drawn_from);
             }
         }
+        if (sprite_sides) {
+            sprite_sides = false;
+            if (!sprite_empty) {
+                carry_sides(rdram, gfx, drawn_from);
+            }
+        }
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
@@ -3561,15 +3697,24 @@ namespace {
     // The most commands of a picture mp_hud_rowed_end looks at.
     constexpr int ROWED_COMMANDS = 16384;
 
+    // A tile's SetTile, as far as a strip's rows reaching further reads it.
+    struct RowedTile {
+        uint32_t fmt = 0, siz = 0, line = 0, tmem = 0, cmt = 0, maskt = 0;
+    };
+
     // A SetTileSize at row 0 just after a LoadTile of as many rows elsewhere: its command's index, the rows it is
     // moved to (10.2), and the RDPHALF_1 (its rectangle's s and t) of each texture rectangle drawn from it, whose t
-    // goes as far on. -1 for none.
+    // goes as far on. -1 for none. The LoadTile's index too, the image it loads from and both tiles' SetTile as they
+    // were then, for its rows to reach one further each way (mp_hud_rowed_end).
     struct Rowed {
         int at = -1;
         uint32_t ult = 0;
         uint32_t lrt = 0;
         bool movable = true;
         std::vector<int> halves;
+        int load_at = -1;
+        uint32_t image = 0;
+        RowedTile loaded, drawn;
     };
 }
 
@@ -3587,16 +3732,79 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
+    // The rows each image's LoadTiles in the span load, from the first to the last (10.2): as far as a strip's rows
+    // reach.
+    std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> image_rows;
+    auto rows_of = [&](uint32_t image) -> std::pair<uint32_t, uint32_t>* {
+        for (auto& rows : image_rows) {
+            if (rows.first == image) {
+                return &rows.second;
+            }
+        }
+        return nullptr;
+    };
+    {
+        uint32_t image = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            if ((w0 >> 24) == 0xFD) {
+                image = w1;
+            }
+            else if ((w0 >> 24) == 0xF4) {
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (lrt < ult) {
+                    continue;
+                }
+                if (auto* rows = rows_of(image)) {
+                    rows->first = std::min(rows->first, ult);
+                    rows->second = std::max(rows->second, lrt);
+                }
+                else {
+                    image_rows.push_back({image, {ult, lrt}});
+                }
+            }
+        }
+    }
     Rowed rowed[8];
+    // Each tile's SetTile, and the one the last LoadTile loaded through as it was then.
+    RowedTile tiles[8];
+    RowedTile load_tile;
     // Moves a tile's SetTileSize and its rectangles' t onto the rows it loaded, when every rectangle drawn from it
-    // can be: the tile samples t less its top row, so each draws the same texels.
+    // can be: the tile samples t less its top row, so each draws the same texels. Its LoadTile and SetTileSize also
+    // reach a row further each way, as far as the image's other strips load, so the filter at a strip's top and
+    // bottom edges reads the rows of the strips beside it rather than its own edge row again: Spotlight Swim's light,
+    // two rows of 160 by 120 a strip four lines high, was filtered down each strip and stepped at the next, a hard
+    // edge every four of the screen's lines (36 pixels at 2160 lines), banded across the lights. The rectangles' t
+    // stay at the strip's own rows, so each draws the same texels as before, only filtered on into the next. Left at
+    // its own rows where the tile wraps or mirrors in t, doesn't sample what the LoadTile loaded, or where the extra
+    // rows don't fit in TMEM.
     auto move = [&](uint32_t tile) {
         Rowed& r = rowed[tile];
         if ((r.at >= 0) && r.movable && !r.halves.empty()) {
+            uint32_t ult = r.ult, lrt = r.lrt;
+            const std::pair<uint32_t, uint32_t>* rows = (r.load_at >= 0) ? rows_of(r.image) : nullptr;
+            const RowedTile& drawn = r.drawn;
+            if ((rows != nullptr) && ((ult & 3) == 0) && ((lrt & 3) == 0) && (drawn.line == r.loaded.line) &&
+                (drawn.tmem == r.loaded.tmem) && (drawn.line > 0) && ((drawn.maskt == 0) || (drawn.cmt & 2))) {
+                uint32_t reach_ult = (ult >= rows->first + 4) ? ult - 4 : rows->first;
+                uint32_t reach_lrt = std::min(lrt + 4, rows->second);
+                // TMEM's 512 words, half of them for a colour-indexed or 32-bit texture.
+                uint32_t words = ((drawn.fmt == 2) || (drawn.siz == 3)) ? 256 : 512;
+                if (((reach_ult != ult) || (reach_lrt != lrt)) &&
+                    (drawn.tmem + drawn.line * ((reach_lrt - reach_ult) / 4 + 1) <= words)) {
+                    uint32_t l0 = (uint32_t)MEM_W(r.load_at * 8, start);
+                    uint32_t l1 = (uint32_t)MEM_W(r.load_at * 8 + 4, start);
+                    MEM_W(r.load_at * 8, start) = (int32_t)((l0 & ~0xFFFu) | reach_ult);
+                    MEM_W(r.load_at * 8 + 4, start) = (int32_t)((l1 & ~0xFFFu) | reach_lrt);
+                    ult = reach_ult;
+                    lrt = reach_lrt;
+                }
+            }
             uint32_t w0 = (uint32_t)MEM_W(r.at * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(r.at * 8 + 4, start);
-            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | r.ult);
-            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | r.lrt);
+            MEM_W(r.at * 8, start) = (int32_t)((w0 & ~0xFFFu) | ult);
+            MEM_W(r.at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | lrt);
             for (int half : r.halves) {
                 uint32_t h1 = (uint32_t)MEM_W(half * 8 + 4, start);
                 int32_t t = (int16_t)(h1 & 0xFFFF) + (int32_t)r.ult * 8;
@@ -3605,25 +3813,37 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
         }
         r = Rowed();
     };
-    // Each tile's texel size (a SetTile's), and the last LoadTile's rows and texel size: none after a LoadBlock or a
+    // The last LoadTile's rows and texel size, its index and the image it loaded from: none after a LoadBlock or a
     // LoadTLUT.
-    uint32_t siz[8] = {};
     bool load_set = false;
-    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0;
+    uint32_t load_siz = 0, load_ult = 0, load_lrt = 0, image = 0;
+    int load_at = -1;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         switch (w0 >> 24) {
-            case 0xF5:
-                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
+            case 0xFD:
+                image = w1;
                 break;
+            case 0xF5: {
+                RowedTile& t = tiles[(w1 >> 24) & 7];
+                t.fmt = (w0 >> 21) & 7;
+                t.siz = (w0 >> 19) & 3;
+                t.line = (w0 >> 9) & 0x1FF;
+                t.tmem = w0 & 0x1FF;
+                t.cmt = (w1 >> 18) & 3;
+                t.maskt = (w1 >> 14) & 0xF;
+                break;
+            }
             case 0xF4: {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 load_ult = w0 & 0xFFF;
                 load_lrt = w1 & 0xFFF;
                 load_set = load_lrt >= load_ult;
-                load_siz = siz[tile];
+                load_siz = tiles[tile].siz;
+                load_tile = tiles[tile];
+                load_at = i;
                 break;
             }
             case 0xF3:
@@ -3635,10 +3855,15 @@ extern "C" void mp_hud_rowed_end(uint8_t* rdram) {
                 uint32_t tile = (w1 >> 24) & 7;
                 move(tile);
                 uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
-                if (load_set && (load_ult != 0) && (ult == 0) && (siz[tile] == load_siz) && (lrt == load_lrt - load_ult)) {
+                // At row 0 as well, the picture's first strip, whose rows can reach down.
+                if (load_set && (ult == 0) && (tiles[tile].siz == load_siz) && (lrt == load_lrt - load_ult)) {
                     rowed[tile].at = i;
                     rowed[tile].ult = load_ult;
                     rowed[tile].lrt = load_lrt;
+                    rowed[tile].load_at = load_at;
+                    rowed[tile].image = image;
+                    rowed[tile].loaded = load_tile;
+                    rowed[tile].drawn = tiles[tile];
                 }
                 break;
             }

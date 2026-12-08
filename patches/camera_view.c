@@ -400,6 +400,16 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
     }
+    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): the view inside 4:3 still, its edges from
+    // the window's centre. Mario Party's Tipsy Tourney's four views spilled their boxes over the clouds at 4:3's sides.
+    if (board_back_sides_filled() && (left < right)) {
+        gEXEnable((*gfx)++);
+        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, top,
+                      right - SCREEN_W / 2, bottom);
+        keep_wipe(left, top, right, bottom, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, G_EX_ORIGIN_CENTER,
+                  right - SCREEN_W / 2, top, bottom);
+        return;
+    }
     gDPSetScissor((*gfx)++, G_SC_NON_INTERLACE, left, top, right, bottom);
     keep_wipe(left, top, right, bottom, G_EX_ORIGIN_NONE, left, G_EX_ORIGIN_NONE, right, top, bottom);
 }

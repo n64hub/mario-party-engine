@@ -51,6 +51,15 @@ s32 board_back_own_archive(void* bytes);
 f32 board_back_widest(void);
 // Whether the frame's picture is 4:3 (board_back_widest).
 s32 board_back_4x3(void);
+// Whether a map no wider than 4:3 that board_back_view draws zoomed past 4:3's sides is still a 4:3 picture, from a
+// game's patch as each scene starts: what is drawn over it, the camera's view and the board's HUD, keeps its 4:3 size
+// and place while the map behind fills the window (Mario Party's turn-order scene at a board's start). The game's patch
+// tells src/hud.cpp so too (recomp_hud_picture_sides), so that a wipe covers the window.
+void board_back_zoom_held(s32 held);
+// Whether the frame's picture is 4:3 with such a map filling the window's sides: the camera's scissor is then kept to
+// 4:3 from the window's centre (patches/camera_view.c), since the map's scissor out to the window's sides makes RT64
+// draw the frame as wide as the window, and a scissor of the screen's then reaches its sides.
+s32 board_back_sides_filled(void);
 // The widest the scene playing is drawn whatever its background, from a game's patch as each scene starts, 0 for the
 // window's width: 4:3 for a background that is a 2D picture as large as the screen or a stage built only as wide as
 // 4:3, with nothing past it, and wider for a stage whose 3D ends short of a wide window's edges.
