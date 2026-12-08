@@ -91,8 +91,10 @@
 #define LINE_WORDS (68 * 2 / 8)
 #define RIGHT_COLUMNS 4
 // How far a map may reach past 4:3's sides, in the screen's pixels, and still leave its picture 4:3: a pixel, since
-// Mario Party 2 draws a map of the screen's size half a pixel right of 4:3 (its 3D's viewport centred at 159.5), from
-// 0.5 to 320.5, right on a half pixel's limit, where a float's rounding would decide.
+// Mario Party 2 and 3 draw a board's map half a pixel right of the screen's pixels (their 3D's viewport centred at
+// 159.5). A map of the screen's size they draw on the whole pixels, from 0 to 320 (a game's left_edge says why: from
+// 0.5 to 320.5 the tiles left a black strip at the picture's left edge), but a map their patch draws as the game does
+// would sit right on a half pixel's limit, where a float's rounding would decide.
 #define EDGE 1.0f
 #define WIDEST_4X3 (4.0f / 3.0f)
 
