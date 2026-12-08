@@ -403,6 +403,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -3345,6 +3346,31 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
     gpr start = scene.start;
     gpr end = (int32_t)MEM_W(0, gfx);
     scene.start = 0;
+    // WIP probe: the span's texture rectangles, game frame by game frame (MP_RESCALED_LOG).
+    static const bool probe = getenv("MP_RESCALED_LOG") != nullptr;
+    if (probe && (start != 0) && (end > start) && ((end - start) / 8 <= RESCALED_COMMANDS)) {
+        static uint32_t probe_frame = 0;
+        union { uint32_t u; float f; } sc;
+        sc.u = scale;
+        fprintf(stderr, "RSC %u key %08X scale %.5f n %d\n", probe_frame++, key, sc.f, (int)((end - start) / 8));
+        uint32_t img = 0;
+        int count = (int)((end - start) / 8);
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if (op == 0xFD) {
+                img = w1;
+            } else if (((op == 0xE4) || (op == 0xE5)) && (i + 2 < count)) {
+                uint32_t e1 = (uint32_t)MEM_W(i * 8 + 12, start);
+                uint32_t f1 = (uint32_t)MEM_W(i * 8 + 20, start);
+                fprintf(stderr, "RSR %08X t%u %d,%d %d,%d s%d t%d ds%d dt%d\n", img, (w1 >> 24) & 7,
+                    (int)((w1 >> 12) & 0xFFF), (int)(w1 & 0xFFF), (int)((w0 >> 12) & 0xFFF), (int)(w0 & 0xFFF),
+                    (int)(int16_t)(e1 >> 16), (int)(int16_t)(e1 & 0xFFFF), (int)(int16_t)(f1 >> 16),
+                    (int)(int16_t)(f1 & 0xFFFF));
+            }
+        }
+    }
     if (!scene.seen) {
         scene.seen = true;
         scene.scale = scale;
