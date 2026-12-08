@@ -333,8 +333,8 @@
 // back than they went (the sled about 13 units where it went 11.7), apart from the rest of their model, and the frame
 // checker flagged parts off there (n64hub/mario-party-2-recomp#207). The course's own pieces step 21 to 30 units a
 // frame, even to within a tenth, and are put back 85 to 103 units every 4 or 5 frames, as the belts are.
-// A part put back where all 16 stand-ins are kept takes the one whose stand-in went undrawn longest, where it wasn't
-// drawn in the frame before: its part is gone. Mario Party 2 puts back 16 parts or more of the screen before Cake
+// A part put back where all 16 stand-ins are kept takes the one whose part went undrawn longest, where it wasn't drawn
+// in the frame before: it is gone. Mario Party 2 puts back 16 parts or more of the screen before Cake
 // Factory's at once as it ends (moves, not along a way, each put back once), and all 16 stand-ins were theirs for 150
 // frames, so the belts, drawn from 2 seconds later, ran on without until 3 seconds after that: 11 put-backs of each
 // stepped (n64hub/mario-party-2-recomp#207).
@@ -681,13 +681,15 @@ namespace {
     // half times how far it came along the line of sight in its step.
     constexpr float PASSING = 2.5f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
-    // move less its step of the frame before, the frame it was last put back in, and the last frame its stand-in was
-    // drawn in. The stand-in's ID is its place here, in a range clear of the engine's other groups and the HUD's.
+    // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
+    // in and the last frame the part was. The stand-in's ID is its place here, in a range clear of the engine's other
+    // groups and the HUD's.
     struct Wrap {
         uint32_t id;
         float back[3];
         int32_t wrapped;
         int32_t stood;
+        int32_t seen;
     };
     constexpr int32_t WRAPS = 16;
     Wrap wraps[WRAPS];
@@ -1619,14 +1621,16 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         else if (!kept_now && (free < 0)) {
             free = i;
         }
-        else if (kept_now && (wraps[i].stood < frame - 1) && ((gone < 0) || (wraps[i].stood < wraps[gone].stood))) {
+        else if (kept_now && (wraps[i].seen < frame - 1) && ((gone < 0) || (wraps[i].seen < wraps[gone].seen))) {
             gone = i;
         }
     }
-    // Where none is free, the one whose stand-in went undrawn longest, not drawn in the frame before (the header says
-    // why).
+    // Where none is free, the one whose part went undrawn longest, not drawn in the frame before (the header says why).
     if (free < 0) {
         free = gone;
+    }
+    if (index >= 0) {
+        wraps[index].seen = frame;
     }
     const bool room = ((int32_t)(list + list_bytes - at) - TAG_BYTES - STAND_IN_BYTES) >= (list_bytes / 4);
     if (put_back && (index >= 0)) {
@@ -1666,7 +1670,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             return at;
         }
         index = free;
-        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2 };
+        wraps[index] = Wrap{ here.id, { back[0], back[1], back[2] }, frame, frame - 2, frame };
     }
     if ((index < 0) || !room) {
         return at;
