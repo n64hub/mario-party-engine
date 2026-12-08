@@ -2070,8 +2070,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                             wrap_dbg.was[2], wrap_dbg.back[0], wrap_dbg.back[1], wrap_dbg.back[2], wrap_dbg.had ? 1 : 0,
                             wrap_dbg.same ? 1 : 0, wrap_dbg.stood ? 1 : 0, (kept && paired && !here.own) ? 1 : 0);
                 }
-                fprintf(stderr, " w%x
-", here.wrap_id);
+                fprintf(stderr, " w%x\n", here.wrap_id);
             }
         }
     }
