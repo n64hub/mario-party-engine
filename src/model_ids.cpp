@@ -577,6 +577,8 @@ namespace {
         float rows[9];
         bool before_stepped;
         float before_step[3];
+        // Its pose in the frame it was drawn in before that, where it was drawn in one.
+        Pose before_pose;
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -721,6 +723,9 @@ namespace {
     // How near the eye a part's way passes, at most, for it to have passed the eye (the header says how): two and a
     // half times how far it came along the line of sight in its step.
     constexpr float PASSING = 2.5f;
+    // How far a part that passed the eye may stand off where another model's part would carry it, at most, to have
+    // gone with it (the header says how): a hundredth of how far apart they are.
+    constexpr float WENT_WITH = 0.01f;
     // A part the game puts back along its way again and again by about the same move (the header says how): its ID, that
     // move less its step of the frame before, the frame it was last put back in, the last frame its stand-in was drawn
     // in and the last frame the part was. And whether it was put back as another part of its model's copy jumped
@@ -1154,6 +1159,50 @@ namespace {
         return false;
     }
 
+    // Whether a part that passed the eye in a frame went with a part of another model of its camera that didn't (the
+    // header says why): in that part's step into this frame, where it was drawn in this frame already, or else into the
+    // frame before, this part's place off it turned as that part did, to within a hundredth of how far apart they are.
+    // was is this part's own of the frame before, origin its place now.
+    bool went_with(uint32_t id, const Seen& was, const float origin[3], int32_t frame) {
+        uint32_t camera = camera_of(id);
+        for (const auto& [other, by] : seen) {
+            if ((other == id) || (camera_of(other) != camera) || ((other >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
+                ((by.before[2] < 0.0f) != (by.origin[2] < 0.0f))) {
+                continue;
+            }
+            const float* from = nullptr;
+            const float* to = nullptr;
+            if ((by.frame == frame) && (by.before_frame == frame - 1)) {
+                from = was.origin;
+                to = origin;
+            }
+            else if ((by.frame == frame - 1) && (by.before_frame == frame - 2) && (was.before_frame == frame - 2)) {
+                from = was.before;
+                to = was.origin;
+            }
+            else {
+                continue;
+            }
+            float off = 0.0f;
+            float apart = 0.0f;
+            for (int c = 0; c < 3; c++) {
+                float turned = 0.0f;
+                for (int r = 0; r < 3; r++) {
+                    float t = by.before_pose.axes[0][r] * by.pose.axes[0][c] + by.before_pose.axes[1][r] * by.pose.axes[1][c] +
+                              by.before_pose.axes[2][r] * by.pose.axes[2][c];
+                    turned += (from[r] - by.before[r]) * t;
+                }
+                float now = to[c] - by.origin[c];
+                off += (turned - now) * (turned - now);
+                apart += now * now;
+            }
+            if (std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Whether a part of the model loaded again, at origin and pose now, goes on from a copy of the same part of the
     // slot's model of the frame before (part_id, with no copy's number): within a fiftieth of its distance from the eye
     // of where that copy's step goes on to, and turned less than 75 degrees from it, the same side out.
@@ -1244,6 +1293,7 @@ namespace {
         bool blinked = false;
         bool passed = false;
         if (it != seen.end()) {
+            next.before_pose = it->second.pose;
             next.before_stepped = (it->second.before_frame == it->second.frame - 1);
             for (int c = 0; c < 3; c++) {
                 next.before[c] = it->second.origin[c];
@@ -1297,7 +1347,8 @@ namespace {
                     nearest += at * at;
                 }
                 float sight = way[2];
-                passed = nearest <= (PASSING * PASSING * sight * sight);
+                passed = (nearest <= (PASSING * PASSING * sight * sight)) && !went_with(id, it->second, origin, frame);
+                if (ring_log() && (nearest <= (PASSING * PASSING * sight * sight))) fprintf(stderr, "RING %d PASS %08x with%d near %.1f sight %.1f\n", frame, id, passed ? 0 : 1, std::sqrt(nearest), sight);
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
