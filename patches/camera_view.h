@@ -43,8 +43,8 @@ s32 camera_view_split(s32 left, s32 right);
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
-// Whether the scene playing draws a half of its split screen not at the screen's left side with no triangle of no area
-// in its pass, for a scene whose right half RT64 textured with what was drawn before it (camera_view.c says when). A
+// Whether the scene playing draws a half of its split screen from the screen's middle (or a pixel right of it) with no
+// triangle of no area in its pass, for a scene whose right half RT64 textured with what was drawn before it (camera_view.c says when). A
 // game's patch sets it as each scene starts.
 void camera_view_split_right_bare(s32 bare);
 

@@ -64,7 +64,10 @@
 //   it. A scene whose right half, after the triangle, had RT64 texture it with what was drawn before it has that half
 //   draw none (camera_view_split_right_bare), fitted as the last piece is, with the HUD after it: Mario Party 3's End of
 //   the Line drew its right view's lane sign, the 1 on its post by the tunnels, as a square of the screen's own colours
-//   in specks, only the left view's sign whole. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   in specks, only the left view's sign whole. Only a half from the screen's middle (or a pixel right of it) goes
+//   without: a piece slid from there keeps the triangle, and End of the Line's right view, slid to no width at the
+//   screen's right side as the left player's view takes the screen, drew its sky over the window past 4:3's right edge,
+//   in a pass RT64 did not fit to 4:3 without it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
 //   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are
 //   origins (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
@@ -519,7 +522,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     spanning = FALSE;
     marking = FALSE;
     new_pass(gfx);
-    if (split_half(top, bottom) && !(split_right_bare && (left > 0))) {
+    if (split_half(top, bottom) && !(split_right_bare && (left >= SCREEN_W / 2) && (left <= SCREEN_W / 2 + 1))) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
