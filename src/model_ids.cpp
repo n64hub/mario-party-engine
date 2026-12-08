@@ -399,11 +399,25 @@
 // against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
 // the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
 //
+// A model whose texture the game scrolls, moving its vertices' texture coordinates on each frame and not its matrix
+// (`mp_model_scrolled`, which a game's hook calls with the model's slot and the texture's width and height in texels),
+// has its parts' texture coordinates interpolated too (gEXMatrixGroup's texcoord component, AUTO, where every other
+// tag skips it), for the next two frames after a call. RT64 takes a step of the coordinates between the game's frames
+// only where the part's vertices stand where they stood; it wraps the step at a point (gEXSetTexcoordWrapPoint, written
+// after the part's tag), and the engine sets it to the texture's size, so the step where the game wraps the scroll back
+// a whole texture is the scroll's own small one. Mario Party 1's opening scrolls its green-screen intro's backdrop, a
+// model filling the screen behind Toad and the star, 4.2 texels a frame: untagged, every frame between drew the
+// backdrop where the frame before had it, and frame_check read the scene as the frame before again, the whole picture,
+// in runs of 20 to 71 frames. On the first map plan (1280x720, 60 Hz, 2D backgrounds at 4:3), the picture held
+// amid motion in 139 frames before and 33 after, a part held in 175 and 22, a part off the rest in 8 and 3; the
+// backdrop moved 15 pixels a frame (of 640) in each of a game frame's two frames, evenly, as the scene ran.
+//
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
 // is left untagged, for RT64 to pair as before, so the tags never take the room the game draws the rest of its frame
 // in.
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -460,6 +474,32 @@ namespace {
     constexpr int32_t TAG_BYTES = 4 * 8;
     // gbi.h's G_MTX_MODELVIEW, for a group of the modelview.
     constexpr uint32_t MODELVIEW = 0;
+
+    // A slot whose texture the game scrolled (mp_model_scrolled): the width and height of the texture, in texels, which
+    // the scroll wraps at, and the frame (of mp_model_push's) it last scrolled in. Its parts' groups interpolate their
+    // texture coordinates while it scrolls (the header says why).
+    struct Scroll {
+        int32_t width;
+        int32_t height;
+        int32_t frame;
+    };
+    Scroll scrolls[SLOTS];
+    // The frame of the last part pushed, which a scroll is kept against.
+    int32_t push_frame = 0;
+    // How many frames after its last scroll a slot's parts still interpolate their texture coordinates: a frame may come
+    // where the slot's walk draws and its scroll is skipped.
+    constexpr int32_t SCROLL_FRAMES = 2;
+    const Scroll* scroll_of(uint32_t id) {
+        id &= ~AGAIN_ID;
+        if ((id >> 30) != (ID_BASE >> 30)) {
+            return nullptr;
+        }
+        const Scroll& scroll = scrolls[(id >> MODEL_SHIFT) & (SLOTS - 1)];
+        if ((scroll.width <= 0) || ((uint32_t)(push_frame - scroll.frame) > (uint32_t)SCROLL_FRAMES)) {
+            return nullptr;
+        }
+        return &scroll;
+    }
 
     // What each slot last held, and how many times it changed, which goes into its parts' IDs.
     gpr slot_data[SLOTS];
@@ -1747,10 +1787,11 @@ static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
 static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position, bool spun = false) {
     uint8_t component = keep ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
+    uint8_t texcoords = (keep && (scroll_of(id) != nullptr)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
                    component, component, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
-                   G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
+                   G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, texcoords, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
         MEM_W(i * 8, at) = commands[i].values.word0;
         MEM_W(i * 8 + 4, at) = commands[i].values.word1;
@@ -2008,9 +2049,20 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     return at + STAND_IN_BYTES;
 }
 
+// The game scrolled a model's texture (Mario Party 1's func_80027C1C, its vertices' texture coordinates moved on by an
+// offset wrapped at the texture's width and height): its slot and the texture's size, in texels.
+extern "C" void mp_model_scrolled(uint8_t* rdram, int32_t slot, int32_t width, int32_t height) {
+    (void)rdram;
+    if ((slot < 0) || (slot >= SLOTS) || (width <= 0) || (height <= 0)) {
+        return;
+    }
+    scrolls[slot] = { width, height, push_frame };
+}
+
 extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
                               int32_t list_bytes) {
     pushed = false;
+    push_frame = frame;
     part_start = at;
     part_list = list;
     part_list_bytes = list_bytes;
@@ -2345,6 +2397,18 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     MEM_W(0, at) = enable.values.word0;
     MEM_W(4, at) = enable.values.word1;
     at += 8;
+    // A scrolled slot's part: the texture's size set as where its coordinates wrap, so the frame between takes a scroll
+    // past the texture's edge as the step it is, not as the whole texture back. RT64 keeps one for the frame's draws, the
+    // last set, and no other group interpolates texture coordinates.
+    const Scroll* scroll = (here.wrap_id == 0) ? scroll_of(id) : nullptr;
+    if ((scroll != nullptr) && (((int32_t)(list + list_bytes - at) - TAG_BYTES - 8) >= (list_bytes / 4))) {
+        GfxCommand wrap;
+        gEXSetTexcoordWrapPoint(&wrap, (int16_t)std::min(scroll->width * 4, 32767),
+                                (int16_t)std::min(scroll->height * 4, 32767));
+        MEM_W(0, at) = wrap.values.word0;
+        MEM_W(4, at) = wrap.values.word1;
+        at += 8;
+    }
     here.group = at;
     if (here.wrap_id != 0) {
         group(rdram, at, here.wrap_id, kept, position_of(kept, STILL, STILL));
