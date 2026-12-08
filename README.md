@@ -143,6 +143,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
+- `patches/gfx_tasks.c`: a frame's 3D sent to the RSP as one task, in a game that names its send (`GFX_TASK_SEND`).
+  The model walk ends a task each time the next model is drawn with another of the 3D microcodes (F3DEX2,
+  F3DEX2.NoN, F3DLX2.Rej), so how many tasks a frame's 3D took changed with the models drawn, and RT64, which pairs a
+  frame's tasks with the frame before's by their places, paired a 3D task with another frame's sky and drew its
+  models at the game's rate in the frames between (Mario Party 3's Parasol Plummet at 120 Hz). Such tasks are joined,
+  the end of each one's display list rewritten to switch the near plane's clipping as the next one's microcode does.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
   patch that has to know how far past 4:3 the window shows (Mario Party's board camera, kept where the wider picture
   stays on the map), and for `src/hud.cpp`, whether a scene drawn no wider than an aspect past 4:3 stops short of the
@@ -223,6 +229,12 @@ Anything else the games share comes here when a change needs it in more than one
   | `PAD_LOCK`         | the lock the reads take          | `D_800D12D0`        | `D_800D81A0_D8DA0`    | `D_800ABFA0_main`        |
   | `PAD_LOCK_MESG`    | its message                      | `D_800D12E8`        | `D_800D81B8_D8DB8`    | `D_800ABFB8_main`        |
   | `PAD_CONTROLLERS`  | how many controllers there are   | `D_800F3778`        | `gNumOfControllers`   | `gNumOfControllers`      |
+  | `GFX_TASK_SEND`    | sends a task (optional)          |                     |                       | `func_8000EF64_main`     |
+  | `GFX_TASK_NEXT`    | the ring's next message for it   |                     |                       | `func_8000EF10_main`     |
+  | `GFX_TASK_QUEUE`   | the swap-chain thread's queue    |                     |                       | `gSwapChainMesgQueue`    |
+  | `GFX_TASK_COUNT`   | how many messages are in it      |                     |                       | `gSwapChainMesgTotal`    |
+  | `GFX_TASK_3D`      | a 3D microcode's index (macro)   |                     |                       | `(u) <= 2`               |
+  | `GFX_TASK_NEAR_CLIP` | whether one clips at near      |                     |                       | `(u) == 0`               |
 
   `HuPrcCall`, `HuPrcSleep`, `HuPrcTerminate`, `HuPrcCurrentGet`, `Process` and its fields, and the `EXEC_PROCESS_*`
   values have the same names in every game.
