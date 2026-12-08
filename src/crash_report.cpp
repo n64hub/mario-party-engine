@@ -3,8 +3,11 @@
 // game gave install (its config folder), each named for the time it crashed:
 // - crash-<time>.txt: the game and its version, Windows's, the exception, the address it faulted at and the module
 //   and offset there, the thread it hit (its id and name), and that thread's native stack, each frame as module+offset.
-// - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at),
-//   which WinDbg or Visual Studio opens with the same release's .pdb.
+// - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at, and
+//   the game's own memory whole once game_memory has named it), which WinDbg or Visual Studio opens with the same
+//   release's .pdb. Without the game's memory a crash in the game's code shows where it fell but not what broke it:
+//   a fault in the game's heap walk is the victim of a write that came frames before, and the heap is in RDRAM.
+// - after the stack, lines of the game's state from its describe callback, when it gave one.
 // Then a box names the two files and the game ends.
 //
 // Without it a crash ended a Windows build with no word at all: Windows's own report collection held the window,
@@ -62,6 +65,9 @@ DWORD reporter_id = 0;
 volatile LONG claimed = 0;
 EXCEPTION_POINTERS* pending = nullptr;
 DWORD pending_thread = 0;
+const void* game_base = nullptr; // the game's RDRAM, which the minidump holds whole
+size_t game_size = 0;
+mp_crash_report::describe_fn game_describe = nullptr;
 wchar_t text_path[MAX_PATH + 64];
 wchar_t dump_path[MAX_PATH + 64];
 
@@ -193,6 +199,43 @@ void write_stack(const CONTEXT* faulted) {
 #endif
 }
 
+void write_game_state() {
+    if (game_describe == nullptr) {
+        return;
+    }
+    static char buf[4096];
+    size_t n = game_describe(buf, sizeof(buf));
+    if (n > sizeof(buf)) {
+        n = sizeof(buf);
+    }
+    put("\r\nGame:\r\n");
+    DWORD done = 0;
+    if (text != INVALID_HANDLE_VALUE && n > 0) {
+        WriteFile(text, buf, static_cast<DWORD>(n), &done, nullptr);
+    }
+    if (game_base != nullptr) {
+        put("Its memory (%llu bytes, from 0x80000000) is in the minidump at 0x%llx.\r\n",
+            static_cast<unsigned long long>(game_size),
+            static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(game_base)));
+    }
+}
+
+// Hands MiniDumpWriteDump the game's memory as one more range to hold, once.
+BOOL CALLBACK dump_callback(void*, const PMINIDUMP_CALLBACK_INPUT input, PMINIDUMP_CALLBACK_OUTPUT output) {
+    static bool given = false;
+    if (input->CallbackType != MemoryCallback) {
+        return TRUE;
+    }
+    if (given || game_base == nullptr) {
+        output->MemorySize = 0;
+        return FALSE;
+    }
+    given = true;
+    output->MemoryBase = reinterpret_cast<ULONG64>(game_base);
+    output->MemorySize = static_cast<ULONG>(game_size);
+    return TRUE;
+}
+
 void write_minidump(EXCEPTION_POINTERS* ep, DWORD thread_id) {
     if (write_dump == nullptr) {
         put("\r\nNo minidump: dbghelp.dll didn't load.\r\n");
@@ -209,7 +252,9 @@ void write_minidump(EXCEPTION_POINTERS* ep, DWORD thread_id) {
     info.ClientPointers = FALSE;
     auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules |
         MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory);
-    if (!write_dump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &info, nullptr, nullptr)) {
+    MINIDUMP_CALLBACK_INFORMATION callback{};
+    callback.CallbackRoutine = dump_callback;
+    if (!write_dump(GetCurrentProcess(), GetCurrentProcessId(), file, type, &info, nullptr, &callback)) {
         put("\r\nThe minidump failed (error 0x%lx).\r\n", GetLastError());
     }
     CloseHandle(file);
@@ -232,6 +277,7 @@ DWORD WINAPI reporter(void*) {
     write_header(ep, thread_id);
     write_minidump(ep, thread_id);
     write_stack(ep->ContextRecord);
+    write_game_state();
     if (text != INVALID_HANDLE_VALUE) {
         CloseHandle(text);
     }
@@ -316,8 +362,19 @@ void mp_crash_report::install(const std::filesystem::path& dir, std::string_view
     std::set_terminate([] { on_abort(SIGABRT); });
 }
 
+void mp_crash_report::game_memory(const void* rdram, size_t size) {
+    game_base = rdram;
+    game_size = size;
+}
+
+void mp_crash_report::describe(describe_fn fn) {
+    game_describe = fn;
+}
+
 #else
 
 void mp_crash_report::install(const std::filesystem::path&, std::string_view) {}
+void mp_crash_report::game_memory(const void*, size_t) {}
+void mp_crash_report::describe(describe_fn) {}
 
 #endif
