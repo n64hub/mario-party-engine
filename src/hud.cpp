@@ -418,10 +418,13 @@
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -3593,9 +3596,10 @@ namespace {
     // The most commands of a picture mp_hud_spanned_end looks at.
     constexpr int SPANNED_COMMANDS = 16384;
 
-    // A row in texture coordinates, of 1/4096ths (t's 1/32 times a line's 1/4 times dtdy's 1/1024), rounded down.
-    int64_t spanned_row(int64_t t) {
-        return (t >= 0) ? (t / 4096) : -((-t + 4095) / 4096);
+    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
+    // dtdy's 1/1024), rounded down.
+    int64_t spanned_texel(int64_t coord) {
+        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
     }
 }
 
@@ -3613,19 +3617,32 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
-    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in t (a clamp
-    // bit or no mask), and for each SetTileSize the last row its rectangles span: INT64_MIN for none drawn yet,
-    // INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
+    static int dbg_n = 0; // TEMP: dump the span's commands (MP_SPANNED_DUMP=<dir>), before and after the cut
+    const char* dbg_dir = getenv("MP_SPANNED_DUMP");
+    auto dbg = [&](const char* tag) {
+        if (!dbg_dir || dbg_n >= 400) return;
+        char path[512]; snprintf(path, sizeof(path), "%s/span_%04d_%s.txt", dbg_dir, dbg_n, tag);
+        FILE* fp = fopen(path, "w"); if (!fp) return;
+        for (int k = 0; k < count; k++) fprintf(fp, "%08X %08X
+", (uint32_t)MEM_W(k * 8, start), (uint32_t)MEM_W(k * 8 + 4, start));
+        fclose(fp);
+    };
+    dbg("a");
+    struct DbgAfter { std::function<void()> f; ~DbgAfter() { f(); } } dbg_after{ [&]() { dbg("b"); dbg_n++; } };
+    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in t
+    // (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span: INT64_MIN for
+    // none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
     int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-    bool clamps[8] = {};
-    std::unordered_map<int, int64_t> reach;
+    bool clamps[8][2] = {};
+    std::unordered_map<int, std::array<int64_t, 2>> reach;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         switch (w0 >> 24) {
             case 0xF5: {
                 uint32_t tile = (w1 >> 24) & 7;
-                clamps[tile] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
+                clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
                 break;
             }
             case 0xF4:
@@ -3634,7 +3651,7 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
             case 0xF2: {
                 uint32_t tile = (w1 >> 24) & 7;
                 size_at[tile] = i;
-                reach[i] = INT64_MIN;
+                reach[i] = { INT64_MIN, INT64_MIN };
                 break;
             }
             case 0xE4:
@@ -3644,46 +3661,63 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                 if (at < 0) {
                     break;
                 }
-                int64_t& last = reach[at];
-                if (((w0 >> 24) != 0xE4) || !clamps[tile] || (i + 2 >= count) ||
+                std::array<int64_t, 2>& last = reach[at];
+                if (((w0 >> 24) != 0xE4) || (i + 2 >= count) ||
                     (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
                     (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
-                    last = INT64_MAX;
+                    last = { INT64_MAX, INT64_MAX };
                     break;
                 }
-                int64_t uly = w1 & 0xFFF, lry = w0 & 0xFFF;
-                int64_t t = (int16_t)((uint32_t)MEM_W((i + 1) * 8 + 4, start) & 0xFFFF);
-                int64_t dtdy = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) & 0xFFFF);
-                if ((dtdy < 0) || (lry < uly)) {
-                    last = INT64_MAX;
+                // Each axis (s across, t down): the rectangle's first and last edge (10.2), its first texel's
+                // coordinate (10.5) and its step a pixel (5.10).
+                uint32_t st = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
+                uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
+                const int64_t first[2] = { (w1 >> 12) & 0xFFF, w1 & 0xFFF };
+                const int64_t edge[2] = { (w0 >> 12) & 0xFFF, w0 & 0xFFF };
+                const int64_t coord[2] = { (int16_t)(st >> 16), (int16_t)(st & 0xFFFF) };
+                const int64_t step[2] = { (int16_t)(steps >> 16), (int16_t)(steps & 0xFFFF) };
+                // A rectangle with no width or height draws nothing, whatever its coordinates say: one cut to the
+                // screen's top edge (uly = lry = 0) comes with a t far past the picture's rows, and counting it would
+                // keep the tile whole.
+                if ((edge[0] == first[0]) || (edge[1] == first[1])) {
                     break;
                 }
-                // A rectangle with no height draws nothing, whatever its t says: one cut to the screen's top edge
-                // (uly = lry = 0) comes with a t far past the picture's rows, and counting it would keep the tile
-                // whole.
-                if (lry == uly) {
-                    break;
+                for (int axis = 0; axis < 2; axis++) {
+                    if (!clamps[tile][axis] || (step[axis] < 0) || (edge[axis] < first[axis])) {
+                        last[axis] = INT64_MAX;
+                        continue;
+                    }
+                    // The texels from the first coordinate to where the rectangle's far edge reaches, its last the
+                    // one that edge is in (or the one before, where it falls on a texel's start).
+                    int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                    int64_t texel =
+                        (far > coord[axis] * 128) ? spanned_texel(far - 1) : spanned_texel(coord[axis] * 128);
+                    if (last[axis] != INT64_MAX) {
+                        last[axis] = std::max(last[axis], texel);
+                    }
                 }
-                // The rows from t to where the rectangle's bottom edge reaches, its last the one that edge is in (or
-                // the one above, where it falls on a row's top).
-                int64_t bottom = t * 128 + (lry - uly) * dtdy;
-                int64_t row = (bottom > t * 128) ? spanned_row(bottom - 1) : spanned_row(t * 128);
-                last = std::max(last, row);
                 break;
             }
         }
     }
     for (const auto& [at, last] : reach) {
-        if ((last == INT64_MIN) || (last == INT64_MAX)) {
-            continue;
-        }
+        uint32_t w0 = (uint32_t)MEM_W(at * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(at * 8 + 4, start);
-        int64_t ult = ((uint32_t)MEM_W(at * 8, start) & 0xFFF) >> 2;
-        int64_t lrt = (w1 & 0xFFF) >> 2;
-        if ((last >= lrt) || (last < ult)) {
-            continue;
+        // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2).
+        const int64_t first[2] = { ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 };
+        const int64_t tile_last[2] = { ((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2 };
+        const int shift[2] = { 12, 0 };
+        uint32_t cut = w1;
+        for (int axis = 0; axis < 2; axis++) {
+            if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                (last[axis] < first[axis])) {
+                continue;
+            }
+            cut = (cut & ~(0xFFFu << shift[axis])) | ((uint32_t)last[axis] << (shift[axis] + 2));
         }
-        MEM_W(at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | ((uint32_t)last << 2));
+        if (cut != w1) {
+            MEM_W(at * 8 + 4, start) = (int32_t)cut;
+        }
     }
 }
 
