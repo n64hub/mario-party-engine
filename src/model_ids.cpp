@@ -63,7 +63,16 @@
 //   number once, did so every frame after, its step of the frame before a spacing: the posts and ropes jumped sideways
 //   with the camera still, and the star rug's eyes, two copies of one part, merged and split
 //   (n64hub/mario-party-2-recomp#207). Matched in the world, the sweep's 3 to 25 a frame came to its first two frames
-//   and one other, and the 3 a frame at rest to none in 300 frames. A part drawn once,
+//   and one other, and the 3 a frame at rest to none in 300 frames. And where its walk queued as many copies as the
+//   frame before drew, a copy takes, within that reach, the number the copy its walk queued at its rank had then,
+//   before a nearer one's: a walk queues a model's copies in its hierarchy's order, so as many is most often the same
+//   nodes, and where one leaves the walk the copies are numbered by where they lie, as above. Mario Party 3's Snowball
+//   Summit draws the ring of snow at each rolling ball's foot as 6 copies of one part a few pixels apart, and a ball
+//   rolling at the camera moves its ring 16 to 18 of a 1280-pixel frame's pixels a frame, further than the copies lie
+//   apart: the nearest, the copies took each other's numbers, so the frames between drew each piece partway to
+//   another's place and the ring changed its shape each frame (n64hub/mario-party-3-recomp#293). Of a race's rings at
+//   120 Hz, a piece moved half its size or more off its ring's move in 83 game frames (v0.2.67, 189 pieces), and in 2
+//   (4 pieces) since. A part drawn once,
 //   as it was the frame before, keeps the number it had then (its step taken from it either way) unless it moved a
 //   tenth of its distance from the eye both from where it was and from where its step of the frame before goes on to,
 //   and its distance from the eye changed by a hundredth or more (a block that breaks and is put away far below). Not
@@ -628,6 +637,10 @@ namespace {
     uint32_t queued[QUEUE];
     // Each place's model, as mp_model_queued gives it, which an untagged part's group is told by.
     gpr queued_model[QUEUE];
+    // Each place's how-manyth copy of its part its model's walk queued it as (mp_model_queued), from 0; NO_RANK where
+    // it wasn't walked.
+    constexpr uint8_t NO_RANK = 0xFF;
+    uint8_t queued_rank[QUEUE];
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -716,6 +729,7 @@ namespace {
         bool world;
         float place[3];
         float place_step[3];
+        uint8_t rank;
     };
     struct Copies {
         uint32_t walk;
@@ -1121,7 +1135,9 @@ namespace {
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
     // place is where it stands in the world, where world says its camera's view is known (world_place).
-    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], int32_t frame) {
+    // rank is the how-manyth copy its walk queued it as (NO_RANK where it wasn't walked).
+    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], uint8_t rank,
+                        int32_t frame) {
         copy_blinked = false;
         auto found = copies.find(part_id);
         if (found == copies.end()) {
@@ -1186,6 +1202,14 @@ namespace {
             }
             reach = std::sqrt(reach);
             float best_share = 0.0f;
+            // Where its walk queued as many copies as the frame before drew, the copy of its rank then, within reach,
+            // before a nearer one (the header says why).
+            int32_t had_count = 0;
+            for (int i = 0; i < COPIES; i++) {
+                had_count += (c.had >> i) & 1;
+            }
+            bool by_rank = (rank != NO_RANK) && (had_count == c.walked);
+            bool rank_hit = false;
             for (int i = 0; i < COPIES; i++) {
                 if (!(c.had & (1u << i)) || (c.taken & (1u << i))) {
                     continue;
@@ -1206,9 +1230,11 @@ namespace {
                     still += (at[k] - there[k]) * (at[k] - there[k]);
                 }
                 float share = std::sqrt(std::fmin(d, still)) / ((stepped ? COPY_NEAR : COPY_NEW) * reach + 0.01f);
-                if ((share <= 1.0f) && ((best < 0) || (share < best_share))) {
+                bool ranked = by_rank && (was.rank == rank);
+                if ((share <= 1.0f) && !rank_hit && (ranked || (best < 0) || (share < best_share))) {
                     best = i;
                     best_share = share;
+                    rank_hit = ranked;
                 }
             }
             matched = best >= 0;
@@ -1235,6 +1261,7 @@ namespace {
                 c.now[best].place[k] = world ? place[k] : 0.0f;
             }
             c.now[best].world = world;
+            c.now[best].rank = rank;
             c.stepped |= (from >= 0) ? (1u << best) : 0u;
         }
         return best;
@@ -1761,6 +1788,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     queued_model[place] = model;
+    queued_rank[place] = NO_RANK;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
         auto it = course_models.find(model);
         if (it == course_models.end()) {
@@ -1796,6 +1824,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = 0;
         return;
     }
+    queued_rank[place] = part_copies[part];
     part_copies[part]++;
     walk_parts_sum[walking] += ((uint32_t)part + 1u) * 2654435761u;
     walk_parts[walking]++;
@@ -2260,7 +2289,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
-        int32_t copy = copy_number(id, origin, world, world_at, frame);
+        int32_t copy = copy_number(id, origin, world, world_at,
+                                    is_loose(id) ? NO_RANK : queued_rank[place], frame);
         seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
