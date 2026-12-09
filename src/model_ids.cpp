@@ -36,12 +36,6 @@
 //   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
 //   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
 //   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
-//   But a slot that drew nothing in the frame before (its model hidden, or new) is a model of its own, not another
-//   slot's: Mario Party 3's Snowball Summit draws the snow puffs at each rolling ball's foot through 16 slots of one
-//   data, each shown at a ball's foot for about 6 frames as it grows and fades, hidden a frame, and shown again at a
-//   foot. Shown again, a puff took the model of the puff its ball left there the frame before, a ball's step away, and
-//   that one another's or one of its own, so the frames between drew the puffs partway to each other's places and
-//   sizes, the ring at the foot rearranged every frame (n64hub/mario-party-3-recomp#293).
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -634,6 +628,10 @@ namespace {
     uint32_t queued[QUEUE];
     // Each place's model, as mp_model_queued gives it, which an untagged part's group is told by.
     gpr queued_model[QUEUE];
+    // Each place's how-manyth copy of its part its model's walk queued it as (mp_model_queued), from 0; NO_RANK where
+    // it wasn't walked.
+    constexpr uint8_t NO_RANK = 0xFF;
+    uint8_t queued_rank[QUEUE];
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -722,6 +720,7 @@ namespace {
         bool world;
         float place[3];
         float place_step[3];
+        uint8_t rank;
     };
     struct Copies {
         uint32_t walk;
@@ -1127,7 +1126,9 @@ namespace {
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
     // place is where it stands in the world, where world says its camera's view is known (world_place).
-    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], int32_t frame) {
+    // rank is the how-manyth copy its walk queued it as (NO_RANK where it wasn't walked).
+    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], uint8_t rank,
+                        int32_t frame) {
         copy_blinked = false;
         auto found = copies.find(part_id);
         if (found == copies.end()) {
@@ -1192,6 +1193,14 @@ namespace {
             }
             reach = std::sqrt(reach);
             float best_share = 0.0f;
+            // Where its walk queued as many copies as the frame before drew, the copy of its rank then, within reach,
+            // before a nearer one (the header says why).
+            int32_t had_count = 0;
+            for (int i = 0; i < COPIES; i++) {
+                had_count += (c.had >> i) & 1;
+            }
+            bool by_rank = (rank != NO_RANK) && (had_count == c.walked);
+            bool rank_hit = false;
             for (int i = 0; i < COPIES; i++) {
                 if (!(c.had & (1u << i)) || (c.taken & (1u << i))) {
                     continue;
@@ -1212,9 +1221,11 @@ namespace {
                     still += (at[k] - there[k]) * (at[k] - there[k]);
                 }
                 float share = std::sqrt(std::fmin(d, still)) / ((stepped ? COPY_NEAR : COPY_NEW) * reach + 0.01f);
-                if ((share <= 1.0f) && ((best < 0) || (share < best_share))) {
+                bool ranked = by_rank && (was.rank == rank);
+                if ((share <= 1.0f) && !rank_hit && (ranked || (best < 0) || (share < best_share))) {
                     best = i;
                     best_share = share;
+                    rank_hit = ranked;
                 }
             }
             matched = best >= 0;
@@ -1241,6 +1252,7 @@ namespace {
                 c.now[best].place[k] = world ? place[k] : 0.0f;
             }
             c.now[best].world = world;
+            c.now[best].rank = rank;
             c.stepped |= (from >= 0) ? (1u << best) : 0u;
         }
         return best;
@@ -1405,26 +1417,7 @@ namespace {
             bool own_free = (mine == followed.end()) || (mine->second.frame != frame);
             float own_off = own_free ? off_its_way(part_of(own), origin, frame) : -1.0f;
             uint32_t model = own;
-            // A model of its own slot's of a generation neither frame drew; the one it had where all eight were.
-            auto fresh_model = [&]() {
-                for (uint32_t g = 1; g <= GENERATIONS; g++) {
-                    uint32_t fresh = (natural & ~GENERATION_BITS) |
-                                     (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
-                                         << (GENERATION_SHIFT - MODEL_SHIFT);
-                    auto drawn = followed.find(fresh);
-                    if ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) {
-                        return fresh;
-                    }
-                }
-                return natural;
-            };
-            if (h.frame != frame - 1) {
-                // A slot that drew nothing in the frame before (its model hidden, or new) is a model of its own: its
-                // slot's where neither frame drew that, or else one neither frame drew (the header says why).
-                auto drawn = followed.find(natural);
-                model = ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) ? natural : fresh_model();
-            }
-            else if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
+            if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
                 float best_off = 0.0f;
@@ -1446,7 +1439,17 @@ namespace {
                     model = best;
                 }
                 else if (!own_free || (shared && (own_off >= LEAPING))) {
-                    model = fresh_model();
+                    // Its own slot's, of a generation neither frame drew; the one it had where all eight were.
+                    for (uint32_t g = 1; g <= GENERATIONS; g++) {
+                        uint32_t fresh = (natural & ~GENERATION_BITS) |
+                                         (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
+                                             << (GENERATION_SHIFT - MODEL_SHIFT);
+                        auto drawn = followed.find(fresh);
+                        if ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) {
+                            model = fresh;
+                            break;
+                        }
+                    }
                 }
             }
             h = Held{ frame, model, data };
@@ -1776,6 +1779,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     queued_model[place] = model;
+    queued_rank[place] = NO_RANK;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
         auto it = course_models.find(model);
         if (it == course_models.end()) {
@@ -1811,6 +1815,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = 0;
         return;
     }
+    queued_rank[place] = part_copies[part];
     part_copies[part]++;
     walk_parts_sum[walking] += ((uint32_t)part + 1u) * 2654435761u;
     walk_parts[walking]++;
@@ -2275,7 +2280,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
-        int32_t copy = copy_number(id, origin, world, world_at, frame);
+        int32_t copy = copy_number(id, origin, world, world_at,
+                                    is_loose(id) ? NO_RANK : queued_rank[place], frame);
         seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
