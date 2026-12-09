@@ -3624,7 +3624,7 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
     static int dbg_n = 0; // TEMP: dump the span's commands (MP_SPANNED_DUMP=<dir>), before and after the cut
     const char* dbg_dir = getenv("MP_SPANNED_DUMP");
     auto dbg = [&](const char* tag) {
-        if (!dbg_dir || dbg_n >= 400) return;
+        if (!dbg_dir || (dbg_n % 8) != 0 || dbg_n >= 8000) return;
         char path[512]; snprintf(path, sizeof(path), "%s/span_%04d_%s.txt", dbg_dir, dbg_n, tag);
         FILE* fp = fopen(path, "w"); if (!fp) return;
         for (int k = 0; k < count; k++) fprintf(fp, "%08X %08X\n", (uint32_t)MEM_W(k * 8, start), (uint32_t)MEM_W(k * 8 + 4, start));
@@ -3635,9 +3635,15 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
     // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in t
     // (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span: INT64_MIN for
     // none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
+    // And the picture each SetTileSize's tile was loaded from (the address of the SetTImg before the last load), and
+    // where each picture's tiles start, its first column and row: a texel past a strip's edge that another strip of
+    // the same picture starts on is that strip's, not past the picture.
     int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
     bool clamps[8][2] = {};
     std::unordered_map<int, std::array<int64_t, 2>> reach;
+    uint32_t image = 0, loaded = 0;
+    std::unordered_map<int, uint32_t> image_of;
+    std::unordered_map<uint32_t, std::vector<std::array<int64_t, 2>>> starts;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
@@ -3648,13 +3654,22 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                 clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
                 break;
             }
+            case 0xFD:
+                image = w1;
+                break;
+            case 0xF3:
+                loaded = image;
+                break;
             case 0xF4:
+                loaded = image;
                 size_at[(w1 >> 24) & 7] = -1;
                 break;
             case 0xF2: {
                 uint32_t tile = (w1 >> 24) & 7;
                 size_at[tile] = i;
                 reach[i] = { INT64_MIN, INT64_MIN };
+                image_of[i] = loaded;
+                starts[loaded].push_back({ ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 });
                 break;
             }
             case 0xE4:
@@ -3710,10 +3725,21 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
         const int64_t first[2] = { ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 };
         const int64_t tile_last[2] = { ((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2 };
         const int shift[2] = { 12, 0 };
+        const auto& others = starts[image_of[at]];
         uint32_t cut = w1;
         for (int axis = 0; axis < 2; axis++) {
             if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
                 (last[axis] < first[axis])) {
+                continue;
+            }
+            // Another strip of the picture starting from the last texel the rectangles reach to the tile's end: the
+            // strips meet there, and the game loads the texels past this one's edge to filter across into the next
+            // (Picking Panic's sky and canopy, in strips 40 texels each way, each loaded a texel past both edges), so
+            // the tile is left reaching them.
+            if (std::any_of(others.begin(), others.end(), [&](const std::array<int64_t, 2>& other) {
+                    return (other[axis] > first[axis]) && (other[axis] >= last[axis]) &&
+                        (other[axis] <= tile_last[axis]);
+                })) {
                 continue;
             }
             cut = (cut & ~(0xFFFu << shift[axis])) | ((uint32_t)last[axis] << (shift[axis] + 2));
