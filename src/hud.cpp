@@ -372,12 +372,13 @@
 //   row under it, which the picture didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip
 //   from row 15 to 30 and draws it to row 27.5, so above 320x240 a dashed green line ran across the canopy and the
 //   background behind it in both halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the
-//   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws a
-//   bush 25 columns wide at the left of the winners' screen, and with its texture filtered (Texture Filtering at
-//   Original) a dark line ran down the bush's right edge, a texel past it blended in. An edge where another strip of
-//   the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or the next is
-//   a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to filter across
-//   into the next.
+//   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws
+//   the last columns of a picture of bushes 115 columns wide at the left of the winners' screen, its last strip
+//   loaded to column 115, a column past the picture, so with its texture filtered (Texture Filtering at Original) a
+//   dark line ran down the bushes' right edge there. Cut to column 114, the tile clamps there. An edge where another
+//   strip of the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or
+//   the next is a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to
+//   filter across into the next.
 // - recomp_hud_front_pictures, from a game's patch as a minigame's overlay is set up, says whether that minigame draws
 //   pictures as wide as the screen in front of its scene (a frame over it, the dark of a room around a light), not
 //   behind it. Such a picture is drawn on the scene, whose 3D is widened to the window: stretched across the window,
