@@ -63,7 +63,16 @@
 //   number once, did so every frame after, its step of the frame before a spacing: the posts and ropes jumped sideways
 //   with the camera still, and the star rug's eyes, two copies of one part, merged and split
 //   (n64hub/mario-party-2-recomp#207). Matched in the world, the sweep's 3 to 25 a frame came to its first two frames
-//   and one other, and the 3 a frame at rest to none in 300 frames. A part drawn once,
+//   and one other, and the 3 a frame at rest to none in 300 frames. And where its walk queued as many copies as the
+//   frame before drew, a copy takes, within that reach, the number the copy its walk queued at its rank had then,
+//   before a nearer one's: a walk queues a model's copies in its hierarchy's order, so as many is most often the same
+//   nodes, and where one leaves the walk the copies are numbered by where they lie, as above. Mario Party 3's Snowball
+//   Summit draws the ring of snow at each rolling ball's foot as 6 copies of one part a few pixels apart, and a ball
+//   rolling at the camera moves its ring 16 to 18 of a 1280-pixel frame's pixels a frame, further than the copies lie
+//   apart: the nearest, the copies took each other's numbers, so the frames between drew each piece partway to
+//   another's place and the ring changed its shape each frame (n64hub/mario-party-3-recomp#293). Of a race's rings at
+//   120 Hz, a piece moved half its size or more off its ring's move in 83 game frames (v0.2.67, 189 pieces), and in 2
+//   (4 pieces) since. A part drawn once,
 //   as it was the frame before, keeps the number it had then (its step taken from it either way) unless it moved a
 //   tenth of its distance from the eye both from where it was and from where its step of the frame before goes on to,
 //   and its distance from the eye changed by a hundredth or more (a block that breaks and is put away far below). Not
