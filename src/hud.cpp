@@ -363,14 +363,18 @@
 //   holds whatever TMEM had there: Mario Party 3's Chance Time machine, 172 pixels wide in strips of 4 rows of 8-bit
 //   colour indices, each tile 5 rows tall, had a magenta line across it at every strip's bottom as it dropped in. Cut
 //   to its rows, the tile clamps there (a tile with no mask is clamped), so that line is filtered with its own row.
-// - mp_hud_spanned_start and mp_hud_spanned_end, from the same hooks, for a picture whose strips load rows their
-//   rectangles stop short of: every tile in the span that clamps in t, sized (SetTileSize) past the last row its
-//   texture rectangles reach (from t, by dtdy, to each one's bottom edge), is cut to that row. The console filters a
-//   rectangle's last line at a texel a pixel and so stops short of the row under the rectangle's bottom edge, but at a
-//   higher resolution RT64 samples lines nearer that edge and filters them with the row under it, which the picture
-//   didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip from row 15 to 30 and draws it
-//   to row 27.5, so above 320x240 a dashed green line ran across the canopy and the background behind it in both
-//   halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the tile clamps there.
+// - mp_hud_spanned_start and mp_hud_spanned_end, from the same hooks, for a picture whose strips load rows or columns
+//   their rectangles stop short of: every tile in the span that clamps in t, sized (SetTileSize) past the last row its
+//   texture rectangles reach (from t, by dtdy, to each one's bottom edge), is cut to that row, and every tile that
+//   clamps in s, sized past the last column they reach (from s, by dsdx, to each one's right edge), to that column.
+//   The console filters a rectangle's last line at a texel a pixel and so stops short of the row under the
+//   rectangle's bottom edge, but at a higher resolution RT64 samples lines nearer that edge and filters them with the
+//   row under it, which the picture didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip
+//   from row 15 to 30 and draws it to row 27.5, so above 320x240 a dashed green line ran across the canopy and the
+//   background behind it in both halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the
+//   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws a
+//   bush 25 columns wide at the left of the winners' screen, and with its texture filtered (Texture Filtering at
+//   Original) a dark line ran down the bush's right edge, a texel past it blended in.
 // - recomp_hud_front_pictures, from a game's patch as a minigame's overlay is set up, says whether that minigame draws
 //   pictures as wide as the screen in front of its scene (a frame over it, the dark of a room around a light), not
 //   behind it. Such a picture is drawn on the scene, whose 3D is widened to the window: stretched across the window,
