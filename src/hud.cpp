@@ -3627,8 +3627,7 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
         if (!dbg_dir || dbg_n >= 400) return;
         char path[512]; snprintf(path, sizeof(path), "%s/span_%04d_%s.txt", dbg_dir, dbg_n, tag);
         FILE* fp = fopen(path, "w"); if (!fp) return;
-        for (int k = 0; k < count; k++) fprintf(fp, "%08X %08X
-", (uint32_t)MEM_W(k * 8, start), (uint32_t)MEM_W(k * 8 + 4, start));
+        for (int k = 0; k < count; k++) fprintf(fp, "%08X %08X\n", (uint32_t)MEM_W(k * 8, start), (uint32_t)MEM_W(k * 8 + 4, start));
         fclose(fp);
     };
     dbg("a");
