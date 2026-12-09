@@ -3732,13 +3732,14 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                 (last[axis] < first[axis])) {
                 continue;
             }
-            // Another strip of the picture starting from the last texel the rectangles reach to the tile's end: the
+            // Another strip of the picture starting on the last texel the rectangles reach or the one after it: the
             // strips meet there, and the game loads the texels past this one's edge to filter across into the next
             // (Picking Panic's sky and canopy, in strips 40 texels each way, each loaded a texel past both edges), so
-            // the tile is left reaching them.
+            // the tile is left reaching them. One starting further on is not met: rows loaded but never drawn
+            // (Vine With Me's leaves) are still cut.
             if (std::any_of(others.begin(), others.end(), [&](const std::array<int64_t, 2>& other) {
                     return (other[axis] > first[axis]) && (other[axis] >= last[axis]) &&
-                        (other[axis] <= tile_last[axis]);
+                        (other[axis] <= last[axis] + 1);
                 })) {
                 continue;
             }
