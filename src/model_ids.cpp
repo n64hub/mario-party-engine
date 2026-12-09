@@ -36,6 +36,12 @@
 //   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
 //   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
 //   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
+//   But a slot that drew nothing in the frame before (its model hidden, or new) is a model of its own, not another
+//   slot's: Mario Party 3's Snowball Summit draws the snow puffs at each rolling ball's foot through 16 slots of one
+//   data, each shown at a ball's foot for about 6 frames as it grows and fades, hidden a frame, and shown again at a
+//   foot. Shown again, a puff took the model of the puff its ball left there the frame before, a ball's step away, and
+//   that one another's or one of its own, so the frames between drew the puffs partway to each other's places and
+//   sizes, the ring at the foot rearranged every frame (n64hub/mario-party-3-recomp#293).
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -1399,7 +1405,26 @@ namespace {
             bool own_free = (mine == followed.end()) || (mine->second.frame != frame);
             float own_off = own_free ? off_its_way(part_of(own), origin, frame) : -1.0f;
             uint32_t model = own;
-            if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
+            // A model of its own slot's of a generation neither frame drew; the one it had where all eight were.
+            auto fresh_model = [&]() {
+                for (uint32_t g = 1; g <= GENERATIONS; g++) {
+                    uint32_t fresh = (natural & ~GENERATION_BITS) |
+                                     (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
+                                         << (GENERATION_SHIFT - MODEL_SHIFT);
+                    auto drawn = followed.find(fresh);
+                    if ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) {
+                        return fresh;
+                    }
+                }
+                return natural;
+            };
+            if (h.frame != frame - 1) {
+                // A slot that drew nothing in the frame before (its model hidden, or new) is a model of its own: its
+                // slot's where neither frame drew that, or else one neither frame drew (the header says why).
+                auto drawn = followed.find(natural);
+                model = ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) ? natural : fresh_model();
+            }
+            else if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
                 float best_off = 0.0f;
@@ -1421,17 +1446,7 @@ namespace {
                     model = best;
                 }
                 else if (!own_free || (shared && (own_off >= LEAPING))) {
-                    // Its own slot's, of a generation neither frame drew; the one it had where all eight were.
-                    for (uint32_t g = 1; g <= GENERATIONS; g++) {
-                        uint32_t fresh = (natural & ~GENERATION_BITS) |
-                                         (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
-                                             << (GENERATION_SHIFT - MODEL_SHIFT);
-                        auto drawn = followed.find(fresh);
-                        if ((drawn == followed.end()) || (drawn->second.frame < frame - 1)) {
-                            model = fresh;
-                            break;
-                        }
-                    }
+                    model = fresh_model();
                 }
             }
             h = Held{ frame, model, data };
