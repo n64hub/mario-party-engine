@@ -374,7 +374,10 @@
 //   background behind it in both halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the
 //   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws a
 //   bush 25 columns wide at the left of the winners' screen, and with its texture filtered (Texture Filtering at
-//   Original) a dark line ran down the bush's right edge, a texel past it blended in.
+//   Original) a dark line ran down the bush's right edge, a texel past it blended in. An edge where another strip of
+//   the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or the next is
+//   a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to filter across
+//   into the next.
 // - recomp_hud_front_pictures, from a game's patch as a minigame's overlay is set up, says whether that minigame draws
 //   pictures as wide as the screen in front of its scene (a frame over it, the dark of a room around a light), not
 //   behind it. Such a picture is drawn on the scene, whose 3D is widened to the window: stretched across the window,
@@ -427,8 +430,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <cstdio>
-#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -3621,17 +3622,6 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
-    static int dbg_n = 0; // TEMP: dump the span's commands (MP_SPANNED_DUMP=<dir>), before and after the cut
-    const char* dbg_dir = getenv("MP_SPANNED_DUMP");
-    auto dbg = [&](const char* tag) {
-        if (!dbg_dir || (dbg_n % 8) != 0 || dbg_n >= 8000) return;
-        char path[512]; snprintf(path, sizeof(path), "%s/span_%04d_%s.txt", dbg_dir, dbg_n, tag);
-        FILE* fp = fopen(path, "w"); if (!fp) return;
-        for (int k = 0; k < count; k++) fprintf(fp, "%08X %08X\n", (uint32_t)MEM_W(k * 8, start), (uint32_t)MEM_W(k * 8 + 4, start));
-        fclose(fp);
-    };
-    dbg("a");
-    struct DbgAfter { std::function<void()> f; ~DbgAfter() { f(); } } dbg_after{ [&]() { dbg("b"); dbg_n++; } };
     // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in t
     // (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span: INT64_MIN for
     // none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
