@@ -55,8 +55,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
-  shrinks (Mario Party 3's title logo as it bounces) is drawn whole at each game frame's size in the frames
-  between, not half at the size before.
+  shrinks (Mario Party's text windows as they open and close, Mario Party 3's title logo as it bounces) grows or
+  shrinks whole in the frames between the game's too, not at the game's rate, with no line between its strips.
   A scene a game draws as texture rectangles in its own code at a scale that changes (Mario Party 3's Vine With Me
   zooming in on its winner) is drawn where the game puts it in the frames between the game's while it zooms, not
   some of its pieces at the size before and the rest at the new one (`mp_hud_rescaled_start`, `mp_hud_rescaled_end`).

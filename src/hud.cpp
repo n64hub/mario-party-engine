@@ -97,19 +97,24 @@
 //   screen. To make room, its commands drop their syncs (RT64 has no use for them) and each
 //   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
 //   not fit in their own place is left as it was.
-//   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
-//   tiles take the other palette until its scale changes again, so RT64 pairs none of its strips with that frame's. A
-//   tile of 4-bit colour indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped
-//   instead, as a scene's are (mp_hud_rescaled_start below): Mario Party 3's speech bubble as it grows open in Chance
-//   Time, a sprite of 4-bit colour indices in 5 strips, kept its palette, and in the frames between two of its strips
-//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs
-//   each strip by itself, a strip drawn at another scale with one whose texels at its corners are the same within a
-//   texel, and the game puts each strip's edges on whole pixels, so some of a shrinking sprite's strips were paired and
-//   others not: Mario Party 3's title logo, as it bounces after it lands, was drawn in the frames between with every
-//   other strip at its size of the game frame before and the rest at the new one, big and small at once. It is drawn
-//   where the game puts it in each game frame, as it was already in the most of them, where none of its strips paired.
-//   So is a board's title card as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips
-//   of 8 rows), whose frames between showed a band of its strips wider than those above and below it.
+//   A sprite drawn in strips that grows or shrinks, at another scale than the last time it was drawn or the time
+//   before, is drawn without joins. RT64 pairs each strip with the same strip of the frame before at its other scale
+//   (its texels at its corners the same within a pixel's), so the sprite grows or shrinks whole over the frames
+//   between, but which joins a sprite gets (join_height) changes from one game frame to the next as its scale does,
+//   and a strip a texel short at a join in one game frame and whole in the next left, in the frames between, a line of
+//   what lies behind it where the join had been: Mario Party's text window, as it closes before Toad in Mushroom
+//   Village, showed a dark line across it at a row between two of its strips. Without joins its strips meet edge to
+//   edge in every game frame. They come back a game frame after it stops, where it stands still.
+//   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
+//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again,
+//   so RT64 pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour
+//   indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
+//   (mp_hud_rescaled_start below). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
+//   new scale, and so stepped at the game's rate as it grew or shrank: some of its strips had paired and others not,
+//   and Mario Party 3's speech bubble as it grows open in Chance Time (4-bit colour indices in 5 strips), its title
+//   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
+//   8-bit colour indices in 15 strips of 8 rows) were drawn in the frames between with some strips at the size of the
+//   game frame before and the rest at the new one, torn into bands.
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. Mario Party 2's
@@ -1448,8 +1453,8 @@ namespace {
     // none.
     gpr strips_key = 0;
 
-    // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps (and for a strips picture where
-    // its strips were, placed), and the palette its tiles take.
+    // A sprite drawn in strips, as unpair_rescaled last saw it: for a picture its first strip's steps and where its
+    // strips were, for a sprite how they lay (strip_layout) in placed, and the palette its tiles take.
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
@@ -1458,6 +1463,16 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Scaled> scaled;
+
+    // A sprite drawn in strips, as join_strips last saw it: its first strip's steps, and how many times in a row since
+    // they last changed it has been drawn at them.
+    struct Steps {
+        int32_t dsdx, dtdy;
+        int still;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Steps> sprite_steps;
 
     // A display list's command, its two words.
     struct Command {
@@ -1699,6 +1714,26 @@ namespace {
         return true;
     }
 
+    // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
+    // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
+    // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
+    // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
+    // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
+    // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
+    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t k = 0; k < strips.size(); k++) {
+            if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
+                continue;
+            }
+            int32_t joined = (k < joins.size()) && (joins[k] != 0);
+            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+                hash = (hash ^ (uint32_t)v) * 1099511628211ull;
+            }
+        }
+        return hash;
+    }
+
     // Where a strips picture's strips are (their edges and texture coordinates), as a hash: any two frames that differ
     // in one of them differ in it. With relative, their edges are counted from the first strip's corner, so a picture
     // moved whole, every strip as far, is placed as it was.
@@ -1714,26 +1749,30 @@ namespace {
         return hash;
     }
 
-    // A sprite drawn in more than one strip (key the sprite) at another scale than the last time it was drawn, or, for
-    // a picture behind the scene (laid), with its strips laid otherwise against each other, or a strips picture (key
-    // its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
+    // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
+    // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), at another scale or with its strips
+    // laid otherwise against each other, or a strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
     // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
     // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
-                         const std::vector<Strip>& strips, bool placed = false, bool laid = false) {
+                         const std::vector<Strip>& strips, bool placed = false, bool laid = false,
+                         uint64_t layout = 0) {
         if ((key == 0) || (strips.size() < 2)) {
             return;
         }
-        uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
+        bool sprite = !placed && !laid;
+        uint64_t place = sprite ? layout : (placed ? placement(strips) : placement(strips, true));
+        int32_t dsdx = sprite ? 0 : strips[0].dsdx;
+        int32_t dtdy = sprite ? 0 : strips[0].dtdy;
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {strips[0].dsdx, strips[0].dtdy, 0, place};
+            scaled[key] = {dsdx, dtdy, 0, place};
             return;
         }
         Scaled& last = found->second;
-        if ((last.dsdx != strips[0].dsdx) || (last.dtdy != strips[0].dtdy) || (last.placed != place)) {
-            last.dsdx = strips[0].dsdx;
-            last.dtdy = strips[0].dtdy;
+        if ((last.dsdx != dsdx) || (last.dtdy != dtdy) || (last.placed != place)) {
+            last.dsdx = dsdx;
+            last.dtdy = dtdy;
             last.placed = place;
             last.palette ^= 1;
         }
@@ -1810,10 +1849,11 @@ namespace {
 
     // The sprite's commands from start to *gfx with each join of its strips drawn from one texture: see the header.
     // Left as they are where no strips join, or where the commands that would replace them don't fit in their place.
-    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled, by key). lined for a
-    // picture drawn behind the scene (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and
-    // whose edges are moved onto lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose
-    // strips and joins each go on under the next (mp_hud_view_picture_start).
+    // A sprite growing or shrinking is drawn without joins, and one whose strips lie otherwise than the last time is
+    // unpaired from the frame before (unpair_rescaled, by key). lined for a picture drawn behind the scene
+    // (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and whose edges are moved onto
+    // lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose strips and joins each go
+    // on under the next (mp_hud_view_picture_start).
     void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false,
                      bool overlapped = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -1876,7 +1916,9 @@ namespace {
                     break;
             }
         }
-        unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        if (lined || laid) {
+            unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
         // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
@@ -1901,6 +1943,23 @@ namespace {
         for (size_t k = 0; k + 1 < strips.size(); k++) {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
+        }
+        if (!lined && !laid && (key != 0) && (strips.size() > 1)) {
+            // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
+            // drawn without joins (see the header).
+            auto found = sprite_steps.find(key);
+            if (found == sprite_steps.end()) {
+                sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 2};
+            } else if ((found->second.dsdx != strips[0].dsdx) || (found->second.dtdy != strips[0].dtdy)) {
+                found->second = {strips[0].dsdx, strips[0].dtdy, 0};
+            } else if (found->second.still < 2) {
+                found->second.still++;
+            }
+            if (sprite_steps[key].still < 2) {
+                std::fill(joins.begin(), joins.end(), 0);
+                any = false;
+            }
+            unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
         }
         if (!any) {
             return;
