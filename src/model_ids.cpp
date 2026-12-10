@@ -440,6 +440,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 
 #include "display_list.h"
@@ -1650,6 +1652,12 @@ namespace {
         }
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
+        if (getenv("MP_PART_LOG") != nullptr) {
+            fprintf(stderr, "INTERP %d %08x found %d last %d sign %d/%d far %d spun %d blinked %d passed %d moved %d jumped %d at %.1f %.1f %.1f\n",
+                    frame, id, (it != seen.end()) ? 1 : 0, (it != seen.end()) ? it->second.frame : -1,
+                    (it != seen.end()) ? (int)it->second.pose.sign : 0, (int)now.sign, far ? 1 : 0, spun ? 1 : 0,
+                    blinked ? 1 : 0, passed ? 1 : 0, moved ? 1 : 0, (int)jumped, origin[0], origin[1], origin[2]);
+        }
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -2468,6 +2476,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
+    if (getenv("MP_PART_LOG") != nullptr) {
+        fprintf(stderr, "PART %d %08x cam %u keep %d kept %d paired %d own %d doubt %d jumped %d turning %d flew %d cut %d\n",
+                frame, id, camera, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, here.doubt ? 1 : 0,
+                (int)here.jumped, (int)turning_camera[camera], flew ? 1 : 0, cut[camera] ? 1 : 0);
+    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
