@@ -36,6 +36,15 @@
 //   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
 //   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
 //   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
+//   A slot leapt away where its first part lies off its way by a twentieth of its distance from the eye more than its
+//   step of the frame before was long, and only where that part had a step. Mario Party 1's Desert Dash, a team over
+//   the finish line, swings its camera round the line, the sand's near parts moving up to three tenths of their
+//   distance a frame, speeding up and stopping at once. Off its way by a twentieth alone, the sand's slots leapt away
+//   in most frames of the swing, and the new model's parts, with no step in the frame after, leapt again, a new model
+//   each frame: none was paired with the frame before's, so the frames between drew the sand at the new frame's place
+//   and the line, drawn at its own, went under it and came back (n64hub/mario-party-recomp#378). At 1280x720 with 120
+//   frames a second shown, the line was gone from 36 frames of the swing (v0.2.74), and from 2 since, at its first
+//   frame: the camera sets off from rest there, the sand's step of the frame before too short to tell it from a leap.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -1376,8 +1385,12 @@ namespace {
     Held held[CAMERAS][SLOTS];
 
     // How far a part lies from where the nearest copy of it (part_id, with no copy's number) drawn in the frame before
-    // goes on to by its step, a share of its distance from the eye, or -1 where it wasn't drawn then.
-    float off_its_way(uint32_t part_id, const float origin[3], int32_t frame) {
+    // goes on to by its step, a share of its distance from the eye, or -1 where it wasn't drawn then; and, where asked,
+    // that copy's step as a share of the same, or -1 where it had none (it was first drawn in the frame before).
+    float off_its_way(uint32_t part_id, const float origin[3], int32_t frame, float* stride = nullptr) {
+        if (stride != nullptr) {
+            *stride = -1.0f;
+        }
         auto found = copies.find(part_id);
         if ((found == copies.end()) || (found->second.frame != frame - 1)) {
             return -1.0f;
@@ -1391,12 +1404,19 @@ namespace {
             }
             bool stepped = (c.stepped & (1u << i)) != 0;
             float d = 0.0f;
+            float s = 0.0f;
             for (int k = 0; k < 3; k++) {
                 float to = c.now[i].origin[k] + (stepped ? c.now[i].step[k] : 0.0f);
                 d += (origin[k] - to) * (origin[k] - to);
+                s += c.now[i].step[k] * c.now[i].step[k];
             }
             d = std::sqrt(d) / std::fmax(reach, 1e-6f);
-            nearest = (std::isfinite(d) && ((nearest < 0.0f) || (d < nearest))) ? d : nearest;
+            if (std::isfinite(d) && ((nearest < 0.0f) || (d < nearest))) {
+                nearest = d;
+                if (stride != nullptr) {
+                    *stride = stepped ? (std::sqrt(s) / std::fmax(reach, 1e-6f)) : -1.0f;
+                }
+            }
         }
         return nearest;
     }
@@ -1424,7 +1444,8 @@ namespace {
             auto part_of = [&](uint32_t model) { return (id & ~MODEL_BITS) | (model << MODEL_SHIFT); };
             auto mine = followed.find(own);
             bool own_free = (mine == followed.end()) || (mine->second.frame != frame);
-            float own_off = own_free ? off_its_way(part_of(own), origin, frame) : -1.0f;
+            float own_stride = -1.0f;
+            float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
             if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
                 // The nearest other, of the lowest number where two lie as near.
@@ -1447,8 +1468,10 @@ namespace {
                 if (best != 0) {
                     model = best;
                 }
-                else if (!own_free || (shared && (own_off >= LEAPING))) {
-                    // Its own slot's, of a generation neither frame drew; the one it had where all eight were.
+                else if (!own_free || (shared && (own_stride >= 0.0f) && (own_off >= (own_stride + LEAPING)))) {
+                    // Its own slot's, of a generation neither frame drew; the one it had where all eight were. It leapt
+                    // where it lies off its way by a twentieth of its distance from the eye more than its step of the
+                    // frame before was long, and where its copy had a step (the header says why).
                     for (uint32_t g = 1; g <= GENERATIONS; g++) {
                         uint32_t fresh = (natural & ~GENERATION_BITS) |
                                          (((natural >> (GENERATION_SHIFT - MODEL_SHIFT)) + g) % GENERATIONS)
