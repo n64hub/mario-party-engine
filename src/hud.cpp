@@ -105,8 +105,8 @@
 //   what lies behind it where the join had been: Mario Party's text window, as it closes before Toad in Mushroom
 //   Village, showed a dark line across it at a row between two of its strips. Without joins its strips meet edge to
 //   edge in every game frame. They come back a game frame after it stops, where it stands still.
-//   A sprite whose strips lie otherwise than the last time it was drawn (as many, each from the same texel, the same
-//   joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again, so RT64
+//   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
+//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again, so RT64
 //   pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour indices,
 //   the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
 //   (mp_hud_rescaled_start below). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
@@ -1714,12 +1714,18 @@ namespace {
         return true;
     }
 
-    // How a sprite's strips lie against each other, as a hash: how many, each one's tile and the texel its texture
+    // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
     // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
-    // that differ in one of them differ in it; one drawn at another scale alone does not.
+    // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
+    // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
+    // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
+    // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
     uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
+            if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
+                continue;
+            }
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
             for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
