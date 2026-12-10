@@ -63,7 +63,16 @@
 //   number once, did so every frame after, its step of the frame before a spacing: the posts and ropes jumped sideways
 //   with the camera still, and the star rug's eyes, two copies of one part, merged and split
 //   (n64hub/mario-party-2-recomp#207). Matched in the world, the sweep's 3 to 25 a frame came to its first two frames
-//   and one other, and the 3 a frame at rest to none in 300 frames. A part drawn once,
+//   and one other, and the 3 a frame at rest to none in 300 frames. And where its walk queued as many copies as the
+//   frame before drew, a copy takes, within that reach, the number the copy its walk queued at its rank had then,
+//   before a nearer one's: a walk queues a model's copies in its hierarchy's order, so as many is most often the same
+//   nodes, and where one leaves the walk the copies are numbered by where they lie, as above. Mario Party 3's Snowball
+//   Summit draws the ring of snow at each rolling ball's foot as 6 copies of one part a few pixels apart, and a ball
+//   rolling at the camera moves its ring 16 to 18 of a 1280-pixel frame's pixels a frame, further than the copies lie
+//   apart: the nearest, the copies took each other's numbers, so the frames between drew each piece partway to
+//   another's place and the ring changed its shape each frame (n64hub/mario-party-3-recomp#293). Of a race's rings at
+//   120 Hz, a piece moved half its size or more off its ring's move in 83 game frames (v0.2.67, 189 pieces), and in 2
+//   (4 pieces) since. A part drawn once,
 //   as it was the frame before, keeps the number it had then (its step taken from it either way) unless it moved a
 //   tenth of its distance from the eye both from where it was and from where its step of the frame before goes on to,
 //   and its distance from the eye changed by a hundredth or more (a block that breaks and is put away far below). Not
@@ -141,8 +150,8 @@
 //   Crane Game draws the claw's shadow on what lies under it as each of those parts again, a decal (drawn only where it
 //   lies on what was drawn there, at its depth), with the shadow's texture on it. Untagged, RT64 paired those draws by
 //   itself, and a frame between drew a part's shadow at another matrix than the part's, off it, so the decal drew
-//   nothing there: the shadow on a character under the claw was gone for a frame now and then. The green pipe's is
-//   drawn as a test of depth instead of a decal (shadow_tested, below).
+//   nothing there: the shadow on a character under the claw was gone for a frame now and then. Each is drawn
+//   as a test of depth instead of a decal (shadow_tested, below).
 //
 // The part is interpolated as RT64 interpolates a matrix it pairs by itself (decomposed, each component its own
 // choice), except where its matrix collapses what it draws (a zero determinant: a game hides a part by scaling it to 0)
@@ -628,6 +637,10 @@ namespace {
     uint32_t queued[QUEUE];
     // Each place's model, as mp_model_queued gives it, which an untagged part's group is told by.
     gpr queued_model[QUEUE];
+    // Each place's how-manyth copy of its part its model's walk queued it as (mp_model_queued), from 0; NO_RANK where
+    // it wasn't walked.
+    constexpr uint8_t NO_RANK = 0xFF;
+    uint8_t queued_rank[QUEUE];
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -716,6 +729,7 @@ namespace {
         bool world;
         float place[3];
         float place_step[3];
+        uint8_t rank;
     };
     struct Copies {
         uint32_t walk;
@@ -1121,7 +1135,9 @@ namespace {
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
     // place is where it stands in the world, where world says its camera's view is known (world_place).
-    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], int32_t frame) {
+    // rank is the how-manyth copy its walk queued it as (NO_RANK where it wasn't walked).
+    int32_t copy_number(uint32_t part_id, const float origin[3], bool world, const float place[3], uint8_t rank,
+                        int32_t frame) {
         copy_blinked = false;
         auto found = copies.find(part_id);
         if (found == copies.end()) {
@@ -1186,6 +1202,14 @@ namespace {
             }
             reach = std::sqrt(reach);
             float best_share = 0.0f;
+            // Where its walk queued as many copies as the frame before drew, the copy of its rank then, within reach,
+            // before a nearer one (the header says why).
+            int32_t had_count = 0;
+            for (int i = 0; i < COPIES; i++) {
+                had_count += (c.had >> i) & 1;
+            }
+            bool by_rank = (rank != NO_RANK) && (had_count == c.walked);
+            bool rank_hit = false;
             for (int i = 0; i < COPIES; i++) {
                 if (!(c.had & (1u << i)) || (c.taken & (1u << i))) {
                     continue;
@@ -1206,9 +1230,11 @@ namespace {
                     still += (at[k] - there[k]) * (at[k] - there[k]);
                 }
                 float share = std::sqrt(std::fmin(d, still)) / ((stepped ? COPY_NEAR : COPY_NEW) * reach + 0.01f);
-                if ((share <= 1.0f) && ((best < 0) || (share < best_share))) {
+                bool ranked = by_rank && (was.rank == rank);
+                if ((share <= 1.0f) && !rank_hit && (ranked || (best < 0) || (share < best_share))) {
                     best = i;
                     best_share = share;
+                    rank_hit = ranked;
                 }
             }
             matched = best >= 0;
@@ -1235,6 +1261,7 @@ namespace {
                 c.now[best].place[k] = world ? place[k] : 0.0f;
             }
             c.now[best].world = world;
+            c.now[best].rank = rank;
             c.stepped |= (from >= 0) ? (1u << best) : 0u;
         }
         return best;
@@ -1761,6 +1788,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         return;
     }
     queued_model[place] = model;
+    queued_rank[place] = NO_RANK;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
         auto it = course_models.find(model);
         if (it == course_models.end()) {
@@ -1796,6 +1824,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = 0;
         return;
     }
+    queued_rank[place] = part_copies[part];
     part_copies[part]++;
     walk_parts_sum[walking] += ((uint32_t)part + 1u) * 2654435761u;
     walk_parts[walking]++;
@@ -2260,7 +2289,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
-        int32_t copy = copy_number(id, origin, world, world_at, frame);
+        int32_t copy = copy_number(id, origin, world, world_at,
+                                    is_loose(id) ? NO_RANK : queued_rank[place], frame);
         seemed_blink = copy_blinked;
         if (is_loose(id)) {
             // Kept as long as a walked part's copies, which have their walk's number.
@@ -2619,33 +2649,22 @@ namespace {
 }
 
 // Mario Party 1's Crane Game draws the claw's shadow on what lies under the claw as each of those parts again
-// (mp_model_again below), a decal with the shadow's texture projected on it from straight above: the green pipe through
-// a list of its own, its mesh. RT64 draws a decal where its depth is within a tolerance of what was drawn there: the
-// depth it changes across one of the N64's pixels, which is large on a face seen almost edge on. So the pipe's inner
-// walls and stem, under its rim and inside the stem 11 units under its face, drew the shadow through the faces in
-// front of them, in strips a fraction of the N64's pixel wide: dark lines down the pipe at a high resolution
-// (n64hub/mario-party-recomp#109, at 3840x2160), and nothing at the N64's own. The pipe's draw again is a test of
-// depth instead (the decal's render mode with Z_CMP's ZMODE_XLU, which RT64 draws where it is nearer than what was
-// drawn there), at a projection that puts it SHADOW_NEARER nearer: the game's own, but for its depth's column, so it
-// covers the pixels the pipe covers and lies just in front of the pipe's faces, and behind whatever is in front of
-// them. The projection's floats go in the display list, which branches past them; the projection is pushed, loaded
-// (gEXMatrixFloat), popped, and the render mode set back, after the pipe's list. The pipe's list is told by its
-// commands below, and its draw again by the render mode and projection it is drawn at, the last set before it.
+// (mp_model_again below), a decal with the shadow's texture projected on it from straight above. RT64 draws a decal
+// where its depth is within a tolerance of what was drawn there: the depth it changes across one of the N64's pixels,
+// which is large on a face seen almost edge on. So a part's faces seen so, behind another's, drew the shadow through
+// the faces in front of them, in strips a fraction of the N64's pixel wide: dark lines at a high resolution, and nothing
+// at the N64's own. The green pipe's inner walls and stem, under its rim and inside the stem 11 units under its face,
+// drew them down the pipe and inside it (n64hub/mario-party-recomp#109, at 3840x2160; #320, at 4096x2160), and a
+// character's parts across the character under the claw, a leg's through the shoe in front of it and an arm's through
+// the body (#320). Each part's draw again is a test of depth instead (the decal's render mode with Z_CMP's ZMODE_XLU,
+// which RT64 draws where it is nearer than what was drawn there), at a projection that puts it SHADOW_NEARER nearer:
+// the game's own, but for its depth's column, so it covers the pixels the part covers and lies just in front of the
+// part's faces, and behind whatever is in front of them. The projection's floats go in the display list, which
+// branches past them; the projection is pushed, loaded (gEXMatrixFloat), the part's lists called, the projection
+// popped, and the render mode set back. The draw again is told by the render mode and projection it is drawn at, the
+// last set before it: the shadow's pass sets them once, before its first part, and each part after it is drawn at the
+// ones its first part's draw found.
 namespace {
-    struct Words {
-        uint32_t offset;
-        uint32_t word0;
-        uint32_t word1;
-    };
-    // Its vertex loads, its end and its stem's triangles.
-    constexpr Words PIPE_SHADOW[] = {
-        { 0x000, 0x0101E03C, 0x01000000 }, { 0x038, 0x07242628, 0x0024282A }, { 0x040, 0x072A282C, 0x002A2C2E },
-        { 0x048, 0x07303234, 0x00303436 }, { 0x050, 0x07363438, 0x0036383A }, { 0x058, 0x0101D03A, 0x010001E0 },
-        { 0x070, 0x070C0E10, 0x000C1012 }, { 0x080, 0x071C1E20, 0x001C2022 }, { 0x0E0, 0x0101E03C, 0x010003B0 },
-        { 0x100, 0x0716181A, 0x00161A1C }, { 0x108, 0x071E2022, 0x001E2224 }, { 0x140, 0x01008010, 0x01000590 },
-        { 0x160, 0xDF000000, 0x00000000 },
-    };
-    constexpr uint32_t PIPE_SHADOW_BYTES = 0x168;
     // gbi.h's (F3DEX2's) commands, and render mode bits, the draw is made of (and its calls, above).
     constexpr uint32_t SET_RENDER_MODE_WORD = 0xE200001C;
     constexpr uint32_t G_MTX_PROJECTION_LOAD = 0xDA380007;
@@ -2660,47 +2679,58 @@ namespace {
     // float's steps there, and a tenth of the pipe's wall or less.
     constexpr float SHADOW_NEARER = 1.0f / 32768.0f;
     // How far back from the draw the render mode and projection are looked for: the shadow's pass sets its render mode
-    // 14 commands before its first part (the pipe), its projection 7.
+    // 14 commands before its first part, its projection 7.
     constexpr int SHADOW_REACH = 32;
-    // Commands the draw takes: gEXEnable, the render mode, the branch, the projection (8), its push, its load (2), the
-    // list, the pop and the render mode set back.
-    constexpr int SHADOW_COMMANDS = 17;
-    // The draw again's start (after mp_model_again's tag), and the display list's, for shadow_tested.
+    // Commands the draw takes before the part's lists: gEXEnable, the render mode, the branch, the projection (8), its
+    // push and its load (2); and after them: the pop and the render mode set back.
+    constexpr int SHADOW_BEFORE = 14;
+    constexpr int SHADOW_AFTER = 2;
+    // The most lists a part's draw again calls that are drawn so: the game's calls one.
+    constexpr int SHADOW_CALLS = 4;
+    // The draw again's start (after mp_model_again's tag), the display list's, and the game's frame, for shadow_tested.
     gpr again_from = 0;
     gpr again_list = 0;
     int32_t again_list_bytes = 0;
+    int32_t again_frame = 0;
+    // The render mode and projection the last part's draw was drawn at, where that draw ended, and in which frame.
+    uint32_t pass_mode = 0;
+    uint32_t pass_projection = 0;
+    uint32_t pass_end = 0;
+    int32_t pass_frame = 0;
+    bool passed = false;
 
-    bool pipe_shadow(uint8_t* rdram, uint32_t list) {
-        for (const Words& command : PIPE_SHADOW) {
-            gpr at = (gpr)(int32_t)(list + command.offset);
-            if (((uint32_t)MEM_W(0, at) != command.word0) || ((uint32_t)MEM_W(4, at) != command.word1)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // The pipe's draw again, from `from` to `at`, drawn as above after `at`: where it moves the list's next command to.
-    gpr shadow_tested(uint8_t* rdram, gpr from, gpr at, gpr list, int32_t list_bytes) {
+    // A part's draw again, from `from` to `at`, drawn as above after `at`: where it moves the list's next command to.
+    // Its calls are moved there, and what comes before the first of them (the part's gSPMatrix) left where it is; a
+    // draw with anything but calls after its first call is left a decal.
+    gpr shadow_tested(uint8_t* rdram, gpr from, gpr at, gpr list, int32_t list_bytes, int32_t frame) {
         uint32_t start = (uint32_t)from, end = (uint32_t)at;
-        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES) || ((uint32_t)list > start) ||
-            (((int32_t)(list + list_bytes - at) - SHADOW_COMMANDS * 8) < (list_bytes / 4))) {
+        if (!kseg0(start, 0) || (end <= start) || ((end - start) > PART_BYTES) || ((uint32_t)list > start)) {
             return at;
         }
-        gpr call = 0;
+        uint32_t calls[SHADOW_CALLS];
+        int count = 0;
         for (uint32_t c = start; c < end; c += 8) {
             uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
-            if ((word0 == G_DL) && kseg0(word1, PIPE_SHADOW_BYTES) && pipe_shadow(rdram, word1)) {
-                call = (gpr)(int32_t)c;
-                break;
+            if ((word0 == G_DL) && kseg0(word1, 8)) {
+                if (count == SHADOW_CALLS) {
+                    return at;
+                }
+                calls[count++] = c;
+            }
+            else if ((count > 0) && (word0 != NOOP)) {
+                return at;
             }
         }
-        if (call == 0) {
+        const int commands_count = SHADOW_BEFORE + count + SHADOW_AFTER;
+        if ((count == 0) || (((int32_t)(list + list_bytes - at) - commands_count * 8) < (list_bytes / 4))) {
             return at;
         }
+        // Looked for back to the last part's draw, in this frame's list, and taken from it where not set since.
+        const bool after_pass = passed && (pass_frame == frame) && (pass_end >= (uint32_t)list) && (pass_end <= start);
+        const uint32_t floor = after_pass ? pass_end : (uint32_t)list;
         uint32_t mode = 0, projection = 0;
         bool moded = false;
-        for (int i = 1; (i <= SHADOW_REACH) && ((start - 8 * i) >= (uint32_t)list) && (!moded || (projection == 0)); i++) {
+        for (int i = 1; (i <= SHADOW_REACH) && ((start - 8 * i) >= floor) && (!moded || (projection == 0)); i++) {
             gpr c = (gpr)(int32_t)(start - 8 * i);
             uint32_t word0 = (uint32_t)MEM_W(0, c), word1 = (uint32_t)MEM_W(4, c);
             if ((word0 == SET_RENDER_MODE_WORD) && !moded) {
@@ -2709,6 +2739,15 @@ namespace {
             }
             else if ((word0 == G_MTX_PROJECTION_LOAD) && (projection == 0)) {
                 projection = word1;
+            }
+        }
+        if (after_pass) {
+            if (!moded) {
+                mode = pass_mode;
+                moded = true;
+            }
+            if (projection == 0) {
+                projection = pass_projection;
             }
         }
         // The projection's address a physical one (segment 0), as RT64 reads it (24 bits).
@@ -2725,7 +2764,7 @@ namespace {
         for (int r = 0; r < 4; r++) {
             elements[r * 4 + 2] -= SHADOW_NEARER * elements[r * 4 + 3];
         }
-        GfxCommand commands[SHADOW_COMMANDS];
+        GfxCommand commands[SHADOW_BEFORE + SHADOW_CALLS + SHADOW_AFTER];
         gEXEnable(&commands[0]);
         commands[1].values.word0 = SET_RENDER_MODE_WORD;
         commands[1].values.word1 = (mode & ~ZMODE_MASK) | ZMODE_XLU;
@@ -2738,18 +2777,26 @@ namespace {
         }
         gEXPushProjectionMatrix(&commands[11]);
         gEXMatrixFloat(&commands[12], floats, PROJECTION_LOAD);
-        commands[14].values.word0 = G_DL;
-        commands[14].values.word1 = (uint32_t)MEM_W(4, call);
-        gEXPopProjectionMatrix(&commands[15]);
-        commands[16].values.word0 = SET_RENDER_MODE_WORD;
-        commands[16].values.word1 = mode;
-        MEM_W(0, call) = NOOP;
-        MEM_W(4, call) = NOOP;
-        for (const GfxCommand& command : commands) {
-            MEM_W(0, at) = command.values.word0;
-            MEM_W(4, at) = command.values.word1;
+        for (int i = 0; i < count; i++) {
+            gpr call = (gpr)(int32_t)calls[i];
+            commands[SHADOW_BEFORE + i].values.word0 = G_DL;
+            commands[SHADOW_BEFORE + i].values.word1 = (uint32_t)MEM_W(4, call);
+            MEM_W(0, call) = NOOP;
+            MEM_W(4, call) = NOOP;
+        }
+        gEXPopProjectionMatrix(&commands[SHADOW_BEFORE + count]);
+        commands[SHADOW_BEFORE + count + 1].values.word0 = SET_RENDER_MODE_WORD;
+        commands[SHADOW_BEFORE + count + 1].values.word1 = mode;
+        for (int i = 0; i < commands_count; i++) {
+            MEM_W(0, at) = commands[i].values.word0;
+            MEM_W(4, at) = commands[i].values.word1;
             at += 8;
         }
+        pass_mode = mode;
+        pass_projection = projection;
+        pass_end = (uint32_t)at;
+        pass_frame = frame;
+        passed = true;
         return at;
     }
 }
@@ -2767,6 +2814,12 @@ namespace {
 // modelview, pushed and popped around them, in the same place as the game's. The igloo's list is told by its vertex loads (segment-relative, as the
 // model loads them) and the banner's commands below.
 namespace {
+    // A command at an offset into a list, its two words.
+    struct Words {
+        uint32_t offset;
+        uint32_t word0;
+        uint32_t word1;
+    };
     // Each offset from the banner's first command, its gDPSetTextureImage (whose address is the model's).
     constexpr Words IGLOO_BANNER[] = {
         { 0x000, 0xFD100000, 0 },          { 0x068, 0x01010020, 0x010033D0 }, { 0x070, 0x07000204, 0x00000406 },
@@ -3013,11 +3066,12 @@ extern "C" gpr mp_model_again(uint8_t* rdram, gpr at, int32_t place, gpr mtx, in
     again_from = at;
     again_list = list;
     again_list_bytes = list_bytes;
+    again_frame = frame;
     return at;
 }
 
 extern "C" gpr mp_model_again_pop(uint8_t* rdram, gpr at) {
-    at = shadow_tested(rdram, again_from, at, again_list, again_list_bytes);
+    at = shadow_tested(rdram, again_from, at, again_list, again_list_bytes, again_frame);
     again_from = 0;
     if (!again_pushed) {
         return at;
