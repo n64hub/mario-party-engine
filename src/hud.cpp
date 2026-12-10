@@ -314,13 +314,18 @@
 //   pixels were put back on them, and the frames between, sliding from there, stood still or stepped back at each game
 //   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
 //   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
-//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on, as a rescaled one does (but for 4-bit colour indices,
-//   which read it), so RT64 pairs none of its rectangles with the frame before's and draws it where it now is. Mario
-//   Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as wide as the screen side by side,
-//   by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the game's frames it slid at twice
-//   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
-//   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
-//   forgets it, as does a call with a sprite of 0.
+//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on,
+//   as a rescaled one does (but for 4-bit colour indices, which read it), so RT64 pairs none of its rectangles with
+//   the frame before's and draws it where it now is; it is unpaired that way alone, not as a sprite whose strips lie
+//   otherwise (join_strips). Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as
+//   wide as the screen side by side, by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the
+//   game's frames it slid at twice the speed in every other one, and as it wrapped each copy jumped a screen's width,
+//   which RT64 slid across the screen in the frames between (patches/widescreen.c in that game). The game cuts the
+//   left copy at the screen's edge, its strips starting another texel each game frame, which took the other palette
+//   each time as strips laid otherwise: in every wrap its nudge's palette was 0, two in four, RT64 paired it with
+//   none of the frame before's, and it stood where the game put it while the right copy slid on, a dark line down the
+//   jungle between them (n64hub/mario-party-recomp#377). It holds until it is called again; mp_hud_reset forgets it,
+//   as does a call with a sprite of 0.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
@@ -1768,11 +1773,12 @@ namespace {
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), at another scale or with its strips
     // laid otherwise against each other, or a strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
     // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
-    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
+    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
+    // (recomp_hud_sprite_nudge) is unpaired by its nudge alone.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
                          uint64_t layout = 0) {
-        if ((key == 0) || (strips.size() < 2)) {
+        if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
         bool sprite = !placed && !laid;
