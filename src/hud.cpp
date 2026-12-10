@@ -144,6 +144,11 @@
 //   (G_EX_ASPECT_ADJUST): RT64 by itself would stretch the rectangles of one that covers the scissor's whole width,
 //   only its middle showing between the black at the window's sides and what stands on it no longer on it (Mario
 //   Party 2's Bumper Balloon Cars' sand under the cars).
+// - mp_hud_sprite_scale, from a game's hook just before mp_hud_sprite_start, the sprite's scale across. One drawn
+//   larger than its picture (a scale over 1) is never a picture behind the scene by its width: Mario Party 3's board
+//   title card (a picture 226 wide) overshoots to about 1.6 times its size as it bounces in, wider than the screen, and
+//   was stretched over the window for that game frame, wider by the window's aspect than the frames either side of it,
+//   and unpaired from them by the switch (#126). A game whose hook doesn't say has every sprite judged by its width.
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
@@ -714,6 +719,8 @@ namespace {
     // How wide the next sprite is on the screen, from mp_hud_sprite_width, and whether the one being drawn is a picture
     // as wide as the screen, with an aspect of its own until its end.
     float sprite_width = 0.0f;
+    // The next sprite's scale across, from mp_hud_sprite_scale: 0 where a game's hook doesn't say.
+    float sprite_scale = 0.0f;
     bool sprite_picture = false;
     // Whether a picture a game draws in its own code, from mp_hud_picture_start, is kept to 4:3 until its end.
     bool own_picture = false;
@@ -1435,6 +1442,10 @@ float mp_display_list::picture_short_half() {
 
 extern "C" void mp_hud_sprite_width(uint8_t* rdram, float width) {
     sprite_width = width;
+}
+
+extern "C" void mp_hud_sprite_scale(uint8_t* rdram, float scale) {
+    sprite_scale = scale;
 }
 
 extern "C" void mp_hud_sprite_at(uint8_t* rdram, float x, float y) {
@@ -2567,6 +2578,9 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
     sprite_width = 0.0f;
+    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone.
+    bool enlarged = sprite_scale > 1.0f;
+    sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
     float height = sprite_height;
@@ -2578,7 +2592,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_box = false;
     bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
-    sprite_picture = (width >= SCREEN_W) || box_picture || ((width == HALF) && (height >= SCREEN_H));
+    sprite_picture = ((width >= SCREEN_W) && !enlarged) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
     sprite_sides = false;
     picture_tint = 0;
