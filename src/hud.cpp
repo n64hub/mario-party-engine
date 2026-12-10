@@ -314,13 +314,19 @@
 //   pixels were put back on them, and the frames between, sliding from there, stood still or stepped back at each game
 //   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
 //   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
-//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on, as a rescaled one does (but for 4-bit colour indices,
-//   which read it), so RT64 pairs none of its rectangles with the frame before's and draws it where it now is. Mario
-//   Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as wide as the screen side by side,
-//   by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the game's frames it slid at twice
-//   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
-//   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
-//   forgets it, as does a call with a sprite of 0.
+//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on,
+//   as a rescaled one does (but for 4-bit colour indices, which read it), so RT64 pairs none of its rectangles with the
+//   frame before's and draws it where it now is. Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two
+//   copies of a picture as wide as the screen side by side, by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole
+//   pixels, so between the game's frames it slid at twice the speed in every other one, and as it wrapped each copy
+//   jumped a screen's width, which RT64 slid across the screen in the frames between (patches/widescreen.c in that
+//   game). Every second sprite nudged also has its tiles' mirror bit flipped for good where they have no mask, so two
+//   nudged together never look alike to RT64, whatever their palettes: the backdrop's left copy, cut off at x 0 a
+//   little more each game frame, is taken for the same picture moved only while no other rectangle of the frame
+//   before looks like it, and in every other wrap the two copies' palettes matched, so it was drawn unpaired where the
+//   game put it while the right copy slid on from where it was, half a pixel behind, and the black behind them showed
+//   between the two in the frames between the game's, a dark line down the jungle (n64hub/mario-party-recomp#377). It
+//   holds until it is called again; mp_hud_reset forgets it, as does a call with a sprite of 0.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
@@ -649,12 +655,14 @@ namespace {
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
     // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
-    // of its whole-pixel x its texels are drawn, whether it jumped since it was last drawn, and the palette its tiles
-    // take (0 or 1, the other each time it jumps).
+    // of its whole-pixel x its texels are drawn, whether it jumped since it was last drawn, the palette its tiles take
+    // (0 or 1, the other each time it jumps), and whether its tiles' mirror bit is flipped (every second sprite nudged,
+    // for good).
     struct Nudge {
         int32_t quarters;
         bool fresh;
         uint32_t palette;
+        bool mirror;
     };
 
     // By the sprite's address.
@@ -2193,9 +2201,10 @@ namespace {
 
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
-    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
-    // 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs none of its rectangles with the frame
-    // before's.
+    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite
+    // that jumped has its tiles take the other palette from now on, but for 4-bit colour indices, which read it (8-bit
+    // ones don't), so RT64 pairs none of its rectangles with the frame before's. Every second sprite nudged has its
+    // tiles' mirror bit flipped where it has no mask too (flip_mirror), so two sprites nudged together never look alike.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = nudges.find(sprite);
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -2212,8 +2221,14 @@ namespace {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
             uint32_t op = w0 >> 24;
-            if ((op == 0xF5) && (nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
-                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+            if (op == 0xF5) {
+                if ((nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
+                    w1 = (w1 & ~(0xFu << 20)) | (nudge.palette << 20);
+                }
+                if (nudge.mirror) {
+                    flip_mirror(w1);
+                }
+                MEM_W(i * 8 + 4, start) = (int32_t)w1;
                 continue;
             }
             if ((op != 0xE4) || (nudge.quarters == 0) || (i + 2 >= count) ||
@@ -2459,7 +2474,11 @@ extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
         nudges.clear();
         return;
     }
-    Nudge& nudge = nudges[sprite];
+    auto [found, added] = nudges.try_emplace(sprite, Nudge{});
+    Nudge& nudge = found->second;
+    if (added) {
+        nudge.mirror = ((nudges.size() % 2) == 0);
+    }
     nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
     nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
 }
