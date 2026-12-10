@@ -331,7 +331,31 @@
 //   0) has its mirror bit for s (or t) flipped in turn, game frame by game frame of a new scale: neither RT64 nor the
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
-//   frame rate while it zooms, as on the console, and is paired again once the scale holds.
+//   frame rate while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since
+//   drawn its zoom uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it.
+// - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
+//   a scene as texture rectangles in its own code and cuts those that reach past the screen's left or top edge at it,
+//   with the address of the display list's pointer it draws through and a key of the caller's (the function's
+//   address): each rectangle the game cut there is drawn uncut, as RT64's extended one (gEXTextureRectangle, three
+//   commands as the game's are, its edges signed), its edge as far past the screen's as the texels the game cut off
+//   it reach, from the texel it began at in the game frame before, or else 0. Its own in the frame before is the
+//   nearest drawn from the same texture and tile with the same texels at its lower right, which a cut at its upper left
+//   leaves as they were (within a texel and its corner's rounding); a call that drew nothing leaves the last's. The
+//   scissor cuts it where the game did, so the picture is the same. A rectangle the game cut has another texel at its
+//   cut edge in each game frame of a zoom, and RT64 pairs a rectangle at another scale only with one of the same texels
+//   at its corners: Mario Party 3's Vine With Me, zooming in on the winner on the goal ledge at the screen's right,
+//   draws its vines, leaves and ledges in some 250 rectangles, and the third of them the zoom pushed past the screen's
+//   left and top edges went unpaired, so the scene was kept unpaired whole (mp_hud_rescaled_start) and stepped at the
+//   game's frame rate. Uncut, each rectangle pairs with itself and grows smoothly with the rest in the frames between.
+//   A rectangle the game moved both edges of to 0 shows nothing, and is left as it is. A tile size the game sets just
+//   after loading its texels (gDPSetTileSize after gDPLoadTile) reaches down to the farthest row the game set the same
+//   to in any of these scenes in the last 120 calls that drew (some 2 seconds), as far as the texels loaded reach: Vine
+//   With Me draws its winner's banner and its row of tiles in strips loaded the same way in each game frame of the
+//   zoom, and sets a strip's lower edge a row higher in some than in others, and RT64 hashes a tile's texels to its
+//   lower edge and pairs a rectangle only with one of the same, so those strips went unpaired and stepped at the game's
+//   frame rate. A size the game sets a single row farther than that is held where it was: the row of tiles is sized a
+//   row farther in a few game frames of the zoom, rows it loaded but drew in no frame before, and that strip went
+//   unpaired in the first of them. The start sends a gEXEnable before the scene.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -438,6 +462,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -3552,6 +3577,213 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
     }
+}
+
+namespace {
+    // A texture rectangle of a scene the game cuts at the screen's left and top edges, as a game frame drew it: the
+    // texture it was drawn from (the last gDPSetTextureImage before it) and its tile, the texels at its lower right
+    // (10.5), which a cut at its upper left leaves as they were, its lower right (quarter pixels), and the texels it
+    // begins at uncut.
+    struct UncutRect {
+        uint32_t image;
+        uint32_t tile;
+        int32_t end_s, end_t;
+        int32_t lrx, lry;
+        int32_t s0, t0;
+    };
+
+    // A scene (mp_hud_uncut_start and mp_hud_uncut_end): where its commands start, and its rectangles in the last
+    // game frame whose call drew any.
+    struct Uncut {
+        gpr start;
+        std::vector<UncutRect> before;
+    };
+
+    // The farthest row (10.2) the game set a tile size (gDPSetTileSize) to just after loading its texels
+    // (gDPLoadTile), and the call of mp_hud_uncut_end that drew (uncut_calls) it was last set in.
+    struct UncutSize {
+        uint32_t lrt;
+        uint32_t seen;
+    };
+
+    // By the texture the texels were loaded from, the tile, and its other corners (uls, ult, lrs), in any scene.
+    std::map<std::array<uint32_t, 5>, UncutSize> uncut_sizes;
+
+    // The calls of mp_hud_uncut_end that drew.
+    uint32_t uncut_calls = 0;
+
+    // A tile size not set in so many calls that drew is forgotten: some 2 seconds of a game drawing two such scenes at
+    // 30 frames a second.
+    constexpr uint32_t UNCUT_SIZE_CALLS = 120;
+
+    // A texel row in a tile size's coordinates (10.2).
+    constexpr uint32_t SIZE_ROW = 4;
+
+    // By the caller's key.
+    std::unordered_map<uint32_t, Uncut> uncut;
+
+    // The most commands of a scene mp_hud_uncut_end looks at.
+    constexpr int UNCUT_COMMANDS = 16384;
+
+    // A rectangle's step (5.10) as it draws: in copy mode it steps 4 texels a pixel as the game writes it, for 1.
+    int32_t uncut_step(int32_t step) {
+        return (step == 4 * STEP_ONE) ? STEP_ONE : step;
+    }
+
+    // Where a rectangle cut at 0 begins uncut, in quarter pixels (0 or less), from the texel it shows at 0 (cut, 10.5)
+    // and the texel it begins at uncut: the game moved its edge to 0 and its texel by as many texels as it cut off
+    // (a quarter pixel is step / 128 of the texel's 32nds).
+    int32_t uncut_edge(int32_t cut, int32_t begins, int32_t step) {
+        return -(int32_t)std::lround((double)(cut - begins) * 128.0 / uncut_step(step));
+    }
+
+    // Moves the lower edge of each tile size of a scene's commands the game set just after loading its texels down to
+    // the farthest row the game set it to in the last UNCUT_SIZE_CALLS (the same texture, tile and other corners, in
+    // any scene), as far as the texels loaded reach: rows the game draws those texels with itself. One the game moves
+    // a single row farther than that is held where it was, so a strip it first sizes a row farther in a frame of the
+    // zoom pairs with the frame before's (a row it then leaves out); farther still is taken as the game's new size.
+    void steady_sizes(uint8_t* rdram, gpr start, int count) {
+        uncut_calls++;
+        for (auto it = uncut_sizes.begin(); it != uncut_sizes.end();) {
+            it = (uncut_calls - it->second.seen > UNCUT_SIZE_CALLS) ? uncut_sizes.erase(it) : std::next(it);
+        }
+        uint32_t image = 0;
+        bool loaded = false;
+        uint32_t load_ult = 0, load_lrt = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if (op == 0xFD) {
+                image = w1;
+                loaded = false;
+            } else if (op == 0xF4) {
+                loaded = true;
+                load_ult = w0 & 0xFFF;
+                load_lrt = w1 & 0xFFF;
+            } else if ((op == 0xF2) && loaded) {
+                loaded = false;
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (ult != load_ult) {
+                    continue;
+                }
+                UncutSize& size = uncut_sizes[{image, (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, ult, (w1 >> 12) & 0xFFF}];
+                bool held = (size.seen != 0) && (size.lrt <= load_lrt) &&
+                    ((lrt < size.lrt) || (lrt == size.lrt + SIZE_ROW));
+                if (held) {
+                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | size.lrt);
+                } else {
+                    size.lrt = lrt;
+                }
+                size.seen = uncut_calls;
+            }
+        }
+    }
+}
+
+extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    GfxCommand command;
+    gEXEnable(&command);
+    emit(rdram, gfx, &command, 1);
+    uncut[key].start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
+    auto found = uncut.find(key);
+    if (found == uncut.end()) {
+        return;
+    }
+    Uncut& scene = found->second;
+    gpr start = scene.start;
+    gpr end = (int32_t)MEM_W(0, gfx);
+    scene.start = 0;
+    // A call that drew nothing leaves the rectangles of the last that drew.
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > UNCUT_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    steady_sizes(rdram, start, count);
+    // The rectangles (gSPTextureRectangle: the command, then its texels and its steps in two halves) in order, each
+    // with the texture it was drawn from.
+    std::vector<std::pair<int, uint32_t>> rects;
+    uint32_t image = 0;
+    for (int i = 0; i + 2 < count; i++) {
+        uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
+        if (op == 0xFD) {
+            image = (uint32_t)MEM_W(i * 8 + 4, start);
+        } else if ((op == 0xE4) && (((uint32_t)MEM_W(i * 8 + 8, start) >> 24) == 0xE1) &&
+                   (((uint32_t)MEM_W(i * 8 + 16, start) >> 24) == 0xF1)) {
+            rects.push_back({i, image});
+            i += 2;
+        }
+    }
+    std::vector<UncutRect> drawn;
+    drawn.reserve(rects.size());
+    for (const auto& [i, image] : rects) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        uint32_t st = (uint32_t)MEM_W(i * 8 + 12, start);
+        uint32_t steps = (uint32_t)MEM_W(i * 8 + 20, start);
+        uint32_t tile = (w1 >> 24) & 7;
+        int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF), uly = (int32_t)(w1 & 0xFFF);
+        int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF), lry = (int32_t)(w0 & 0xFFF);
+        int32_t s = (int16_t)(st >> 16), t = (int16_t)(st & 0xFFFF);
+        int32_t dsdx = (int16_t)(steps >> 16), dtdy = (int16_t)(steps & 0xFFFF);
+        // One that shows nothing (the game puts both its edges at 0) is left as it is.
+        if ((lrx <= ulx) || (lry <= uly)) {
+            continue;
+        }
+        int32_t step_s = uncut_step(dsdx), step_t = uncut_step(dtdy);
+        int32_t end_s = s + (int32_t)(((int64_t)(lrx - ulx) * step_s) / 128);
+        int32_t end_t = t + (int32_t)(((int64_t)(lry - uly) * step_t) / 128);
+        const bool cut_s = (ulx == 0) && (dsdx > 0);
+        const bool cut_t = (uly == 0) && (dtdy > 0);
+        // Uncut it begins at the texels its own in the frame before began at, or at 0, and never past those it shows
+        // at 0. Its own: the nearest drawn from the same texture and tile with the same texels at its lower right,
+        // within a texel and the quarter pixels its corner was rounded to.
+        int32_t s0 = s, t0 = t;
+        if (cut_s || cut_t) {
+            const UncutRect* own = nullptr;
+            int32_t nearest = INT32_MAX;
+            const int32_t within_s = 32 + std::abs(step_s) / 64, within_t = 32 + std::abs(step_t) / 64;
+            for (const UncutRect& other : scene.before) {
+                if ((other.image != image) || (other.tile != tile) || (std::abs(other.end_s - end_s) > within_s) ||
+                    (std::abs(other.end_t - end_t) > within_t)) {
+                    continue;
+                }
+                int32_t off = std::abs(other.lrx - lrx) + std::abs(other.lry - lry);
+                if (off < nearest) {
+                    nearest = off;
+                    own = &other;
+                }
+            }
+            if (cut_s) {
+                s0 = std::min(s, (own != nullptr) ? own->s0 : 0);
+            }
+            if (cut_t) {
+                t0 = std::min(t, (own != nullptr) ? own->t0 : 0);
+            }
+        }
+        drawn.push_back({image, tile, end_s, end_t, lrx, lry, s0, t0});
+        // One that was not cut is left as the game drew it.
+        if ((s0 == s) && (t0 == t)) {
+            continue;
+        }
+        if (s0 != s) {
+            ulx = uncut_edge(s, s0, dsdx);
+        }
+        if (t0 != t) {
+            uly = uncut_edge(t, t0, dtdy);
+        }
+        GfxCommand commands[3];
+        gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx, uly, lrx, lry, tile, s0, t0, dsdx,
+                            dtdy);
+        for (int c = 0; c < 3; c++) {
+            MEM_W(i * 8 + c * 8, start) = (int32_t)commands[c].values.word0;
+            MEM_W(i * 8 + c * 8 + 4, start) = (int32_t)commands[c].values.word1;
+        }
+    }
+    scene.before = std::move(drawn);
 }
 
 namespace {
