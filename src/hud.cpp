@@ -316,6 +316,15 @@
 //   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
 //   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
 //   forgets it, as does a call with a sprite of 0.
+// - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
+//   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
+//   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
+//   sprite keeps its outline and the joins of its strips. It counts for that one draw (mp_hud_reset forgets one not
+//   drawn). For a game built with RT64's sub-pixel texture rectangles, which draws a rectangle at its quarter-pixel
+//   edges and its texture from its top: without either, a sprite the game bobs by a fraction of a pixel a frame stepped
+//   by whole ones and held still between, which at four or five times the console's height reads as a jitter. Mario
+//   Party's minigame roulette bobs its banner (the Lakitu figure, the sign it holds up and the sign's words) by up to 5
+//   pixels on a sine (patches/roulette_banner.c in that game).
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -643,6 +652,9 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Nudge> nudges;
+    // A sprite a game's patch places between whole pixels down, from recomp_hud_sprite_lower: how many quarter pixels
+    // below its whole-pixel y its texture rectangles are drawn the next time it is, by its address.
+    std::unordered_map<gpr, int32_t> lowered;
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
@@ -1366,6 +1378,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     }
     hand_read = -1;
     nudges.clear();
+    lowered.clear();
     own_sprites.clear();
     cursor_rows.clear();
     leap_unpairing = false;
@@ -2157,6 +2170,35 @@ namespace {
         }
     }
 
+    // The sprite's commands from start to *gfx moved down as recomp_hud_sprite_lower said for this draw: each texture
+    // rectangle's top and bottom edges (u10.2 both) that many quarter pixels.
+    void lower_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+        auto found = lowered.find(sprite);
+        if (found == lowered.end()) {
+            return;
+        }
+        int32_t quarters = found->second;
+        lowered.erase(found);
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((quarters == 0) || (start == 0) || (end <= start)) {
+            return;
+        }
+        int count = (end - start) / 8;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t op = w0 >> 24;
+            if ((op != 0xE4) && (op != 0xE5)) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t bottom = std::min<uint32_t>((w0 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
+            uint32_t top = std::min<uint32_t>((w1 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
+            MEM_W(i * 8, start) = (int32_t)((w0 & ~0xFFFu) | bottom);
+            MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | top);
+            i += 2;
+        }
+    }
+
     // The most commands of a sprite own_sprite, a tint or a leapt sprite's unpairing looks at.
     constexpr int MOVED_COMMANDS = 4096;
 
@@ -2357,6 +2399,16 @@ extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
     Nudge& nudge = nudges[sprite];
     nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
     nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
+}
+
+// recomp_hud_sprite_lower(sprite, quarters), a native the patches call: the sprite at sprite has its texture rectangles
+// drawn quarters (0 to 4) quarter pixels below where the game puts them, the next time it is drawn: see the header.
+extern "C" void recomp_hud_sprite_lower(uint8_t* rdram, recomp_context* ctx) {
+    gpr sprite = (gpr)(int32_t)ctx->r4;
+    if (sprite == 0) {
+        return;
+    }
+    lowered[sprite] = std::clamp((int32_t)ctx->r5, 0, 4);
 }
 
 namespace {
@@ -3391,6 +3443,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    lower_sprite(rdram, gfx, sprite_start, sprite_drawn);
     if (sprite_unpairing) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
