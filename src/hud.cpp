@@ -321,10 +321,12 @@
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
 //   sprite keeps its outline and the joins of its strips. It counts for that one draw (mp_hud_reset forgets one not
 //   drawn). For a game built with RT64's sub-pixel texture rectangles, which draws a rectangle at its quarter-pixel
-//   edges and its texture from its top: without either, a sprite the game bobs by a fraction of a pixel a frame stepped
-//   by whole ones and held still between, which at four or five times the console's height reads as a jitter. Mario
-//   Party's minigame roulette bobs its banner (the Lakitu figure, the sign it holds up and the sign's words) by up to 5
-//   pixels on a sine (patches/roulette_banner.c in that game).
+//   edges and its texture from its top; the sprite is drawn upscaled too (gEXForceUpscale2D, from mp_hud_sprite_start
+//   to its end), since RT64 samples a rectangle drawn a texel a pixel on the screen's grid of the console's pixels,
+//   wherever its edges are, and its picture still stepped a whole pixel at a time. Without these, a sprite the game
+//   bobs by a fraction of a pixel a frame stepped by whole ones and held still between, which at four or five times the
+//   console's height reads as a jitter. Mario Party's minigame roulette bobs its banner (the Lakitu figure, the sign it
+//   holds up and the sign's words) by up to 5 pixels on a sine (patches/roulette_banner.c in that game).
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -2171,17 +2173,18 @@ namespace {
     }
 
     // The sprite's commands from start to *gfx moved down as recomp_hud_sprite_lower said for this draw: each texture
-    // rectangle's top and bottom edges (u10.2 both) that many quarter pixels.
-    void lower_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+    // rectangle's top and bottom edges (u10.2 both) that many quarter pixels. Whether it was lowered for this draw (by
+    // 0 too), so drawn upscaled from its start.
+    bool lower_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = lowered.find(sprite);
         if (found == lowered.end()) {
-            return;
+            return false;
         }
         int32_t quarters = found->second;
         lowered.erase(found);
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((quarters == 0) || (start == 0) || (end <= start)) {
-            return;
+            return true;
         }
         int count = (end - start) / 8;
         for (int i = 0; i < count; i++) {
@@ -2197,6 +2200,7 @@ namespace {
             MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | top);
             i += 2;
         }
+        return true;
     }
 
     // The most commands of a sprite own_sprite, a tint or a leapt sprite's unpairing looks at.
@@ -2474,6 +2478,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
+    // A sprite lowered for this draw (recomp_hud_sprite_lower) is drawn upscaled, to its end: RT64 samples a texture
+    // rectangle drawn a texel a pixel (not upscaled) on the screen's grid of the console's pixels, wherever its
+    // quarter-pixel edges are, so its picture stepped a whole pixel at a time all the same.
+    if (lowered.count(sprite) != 0) {
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXForceUpscale2D(&commands[1], 1);
+        open_emit(rdram, gfx, commands, 2);
+    }
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
     sprite_leapt = false;
@@ -3443,7 +3456,11 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
-    lower_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    if (lower_sprite(rdram, gfx, sprite_start, sprite_drawn)) {
+        GfxCommand commands[1];
+        gEXForceUpscale2D(&commands[0], 0);
+        emit(rdram, gfx, commands, 1);
+    }
     if (sprite_unpairing) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
