@@ -106,9 +106,9 @@
 //   Village, showed a dark line across it at a row between two of its strips. Without joins its strips meet edge to
 //   edge in every game frame. They come back a game frame after it stops, where it stands still.
 //   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
-//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again, so RT64
-//   pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour indices,
-//   the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
+//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again,
+//   so RT64 pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour
+//   indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
 //   (mp_hud_rescaled_start below). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
 //   new scale, and so stepped at the game's rate as it grew or shrank: some of its strips had paired and others not,
 //   and Mario Party 3's speech bubble as it grows open in Chance Time (4-bit colour indices in 5 strips), its title
