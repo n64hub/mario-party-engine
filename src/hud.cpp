@@ -1773,11 +1773,12 @@ namespace {
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), at another scale or with its strips
     // laid otherwise against each other, or a strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
     // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
-    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
+    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
+    // (recomp_hud_sprite_nudge) is unpaired by its nudge alone.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
                          uint64_t layout = 0) {
-        if ((key == 0) || (strips.size() < 2)) {
+        if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
         bool sprite = !placed && !laid;
@@ -1979,10 +1980,7 @@ namespace {
                 std::fill(joins.begin(), joins.end(), 0);
                 any = false;
             }
-            // A nudged sprite is unpaired by its nudge alone (recomp_hud_sprite_nudge, see the header).
-            if (nudges.find(key) == nudges.end()) {
-                unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
-            }
+            unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
         }
         if (!any) {
             return;
