@@ -256,6 +256,14 @@
 //   nothing). mp_hud_wide_strips_picture_start does the same for a picture that fills the screen, and stretches it over
 //   the window in a picture wider than 4:3 until mp_hud_view_picture_end: Mario Party 2's Bowl Over draws its backdrop
 //   in strips short of the scissor's right edge, which RT64 by itself left 4:3 (func_80105EE4_140274_BowlOver).
+//   mp_hud_view_picture_tiled, from a game's hook just before mp_hud_view_picture_start, has the picture it starts, in
+//   a picture wider than 4:3, kept its own shape (G_EX_ASPECT_ADJUST) and repeated out to the window's sides: once
+//   its strips are joined, each of its texture rectangles is drawn again as far left and right as the picture is
+//   wide, as RT64's extended one (gEXTextureRectangle) where its own is drawn, as many times as reach the window's
+//   sides, all under a scissor out to them, so a picture of a pattern the screen's width goes on past 4:3 at its own
+//   size as it zooms. Stretched over the window instead, Mario Party 3's Bobbing Bow-loons' brick wall had its bricks
+//   as much wider as the window is, so the minigame was held at 4:3, black past the wall where its 3D towers and
+//   clouds went on. A picture that doesn't reach across the screen is left as it is.
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
@@ -3220,6 +3228,100 @@ namespace {
         return true;
     }
 
+    // The most copies of a picture tile_to_sides draws on each side: a window up to 12 times as wide as it is tall
+    // (FRONT_WIDE) needs 8 of one the screen's width.
+    constexpr int32_t TILES_MOST = 8;
+
+    // The commands from start to *gfx with each texture rectangle drawn again as far left and right as the whole
+    // picture's width, as many times as reach the window's sides, at its own size (see the header), all of them under
+    // a scissor out to the window's sides from top to bottom (quarter pixels). The rectangles are aligned by dx and dy
+    // (quarter pixels) back from where they are written (mp_hud_view_picture_start's gEXSetRectAlign), and each copy is
+    // RT64's extended one (gEXTextureRectangle), which that alignment doesn't move, drawn where its own is. Nothing is
+    // added for a picture that doesn't reach across the screen, or in a window no wider than it. Whether there was.
+    bool tile_to_sides(uint8_t* rdram, gpr gfx, gpr start, int32_t dx, int32_t dy, int32_t top, int32_t bottom) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS)) {
+            return false;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        auto is_rect = [&](int i) {
+            return ((commands[i].w0 >> 24) == G_TEXRECT) && (i + 2 < count) &&
+                   ((commands[i + 1].w0 >> 24) == G_RDPHALF_1) && ((commands[i + 2].w0 >> 24) == G_RDPHALF_2);
+        };
+        // The picture's left and right edges on the screen, as RT64 draws its rectangles: in copy mode (4 texels a
+        // pixel as the game writes it) a left edge on its whole pixel and a right one taking in the pixel it is on.
+        int32_t left = INT32_MAX, right = INT32_MIN;
+        for (int i = 0; i < count; i++) {
+            if (!is_rect(i)) {
+                continue;
+            }
+            bool copy = ((int16_t)(commands[i + 2].w1 >> 16) == 4 * STEP_ONE);
+            int32_t ulx = (commands[i].w1 >> 12) & 0xFFF;
+            int32_t lrx = (commands[i].w0 >> 12) & 0xFFF;
+            left = std::min(left, (copy ? (ulx & ~3) : ulx) - dx);
+            right = std::max(right, (copy ? ((lrx | 3) + 1) : lrx) - dx);
+            i += 2;
+        }
+        int32_t width = right - left;
+        if ((left > 0) || (right < QUARTER_W) || (width <= 0)) {
+            return false;
+        }
+        float half = SCREEN_H * 2.0f * picture_aspect();
+        int32_t on_left = std::clamp((int32_t)std::ceil((left - (HALF * 4 - half)) / width), 0, TILES_MOST);
+        int32_t on_right = std::clamp((int32_t)std::ceil((HALF * 4 + half - right) / width), 0, TILES_MOST);
+        if ((on_left == 0) && (on_right == 0)) {
+            return false;
+        }
+        std::vector<Command> out;
+        GfxCommand open[4];
+        gEXEnable(&open[0]);
+        gEXPushScissor(&open[1]);
+        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, top / 4,
+                      FRONT_WIDE + HALF, bottom / 4);
+        add(out, open, 4);
+        for (int i = 0; i < count; i++) {
+            out.push_back(commands[i]);
+            if (!is_rect(i)) {
+                continue;
+            }
+            out.push_back(commands[i + 1]);
+            out.push_back(commands[i + 2]);
+            const Command* rect = &commands[i];
+            i += 2;
+            int32_t lrx = ((rect[0].w0 >> 12) & 0xFFF) - dx;
+            int32_t lry = (rect[0].w0 & 0xFFF) - dy;
+            int32_t tile = (rect[0].w1 >> 24) & 0x7;
+            int32_t ulx = ((rect[0].w1 >> 12) & 0xFFF) - dx;
+            int32_t uly = (rect[0].w1 & 0xFFF) - dy;
+            int32_t s = (int16_t)(rect[1].w1 >> 16);
+            int32_t t = (int16_t)(rect[1].w1 & 0xFFFF);
+            int32_t dsdx = (int16_t)(rect[2].w1 >> 16);
+            int32_t dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            for (int32_t k = -on_left; k <= on_right; k++) {
+                if (k == 0) {
+                    continue;
+                }
+                GfxCommand tiled[3];
+                gEXTextureRectangle(tiled, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx + k * width, uly, lrx + k * width,
+                                    lry, tile, s, t, dsdx, dtdy);
+                add(out, tiled, 3);
+            }
+        }
+        GfxCommand close[1];
+        gEXPopScissor(&close[0]);
+        add(out, close, 1);
+        for (size_t i = 0; i < out.size(); i++) {
+            MEM_W((int32_t)(i * 8), start) = (int32_t)out[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), start) = (int32_t)out[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)(out.size() * 8));
+        return true;
+    }
+
     // Where the picture mp_hud_front_picture_start started is in the display list, 0 for none.
     gpr front_start = 0;
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
@@ -3352,6 +3454,19 @@ namespace {
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
     // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
     bool view_backdrop = false;
+    // Whether the next picture mp_hud_view_picture_start starts is tiled to the window's sides
+    // (mp_hud_view_picture_tiled), whether the one it started is, and how far back its rectangles are aligned (quarter
+    // pixels), for tile_to_sides.
+    bool view_tile_next = false;
+    bool view_tiled = false;
+    int32_t view_tile_dx = 0;
+    int32_t view_tile_dy = 0;
+}
+
+// The next picture mp_hud_view_picture_start starts, in a picture wider than 4:3, is repeated out to the window's sides
+// at its own size (see the header).
+extern "C" void mp_hud_view_picture_tiled(uint8_t* rdram) {
+    view_tile_next = true;
 }
 
 extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
@@ -3359,13 +3474,17 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_moved = 0;
     strips_key = 0;
     view_backdrop = true;
+    view_tiled = view_tile_next && !picture_4x3;
+    view_tile_next = false;
+    view_tile_dx = 0;
+    view_tile_dy = 0;
     // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
     // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
     // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
     // 4:3 till the zoom stopped with it the screen's size, then a window's width over 4:3's wider in one frame, cut
     // back to the 4:3 middle (its bricks 1.4 times as wide in a 1.9:1 window, their rows as high), and narrowed again
-    // as the closing zoomed in.
-    if (picture_4x3) {
+    // as the closing zoomed in. A tiled one keeps its own shape too, its copies beside it.
+    if (picture_4x3 || view_tiled) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
@@ -3403,6 +3522,8 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
         MEM_W(i * 4, viewport) = (int32_t)float_word(word_float(words[i]) + (float)moves[i]);
     }
     view_moved = viewport;
+    view_tile_dx = moved_right * 4;
+    view_tile_dy = moved_down * 4;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -moved_right * 4, -moved_down * 4,
@@ -3435,6 +3556,17 @@ extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, view_strips, strips_key, true, false, view_backdrop);
+    if (view_tiled && (view_strips != 0)) {
+        // From the top to the bottom of the scissor the picture's code wrote just before its strips (its bottom as far
+        // up as the viewport was moved down), or the screen's.
+        uint32_t word0 = (uint32_t)MEM_W(-8, view_strips);
+        uint32_t word1 = (uint32_t)MEM_W(-4, view_strips);
+        bool scissor = (word0 >> 24) == 0xED;
+        int32_t top = scissor ? (int32_t)(word0 & 0xFFF) : 0;
+        int32_t bottom = scissor ? (int32_t)(word1 & 0xFFF) - ((view_moved != 0) ? 4 * view_moves[3] : 0) : SCREEN_H * 4;
+        tile_to_sides(rdram, gfx, view_strips, view_tile_dx, view_tile_dy, top, bottom);
+    }
+    view_tiled = false;
     view_backdrop = false;
     view_strips = 0;
     strips_key = 0;
