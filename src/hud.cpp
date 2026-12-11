@@ -149,6 +149,9 @@
 //   title card (a picture 226 wide) overshoots to about 1.6 times its size as it bounces in, wider than the screen, and
 //   was stretched over the window for that game frame, wider by the window's aspect than the frames either side of it,
 //   and unpaired from them by the switch (#126). A game whose hook doesn't say has every sprite judged by its width.
+//   In a 4:3 picture its scale changes nothing: one as wide as the screen is kept to 4:3 as any other, since RT64
+//   would stretch it by itself (Mario Party 3's title logo, which zooms in from twice its size). One up to two pixels
+//   short of the screen is kept so there too, its rectangles rounding out to the scissor's whole width.
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
@@ -2578,8 +2581,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
     sprite_width = 0.0f;
-    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone.
-    bool enlarged = sprite_scale > 1.0f;
+    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone. A 4:3
+    // picture keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
+    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f);
+    float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
@@ -2592,7 +2597,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_box = false;
     bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
-    sprite_picture = ((width >= SCREEN_W) && !enlarged) || box_picture || ((width == HALF) && (height >= SCREEN_H));
+    sprite_picture = ((width >= screen_wide) && !enlarged) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
     sprite_sides = false;
     picture_tint = 0;
