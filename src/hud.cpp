@@ -344,8 +344,22 @@
 //   left copy at the screen's edge, its strips starting another texel each game frame, which took the other palette
 //   each time as strips laid otherwise: in every wrap its nudge's palette was 0, two in four, RT64 paired it with
 //   none of the frame before's, and it stood where the game put it while the right copy slid on, a dark line down the
-//   jungle between them (n64hub/mario-party-recomp#377). It holds until it is called again; mp_hud_reset forgets it,
-//   as does a call with a sprite of 0.
+//   jungle between them (n64hub/mario-party-recomp#377). Nor is a nudged sprite's picture widened to the screen's side
+//   it stops up to 8 pixels short of (picture_to_sides), which the other copy covers: as the backdrop wrapped, the right
+//   copy, coming within 8 pixels of the left edge, was drawn on to it over the left copy, and then the left copy, cut by
+//   the game at x 0, was drawn on to x 320 for the six game frames it ended 1 to 7 short of it, standing still over the
+//   right copy, then stepped back 9 to where the game put it. In the frames between, where RT64 paired one copy and not
+//   the other, the frame's black showed between them for two of the window's frames (n64hub/mario-party-recomp#377
+//   again). A rectangle of a nudged sprite the game cut at x 0, its texcoord there as far into the picture as it cut,
+//   is drawn uncut, its left edge that far past the screen's, as RT64's extended rectangle (gEXTextureRectangle, after
+//   a gEXEnable at the sprite's start), as Vine With Me's are (mp_hud_uncut_start): RT64 pairs a rectangle that
+//   changed its width only where its held edge's texel moved as far as its other edge, within a quarter pixel, and the
+//   nudge moved the texel by its quarter pixels too, half a pixel more or less in every frame of a scroll of 1.5. So as
+//   the left copy narrowed to the last few pixels of its picture, RT64 paired it with none of the frame before's and
+//   drew it where the game put it while the right copy slid on: the black between them, up to 9 pixels wide at the
+//   left edge, for five of the window's frames (n64hub/mario-party-recomp#377 once more). Uncut, it is as wide in
+//   every game frame, and RT64 slides it as it slides the right copy. It holds until it is called again; mp_hud_reset
+//   forgets it, as does a call with a sprite of 0.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
@@ -357,6 +371,14 @@
 //   bobs by a fraction of a pixel a frame stepped by whole ones and held still between, which at four or five times the
 //   console's height reads as a jitter. Mario Party's minigame roulette bobs its banner (the Lakitu figure, the sign it
 //   holds up and the sign's words) by up to 5 pixels on a sine (patches/roulette_banner.c in that game).
+// - recomp_hud_sprite_zoom, from a game's patch that zooms the picture behind a scene about the screen's centre until
+//   it reaches the window's sides, with a sprite drawn over that picture and the same zoom (1 or less for none): each
+//   time it is drawn, its texture rectangles are zoomed as zoom_to_sides zooms a picture's (below), under a scissor out
+//   to the window's sides, a scissor of the screen's whole width the game sets for it widened to the window's, and
+//   nothing else this file does to a sprite is done to it. It holds until it is called again; mp_hud_reset forgets it,
+//   as does a call with a sprite of 0. Mario Party's party ending on Wario's Battle Canyon draws the stage as five
+//   opaque sprites over its map, which is zoomed to the window's sides (patches/background.c in that game): unzoomed,
+//   they stood as a stepped 4:3 box of the same sky and canyon at a smaller size, with hard seams around it.
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -687,6 +709,10 @@ namespace {
     // A sprite a game's patch places between whole pixels down, from recomp_hud_sprite_lower: how many quarter pixels
     // below its whole-pixel y its texture rectangles are drawn the next time it is, by its address.
     std::unordered_map<gpr, int32_t> lowered;
+    // A sprite a game's patch zooms with the picture behind it, from recomp_hud_sprite_zoom: its zoom, by its address.
+    std::unordered_map<gpr, float> zooms;
+    // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
+    float sprite_zoom = 0.0f;
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
@@ -1413,6 +1439,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     hand_read = -1;
     nudges.clear();
     lowered.clear();
+    zooms.clear();
     own_sprites.clear();
     cursor_rows.clear();
     leap_unpairing = false;
@@ -2152,7 +2179,9 @@ namespace {
     // over it. One from one side of the screen whose strips stop up to 8 pixels short of the other has the strips at
     // that end go on to it, their texture coordinates stepping as much less a pixel as they now cover more pixels, so
     // they draw the same columns of the picture, none past them. The strips at that end must cover the picture's whole
-    // height, as the strips across it of a picture drawn in rows do.
+    // height, as the strips across it of a picture drawn in rows do. A nudged sprite (recomp_hud_sprite_nudge) isn't
+    // passed here: it is one of two copies side by side that meet across the screen between them, and one that came
+    // within 8 pixels of a side was widened over the other there, its edge then jumping back as far once it went past.
     void picture_to_sides(uint8_t* rdram, gpr start, gpr end) {
         constexpr int RIGHT = SCREEN_W * 4;
         constexpr int SHORT = 8 * 4;
@@ -2225,9 +2254,9 @@ namespace {
 
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
-    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
-    // 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs none of its rectangles with the frame
-    // before's.
+    // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles take
+    // the other palette from now on, but for 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs
+    // none of its rectangles with the frame before's.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = nudges.find(sprite);
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -2248,7 +2277,7 @@ namespace {
                 MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
                 continue;
             }
-            if ((op != 0xE4) || (nudge.quarters == 0) || (i + 2 >= count) ||
+            if ((op != 0xE4) || (i + 2 >= count) ||
                 (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
                 (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
                 continue;
@@ -2256,6 +2285,31 @@ namespace {
             uint32_t coords = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
             int32_t s = (int16_t)(coords >> 16);
             int32_t dsdx = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) >> 16);
+            int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF);
+            int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF);
+            // One the game cut at x 0, its texel there as far in as it cut, is drawn uncut from its picture's first
+            // texel, its edge as far past the screen's as that (whole pixels, the game's cut), as RT64's extended
+            // rectangle, whose edges are signed: the same width in every game frame, which RT64 pairs as it pairs the
+            // other copy, moving both its edges, rather than one whose left edge holds and whose texels move by the
+            // nudge's quarter pixels besides its other edge's whole ones, which it paired only while it was 4 times
+            // wider than it moved, and then drew where the game put it while the other copy slid (see the header).
+            if ((ulx == 0) && (lrx > 0) && (s > 0) && (dsdx > 0)) {
+                int32_t cut = (int32_t)std::lround((double)s * 128.0 / dsdx);
+                if (cut > 0) {
+                    uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
+                    int32_t s0 = s - cut * dsdx / 128 - nudge.quarters * dsdx / 128;
+                    GfxCommand commands[3];
+                    gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -cut,
+                                        (int32_t)(w1 & 0xFFF), lrx, (int32_t)(w0 & 0xFFF), (w1 >> 24) & 7, s0,
+                                        (int16_t)(coords & 0xFFFF), dsdx, (int16_t)(steps & 0xFFFF));
+                    for (int c = 0; c < 3; c++) {
+                        MEM_W((i + c) * 8, start) = (int32_t)commands[c].values.word0;
+                        MEM_W((i + c) * 8 + 4, start) = (int32_t)commands[c].values.word1;
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
             // s10.5 by s5.10 a pixel, a quarter of one: 128 times less.
             s -= nudge.quarters * dsdx / 128;
             MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
@@ -2518,6 +2572,26 @@ extern "C" void recomp_hud_sprite_lower(uint8_t* rdram, recomp_context* ctx) {
     lowered[sprite] = std::clamp((int32_t)ctx->r5, 0, 4);
 }
 
+// recomp_hud_sprite_zoom(sprite, zoom), a native the patches call, its float in a1 (o32's place for a float after a
+// pointer): the sprite at sprite has its texture rectangles zoomed about the screen's centre by zoom each time it is
+// drawn, none for 1 or less: see the header. A sprite of 0 forgets every sprite's.
+extern "C" void recomp_hud_sprite_zoom(uint8_t* rdram, recomp_context* ctx) {
+    gpr sprite = (gpr)(int32_t)ctx->r4;
+    union {
+        uint32_t u;
+        float f;
+    } zoom_bits;
+    zoom_bits.u = (uint32_t)ctx->r5;
+    float zoom = zoom_bits.f;
+    if (sprite == 0) {
+        zooms.clear();
+    } else if (zoom > 1.0f) {
+        zooms[sprite] = zoom;
+    } else {
+        zooms.erase(sprite);
+    }
+}
+
 namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
@@ -2573,13 +2647,13 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
 
 // mp_hud_sprite_scissor(rdram, at): the game's own scissor for the sprite being drawn (its group's clip rectangle) is
 // the command at at, which the game's code has written there after mp_hud_sprite_start: for a reaching sprite whose
-// scissor is the screen's whole width, a scissor of the whole window (scissor_whole_window) is written after it, as
-// reach_start's own is, and the place after those returned. Aligned to the window's edges (reach_start's
-// scissor_to_window), the game's own stopped at the HUD's aspect's edges: Mario's Puzzle Party's large sky cloud, in a
-// 4096x2160 window, ended in a straight cut at 16:9's left edge, the sky going on past it. A narrower scissor, a clip
-// the game meant, is kept as it is.
+// scissor is the screen's whole width, or a zoomed one's (recomp_hud_sprite_zoom), a scissor of the whole window
+// (scissor_whole_window) is written after it, as reach_start's own is, and the place after those returned. Aligned to
+// the window's edges (reach_start's scissor_to_window), the game's own stopped at the HUD's aspect's edges: Mario's
+// Puzzle Party's large sky cloud, in a 4096x2160 window, ended in a straight cut at 16:9's left edge, the sky going on
+// past it. A narrower scissor, a clip the game meant, is kept as it is.
 extern "C" gpr mp_hud_sprite_scissor(uint8_t* rdram, gpr at) {
-    if (!sprite_reaching || sprite_clipped) {
+    if ((sprite_zoom <= 1.0f) && (!sprite_reaching || sprite_clipped)) {
         return at;
     }
     const uint32_t word0 = (uint32_t)MEM_W(0, at);
@@ -2616,6 +2690,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         gEXEnable(&commands[0]);
         gEXForceUpscale2D(&commands[1], 1);
         open_emit(rdram, gfx, commands, 2);
+    } else if (nudges.count(sprite) != 0) {
+        // A nudged one may have a rectangle the game cut at x 0 drawn uncut, as RT64's extended one (nudge_sprite).
+        GfxCommand commands[1];
+        gEXEnable(&commands[0]);
+        open_emit(rdram, gfx, commands, 1);
     }
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
@@ -2656,6 +2735,13 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     int32_t texel_bytes = sprite_texel_bytes;
     sprite_texels = 0;
     sprite_texel_bytes = 0;
+    // One zoomed with the picture behind it (recomp_hud_sprite_zoom) is zoomed at its end, and nothing else.
+    auto zoom = zooms.find(sprite);
+    sprite_zoom = (zoom != zooms.end()) ? zoom->second : 0.0f;
+    if (sprite_zoom > 1.0f) {
+        sprite_picture = false;
+        return;
+    }
     Window* window = nullptr;
     if (!picture_4x3 && (group_slots > 0)) {
         // A picture of one colour (a window's tint) makes its group a window: only the tint is stretched over the
@@ -2990,6 +3076,9 @@ static void turned_end(uint8_t* rdram, gpr gfx) {
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
 // texture rectangles (rects, not 0) or not.
 extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
+    if (sprite_zoom > 1.0f) {
+        return;
+    }
     turned_start(rdram, gfx, (float)(int16_t)MEM_H(0, x), (float)(int16_t)MEM_H(SPRITE_Y - SPRITE_X, x), rects);
     if (sprite_picture && sprite_boxed && (rects == 0) && !picture_4x3) {
         widen_picture(rdram, x);
@@ -3006,6 +3095,9 @@ extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rect
 
 // mp_hud_sprite_reach_float(gfx, x, rects): mp_hud_sprite_reach for a game whose sprite has its x as a float at x.
 extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
+    if (sprite_zoom > 1.0f) {
+        return;
+    }
     union {
         uint32_t u;
         float f;
@@ -3032,8 +3124,8 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
 // float at y, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header. After
 // mp_hud_sprite_reach_float, whose x it keeps.
 extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float height, int32_t rects) {
-    if ((rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar || sprite_clipped ||
-        sprite_turned || !(height > 0.0f) || (height > (float)SCREEN_H)) {
+    if ((sprite_zoom > 1.0f) || (rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar ||
+        sprite_clipped || sprite_turned || !(height > 0.0f) || (height > (float)SCREEN_H)) {
         return;
     }
     union {
@@ -3203,13 +3295,13 @@ namespace {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
     }
 
-    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre until the screen's
-    // width reaches the window's (see the header): its edges as far from the centre as zoom times as far, its texture
-    // stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that met still
-    // meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there was one.
-    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start) {
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom, a picture's
+    // until the screen's width reaches the window's (see the header): its edges as far from the centre as zoom times as
+    // far, its texture stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that
+    // met still meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there
+    // was one.
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom) {
         gpr end = (int32_t)MEM_W(0, gfx);
-        float zoom = picture_aspect() * 0.75f;
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
             return false;
         }
@@ -3391,7 +3483,7 @@ extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
-    zoom_to_sides(rdram, gfx, start);
+    zoom_to_sides(rdram, gfx, start, picture_aspect() * 0.75f);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -3723,6 +3815,14 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 }
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
+    if (sprite_zoom > 1.0f) {
+        zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom);
+        sprite_zoom = 0.0f;
+        sprite_open_gfx = 0;
+        sprite_start = 0;
+        sprite_drawn = 0;
+        return;
+    }
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
     sprite_open_gfx = 0;
@@ -3751,6 +3851,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_step_moved = false;
     lift_end(rdram, gfx);
     gpr drawn_from = sprite_start;
+    const bool drawn_nudged = nudges.find(sprite_drawn) != nudges.end();
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -3810,7 +3911,9 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             picture_tint = 0;
         } else {
             picture_to_bottom(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
-            picture_to_sides(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
+            if (!drawn_nudged) {
+                picture_to_sides(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
+            }
         }
         if (sprite_front) {
             sprite_front = false;
