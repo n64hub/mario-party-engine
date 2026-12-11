@@ -1,0 +1,18 @@
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const [,, repo, rev, out] = process.argv;
+let s = execFileSync('git', ['-C', repo, 'show', rev + ':src/model_ids.cpp'], { encoding: 'utf8', maxBuffer: 1e8 }).split('\r\n').join('\n');
+const rep = (a, b) => { if (s.split(a).length !== 2) throw new Error('not once: ' + a); s = s.replace(a, () => b); };
+rep('#include <cmath>\n', '#include <cmath>\n#include <cstdio>\n#include <cstdlib>\n');
+rep('static gpr wrap_tag(', 'static int dbg_mode() { static int m = getenv("MP_WRAP_MODE") ? atoi(getenv("MP_WRAP_MODE")) : 0; return m; }\nstatic bool dbg_log() { static bool m = getenv("MP_WRAP_LOG") != nullptr; return m; }\nstatic gpr wrap_tag(');
+rep('    here.wrap_id = 0;\n    float step[3]', '    here.wrap_id = 0;\n    if (dbg_mode() == 1) { return at; }\n    float step[3]');
+if (s.includes("if (put_back && kept && (here.jumped != STILL)")) rep('    if (put_back && kept && (here.jumped != STILL)', '    if ((dbg_mode() != 3) && put_back && kept && (here.jumped != STILL)');
+rep('    if ((index < 0) || !room) {\n        return at;\n    }\n', '    if ((index < 0) || !room) {\n        return at;\n    }\n    if (dbg_mode() == 2) { return at; }\n');
+const m = fs.readFileSync(process.env.DBG, 'utf8').split('\r\n').join('\n');
+const a = m.indexOf('    if (dbg_log()) {'), b = m.indexOf('    GfxCommand enable;', a);
+const at = s.indexOf('    GfxCommand enable;', s.indexOf('kept && paired && !here.own, steady, was_step, frame'));
+if (a < 0 || b < 0 || at < 0) throw new Error('log spot');
+s = s.slice(0, at) + m.slice(a, b) + s.slice(at);
+if (!s.includes('mp_model_queued_at')) s += '\nextern "C" void mp_model_queued_at(uint8_t*, int32_t, gpr) {}\n';
+if (!s.includes('mp_model_scrolled')) s += '\nextern "C" void mp_model_scrolled(uint8_t*, int32_t, int32_t, int32_t) {}\n';
+fs.writeFileSync(out, s.split('\n').join('\r\n'));

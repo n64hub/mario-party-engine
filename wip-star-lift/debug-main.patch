@@ -1,0 +1,71 @@
+diff --git a/src/model_ids.cpp b/src/model_ids.cpp
+index 63b0df1..2ed7b1d 100644
+--- a/src/model_ids.cpp
++++ b/src/model_ids.cpp
+@@ -485,6 +485,8 @@
+ // in.
+ 
+ #include <algorithm>
++#include <cstdio>
++#include <cstdlib>
+ #include <cmath>
+ #include <cstring>
+ #include <unordered_map>
+@@ -2191,9 +2193,19 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
+ // was drawn in the three frames before, stepping evenly, `was_step` its step of the frame before then. Nothing where
+ // the list hasn't room. And never from the stand-in where the part was put back as another part of its model's copy
+ // jumped another way (the header says why).
++static int dbg_mode() { static int m = getenv("MP_WRAP_MODE") ? atoi(getenv("MP_WRAP_MODE")) : 0; return m; }
++// MP_WRAP_FORCE=<model hex, or all>: a stand-in for its parts in the lift scene, moved (0, 0.4, 22).
++static uint32_t dbg_model = 0, dbg_overlay = 0;
++static bool dbg_force() {
++    static const char* e = getenv("MP_WRAP_FORCE");
++    static uint32_t m = (e && strcmp(e, "all")) ? (uint32_t)strtoul(e, nullptr, 16) : 0;
++    return e && (dbg_overlay == 0x78) && (!m || (m == dbg_model));
++}
++static bool dbg_log() { static bool m = getenv("MP_WRAP_LOG") != nullptr; return m; }
+ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bool steady, const float was_step[3],
+                     int32_t frame, gpr list, int32_t list_bytes) {
+     here.wrap_id = 0;
++    if (dbg_mode() == 1) { return at; }
+     float step[3] = {};
+     float back[3] = {};
+     float along = 0.0f;
+@@ -2326,12 +2338,17 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
+     }
+     // Put back and not drawn from its stand-in: put at its new place however its camera turned or moved, unless its
+     // model's copy swung (the header says why).
+-    if (put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
++    if ((dbg_mode() != 3) && put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
+         here.jumped = PUT_BACK;
+     }
++    if ((index < 0) && (free >= 0) && dbg_force()) {
++        index = free;
++        wraps[index] = Wrap{ here.id, { 0.0f, 0.4f, 22.0f }, frame, frame - 2, frame, false };
++    }
+     if ((index < 0) || !room) {
+         return at;
+     }
++    if (dbg_mode() == 2) { return at; }
+     Wrap& w = wraps[index];
+     float elements[16];
+     for (int i = 0; i < 16; i++) {
+@@ -2711,8 +2728,18 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
+     here.keep = keep;
+     const bool kept = drawn_kept(here, camera);
+     if (!here.course) {
++        dbg_model = (uint32_t)queued_model[place];
++        dbg_overlay = MEM_W(0, (gpr)(int32_t)0x800CE200);
+         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
+     }
++    if (dbg_log()) {
++        uint32_t ovl = MEM_W(0, (gpr)(int32_t)0x800CE200);
++        int wi = -1;
++        for (int i = 0; i < WRAPS; i++) if (wraps[i].id == id && wraps[i].seen == frame) wi = i;
++        fprintf(stderr, "WT f%d o%02X id%08X m%08X kept%d paired%d own%d steady%d cam%d j%d jb%d wrap%d wid%08X at(%.1f %.1f %.1f) was(%.1f %.1f %.1f) ws(%.1f %.1f %.1f)\n",
++            frame, ovl, id, (uint32_t)queued_model[place], kept, paired, here.own, steady, turning_camera[camera], here.jumped, jumped, wi, here.wrap_id,
++            origin[0], origin[1], origin[2], here.was[0], here.was[1], here.was[2], was_step[0], was_step[1], was_step[2]);
++    }
+     GfxCommand enable;
+     gEXEnable(&enable);
+     MEM_W(0, at) = enable.values.word0;
