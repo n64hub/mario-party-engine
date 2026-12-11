@@ -301,12 +301,16 @@
 //   game puts it and cut off at the window's edges: Shell Game's coins, poured from past the screen's top-left corner
 //   into the player, were cut off at 4:3's left edge, and those wholly past it not drawn. Only one that reaches past
 //   4:3's edges (by its x from mp_hud_sprite_at or mp_hud_sprite_reach, and its width), since each one drawn this way
-//   adds up to 16 commands to the game's display list: every one in the middle drawn so ran a board's list (4,096
+//   adds up to 18 commands to the game's display list: every one in the middle drawn so ran a board's list (4,096
 //   commands in Mario Party) past its end into the game's heap as the minigame roulette came up, and crashed it.
 //   One that did reaches once more in the game frame after it is back inside 4:3, since RT64 draws the frames between
 //   two game frames under the later one's scissor (Mini-Game Land's apples, turning back in past 4:3's edge with the
 //   camera, were cut off at it in those). Its scissor is placed from the screen's centre, not aligned to the window's
 //   edges, which RT64 puts at the HUD's aspect (16:9 by default): in a window wider still, they were cut off there.
+//   The game's own scissor for the sprite (its group's clip rectangle), which a game's code writes after
+//   mp_hud_sprite_start, is still aligned to the window's edges: mp_hud_sprite_scissor, from a game's hook just after
+//   it, writes one of the whole window after it when it is the screen's whole width (Mario's Puzzle Party's large sky
+//   cloud was cut off at 16:9's left edge in a 4096x2160 window).
 //   A sprite drawn through a matrix (two triangles: turned, or flipped, rects 0 to mp_hud_sprite_reach and
 //   mp_hud_sprite_reach_float, whose y is the s16 or float after its x) is grouped under an ID of its own
 //   (gEXMatrixGroup) until mp_hud_sprite_end, from the sprite's address, so RT64 pairs it only with itself in the frame
@@ -2553,6 +2557,33 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
     scissor_to_window(&commands[1]);
     scissor_whole_window(&commands[4]);
     open_emit(rdram, gfx, commands, 6);
+}
+
+// mp_hud_sprite_scissor(rdram, at): the game's own scissor for the sprite being drawn (its group's clip rectangle) is
+// the command at at, which the game's code has written there after mp_hud_sprite_start: for a reaching sprite whose
+// scissor is the screen's whole width, a scissor of the whole window (scissor_whole_window) is written after it, as
+// reach_start's own is, and the place after those returned. Aligned to the window's edges (reach_start's
+// scissor_to_window), the game's own stopped at the HUD's aspect's edges: Mario's Puzzle Party's large sky cloud, in a
+// 4096x2160 window, ended in a straight cut at 16:9's left edge, the sky going on past it. A narrower scissor, a clip
+// the game meant, is kept as it is.
+extern "C" gpr mp_hud_sprite_scissor(uint8_t* rdram, gpr at) {
+    if (!sprite_reaching || sprite_clipped) {
+        return at;
+    }
+    const uint32_t word0 = (uint32_t)MEM_W(0, at);
+    const uint32_t word1 = (uint32_t)MEM_W(4, at);
+    const int32_t left = (int32_t)((word0 >> 12) & 0xFFF);
+    const int32_t right = (int32_t)((word1 >> 12) & 0xFFF);
+    if (((word0 >> 24) != G_SETSCISSOR) || (left > 0) || (right < SCREEN_W * 4)) {
+        return at;
+    }
+    GfxCommand commands[2];
+    scissor_whole_window(commands);
+    for (int i = 0; i < 2; i++) {
+        MEM_W(8 + i * 8, at) = commands[i].values.word0;
+        MEM_W(12 + i * 8, at) = commands[i].values.word1;
+    }
+    return at + 16;
 }
 
 // Whether a sprite at x, as wide as width, reaches past 4:3's edges: anywhere from x less its width to x plus it, so
