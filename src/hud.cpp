@@ -344,7 +344,13 @@
 //   left copy at the screen's edge, its strips starting another texel each game frame, which took the other palette
 //   each time as strips laid otherwise: in every wrap its nudge's palette was 0, two in four, RT64 paired it with
 //   none of the frame before's, and it stood where the game put it while the right copy slid on, a dark line down the
-//   jungle between them (n64hub/mario-party-recomp#377). It holds until it is called again; mp_hud_reset forgets it,
+//   jungle between them (n64hub/mario-party-recomp#377). Nor is a nudged sprite's picture widened to the screen's side
+//   it stops up to 8 pixels short of (picture_to_sides), which the other copy covers: as the backdrop wrapped, the right
+//   copy, coming within 8 pixels of the left edge, was drawn on to it over the left copy, and then the left copy, cut by
+//   the game at x 0, was drawn on to x 320 for the six game frames it ended 1 to 7 short of it, standing still over the
+//   right copy, then stepped back 9 to where the game put it. In the frames between, where RT64 paired one copy and not
+//   the other, the frame's black showed between them for two of the window's frames (n64hub/mario-party-recomp#377
+//   again). It holds until it is called again; mp_hud_reset forgets it,
 //   as does a call with a sprite of 0.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
@@ -2152,7 +2158,9 @@ namespace {
     // over it. One from one side of the screen whose strips stop up to 8 pixels short of the other has the strips at
     // that end go on to it, their texture coordinates stepping as much less a pixel as they now cover more pixels, so
     // they draw the same columns of the picture, none past them. The strips at that end must cover the picture's whole
-    // height, as the strips across it of a picture drawn in rows do.
+    // height, as the strips across it of a picture drawn in rows do. A nudged sprite (recomp_hud_sprite_nudge) isn't
+    // passed here: it is one of two copies side by side that meet across the screen between them, and one that came
+    // within 8 pixels of a side was widened over the other there, its edge then jumping back as far once it went past.
     void picture_to_sides(uint8_t* rdram, gpr start, gpr end) {
         constexpr int RIGHT = SCREEN_W * 4;
         constexpr int SHORT = 8 * 4;
@@ -3739,6 +3747,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_step_moved = false;
     lift_end(rdram, gfx);
     gpr drawn_from = sprite_start;
+    const bool drawn_nudged = nudges.find(sprite_drawn) != nudges.end();
     sprite_start = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
@@ -3798,7 +3807,9 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
             picture_tint = 0;
         } else {
             picture_to_bottom(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
-            picture_to_sides(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
+            if (!drawn_nudged) {
+                picture_to_sides(rdram, drawn_from, (gpr)(int32_t)MEM_W(0, gfx));
+            }
         }
         if (sprite_front) {
             sprite_front = false;
