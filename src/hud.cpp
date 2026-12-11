@@ -263,7 +263,7 @@
 //   sides, all under a scissor out to them, so a picture of a pattern the screen's width goes on past 4:3 at its own
 //   size as it zooms. Stretched over the window instead, Mario Party 3's Bobbing Bow-loons' brick wall had its bricks
 //   as much wider as the window is, so the minigame was held at 4:3, black past the wall where its 3D towers and
-//   clouds went on. A picture that doesn't reach across the screen is left as it is.
+//   clouds went on.
 //   mp_hud_list_picture_start and mp_hud_list_picture_end do the same for a picture a game writes into a list of its
 //   own that it calls from the scene, ended by its own gSPEndDisplayList and written from the list's start again each
 //   frame, and stretch it over the window in a picture wider than 4:3, as a sprite's: from a hook at the function's
@@ -3236,11 +3236,15 @@ namespace {
     // picture's width, as many times as reach the window's sides, at its own size (see the header), all of them under
     // a scissor out to the window's sides from top to bottom (quarter pixels). The rectangles are aligned by dx and dy
     // (quarter pixels) back from where they are written (mp_hud_view_picture_start's gEXSetRectAlign), and each copy is
-    // RT64's extended one (gEXTextureRectangle), which that alignment doesn't move, drawn where its own is. Nothing is
-    // added for a picture that doesn't reach across the screen, or in a window no wider than it. Whether there was.
-    bool tile_to_sides(uint8_t* rdram, gpr gfx, gpr start, int32_t dx, int32_t dy, int32_t top, int32_t bottom) {
+    // RT64's extended one (gEXTextureRectangle), which that alignment doesn't move, drawn where its own is. width is the
+    // picture's, in quarter pixels: its rectangles may end a pixel short of it (func_8004BCE4_main's right edge is the
+    // picture's last pixel, left out in 1-cycle mode, where a rectangle's right edge is), so each is drawn a pixel
+    // wider, its own too, for no gap to show before the copy beside it. Nothing is added in a window no wider than the
+    // picture. Whether there was.
+    bool tile_to_sides(uint8_t* rdram, gpr gfx, gpr start, float width, int32_t dx, int32_t dy, int32_t top,
+                       int32_t bottom) {
         gpr end = (int32_t)MEM_W(0, gfx);
-        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS)) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || !(width >= 4.0f)) {
             return false;
         }
         int count = (end - start) / 8;
@@ -3252,27 +3256,22 @@ namespace {
             return ((commands[i].w0 >> 24) == G_TEXRECT) && (i + 2 < count) &&
                    ((commands[i + 1].w0 >> 24) == G_RDPHALF_1) && ((commands[i + 2].w0 >> 24) == G_RDPHALF_2);
         };
-        // The picture's left and right edges on the screen, as RT64 draws its rectangles: in copy mode (4 texels a
-        // pixel as the game writes it) a left edge on its whole pixel and a right one taking in the pixel it is on.
-        int32_t left = INT32_MAX, right = INT32_MIN;
+        // How much wider a rectangle is drawn: none in copy mode (4 texels a pixel), which takes in the pixel its right
+        // edge is on.
+        auto wider = [&](int i) { return ((int16_t)(commands[i + 2].w1 >> 16) == 4 * STEP_ONE) ? 0 : 4; };
+        int32_t left = INT32_MAX;
         for (int i = 0; i < count; i++) {
-            if (!is_rect(i)) {
-                continue;
+            if (is_rect(i)) {
+                left = std::min(left, (int32_t)((commands[i].w1 >> 12) & 0xFFF) - dx);
+                i += 2;
             }
-            bool copy = ((int16_t)(commands[i + 2].w1 >> 16) == 4 * STEP_ONE);
-            int32_t ulx = (commands[i].w1 >> 12) & 0xFFF;
-            int32_t lrx = (commands[i].w0 >> 12) & 0xFFF;
-            left = std::min(left, (copy ? (ulx & ~3) : ulx) - dx);
-            right = std::max(right, (copy ? ((lrx | 3) + 1) : lrx) - dx);
-            i += 2;
         }
-        int32_t width = right - left;
-        if ((left > 0) || (right < QUARTER_W) || (width <= 0)) {
+        if (left == INT32_MAX) {
             return false;
         }
         float half = SCREEN_H * 2.0f * picture_aspect();
         int32_t on_left = std::clamp((int32_t)std::ceil((left - (HALF * 4 - half)) / width), 0, TILES_MOST);
-        int32_t on_right = std::clamp((int32_t)std::ceil((HALF * 4 + half - right) / width), 0, TILES_MOST);
+        int32_t on_right = std::clamp((int32_t)std::ceil((HALF * 4 + half - left - width) / width), 0, TILES_MOST);
         if ((on_left == 0) && (on_right == 0)) {
             return false;
         }
@@ -3284,15 +3283,17 @@ namespace {
                       FRONT_WIDE + HALF, bottom / 4);
         add(out, open, 4);
         for (int i = 0; i < count; i++) {
-            out.push_back(commands[i]);
             if (!is_rect(i)) {
+                out.push_back(commands[i]);
                 continue;
             }
-            out.push_back(commands[i + 1]);
-            out.push_back(commands[i + 2]);
             const Command* rect = &commands[i];
+            int32_t lrx = std::min((int32_t)((rect[0].w0 >> 12) & 0xFFF) + wider(i), 0xFFF);
+            out.push_back({(rect[0].w0 & 0xFF000FFFu) | ((uint32_t)lrx << 12), rect[0].w1});
+            out.push_back(rect[1]);
+            out.push_back(rect[2]);
             i += 2;
-            int32_t lrx = ((rect[0].w0 >> 12) & 0xFFF) - dx;
+            lrx -= dx;
             int32_t lry = (rect[0].w0 & 0xFFF) - dy;
             int32_t tile = (rect[0].w1 >> 24) & 0x7;
             int32_t ulx = ((rect[0].w1 >> 12) & 0xFFF) - dx;
@@ -3305,9 +3306,10 @@ namespace {
                 if (k == 0) {
                     continue;
                 }
+                int32_t along = (int32_t)std::lround(k * width);
                 GfxCommand tiled[3];
-                gEXTextureRectangle(tiled, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx + k * width, uly, lrx + k * width,
-                                    lry, tile, s, t, dsdx, dtdy);
+                gEXTextureRectangle(tiled, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx + along, uly, lrx + along, lry, tile,
+                                    s, t, dsdx, dtdy);
                 add(out, tiled, 3);
             }
         }
@@ -3455,10 +3457,11 @@ namespace {
     // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
     bool view_backdrop = false;
     // Whether the next picture mp_hud_view_picture_start starts is tiled to the window's sides
-    // (mp_hud_view_picture_tiled), whether the one it started is, and how far back its rectangles are aligned (quarter
-    // pixels), for tile_to_sides.
+    // (mp_hud_view_picture_tiled), whether the one it started is, its width and how far back its rectangles are aligned
+    // (quarter pixels), for tile_to_sides.
     bool view_tile_next = false;
     bool view_tiled = false;
+    float view_tile_width = 0.0f;
     int32_t view_tile_dx = 0;
     int32_t view_tile_dy = 0;
 }
@@ -3476,6 +3479,7 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_backdrop = true;
     view_tiled = view_tile_next && !picture_4x3;
     view_tile_next = false;
+    view_tile_width = (right - left) * 4;
     view_tile_dx = 0;
     view_tile_dy = 0;
     // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
@@ -3564,7 +3568,7 @@ extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
         bool scissor = (word0 >> 24) == 0xED;
         int32_t top = scissor ? (int32_t)(word0 & 0xFFF) : 0;
         int32_t bottom = scissor ? (int32_t)(word1 & 0xFFF) - ((view_moved != 0) ? 4 * view_moves[3] : 0) : SCREEN_H * 4;
-        tile_to_sides(rdram, gfx, view_strips, view_tile_dx, view_tile_dy, top, bottom);
+        tile_to_sides(rdram, gfx, view_strips, view_tile_width, view_tile_dx, view_tile_dy, top, bottom);
     }
     view_tiled = false;
     view_backdrop = false;
