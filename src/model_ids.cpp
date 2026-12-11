@@ -894,9 +894,9 @@ namespace {
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
 
-    // Whether a part's move since the frame before is its model's part by's: where by's matrix of the frame before put
-    // the part's origin of then, by's matrix now puts it within 5 units of its origin now.
-    bool carried(const Placed& by, const Placed& part) {
+    // How far a part's origin is, squared, from where another part by's matrix now puts it, its place off by that of the
+    // frame before, by's matrix of then and its origin of then; not finite where by's matrix of then collapsed.
+    float carried_off(const Placed& by, const Placed& part) {
         const float* a = by.was_rows;
         float inv[9] = {
             a[4] * a[8] - a[5] * a[7], a[2] * a[7] - a[1] * a[8], a[1] * a[5] - a[2] * a[4],
@@ -905,7 +905,7 @@ namespace {
         };
         float det = a[0] * inv[0] + a[1] * inv[3] + a[2] * inv[6];
         if (!std::isfinite(det) || (det == 0.0f)) {
-            return false;
+            return INFINITY;
         }
         float local[3];
         for (int c = 0; c < 3; c++) {
@@ -922,7 +922,35 @@ namespace {
             }
             d += (part.origin[c] - to) * (part.origin[c] - to);
         }
+        return d;
+    }
+
+    // Whether a part's move since the frame before is its model's part by's: where by's matrix of the frame before put
+    // the part's origin of then, by's matrix now puts it within 5 units of its origin now.
+    bool carried(const Placed& by, const Placed& part) {
+        const float d = carried_off(by, part);
         return std::isfinite(d) && (d < (MOVING * MOVING));
+    }
+
+    // Whether a part went with a part of another model of its camera drawn before it in this frame that wasn't put back
+    // itself (the header says why): to within a hundredth of how far apart they are, as went_with's.
+    bool went_with_drawn(const Placed& part) {
+        for (size_t i = 0; i < placed_count; i++) {
+            const Placed& by = placed[i];
+            if (by.course || !by.stepped || (by.wrapped >= 0) || (by.jumped == PUT_BACK) ||
+                (camera_of(by.id) != camera_of(part.id)) || ((by.id >> MODEL_SHIFT) == (part.id >> MODEL_SHIFT))) {
+                continue;
+            }
+            float apart = 0.0f;
+            for (int c = 0; c < 3; c++) {
+                apart += (part.origin[c] - by.origin[c]) * (part.origin[c] - by.origin[c]);
+            }
+            const float off = carried_off(by, part);
+            if (std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Whether two origins are one place: within a hundredth of their distance from the eye (or share of it).
@@ -2137,9 +2165,16 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         length += step[c] * step[c];
         was_length += was_step[c] * was_step[c];
     }
-    // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far (the header
-    // says why).
-    const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far, and not with
+    // another model's part that wasn't (the header says why).
+    static const bool no_went = getenv("MP_NO_WENT2") != nullptr;
+    const bool seemed_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    const bool put_back = seemed_back && (no_went || !went_with_drawn(here));
+    if (seemed_back && (getenv("MP_PART_LOG") != nullptr)) {
+        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d
+", frame, here.id, std::sqrt(length),
+                std::sqrt(was_length), put_back ? 1 : 0);
+    }
     // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
     // step by 5 units or more, more than 60 degrees off this part's jump. And a part of the copy put back before it in
     // this frame is marked so where this part jumped 5 units or more, more than 60 degrees off its jump (the header
