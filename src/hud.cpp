@@ -2347,7 +2347,12 @@ namespace {
         Owned& own = found->second;
         std::copy(box, box + 4, own.box);
         if (jumped) {
-            own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
+            // The next pairing whose low 2 bits, the mirror bits of a tile of 4-bit colour indices (below), are not its
+            // last one's: other sprites jumping meanwhile move own_next on by any number, a multiple of 4 too.
+            uint32_t last = own.pairing;
+            do {
+                own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
+            } while ((last != 0) && (((own.pairing ^ last) & 3u) == 0));
         }
         for (int i = 0; i < count; i++) {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
@@ -2359,9 +2364,9 @@ namespace {
                 continue;
             }
             // Its palette takes the pairing's low 4 bits and its mirror bits the next 2; a tile of 4-bit colour indices,
-            // which keeps its palette, has the low 2 in its mirror bits instead, so that the next pairing, which a
-            // sprite takes as it jumps, has other mirror bits than the last (by the high 2, it kept them through 15
-            // jumps in 16, and RT64 slid it there).
+            // which keeps its palette, has the low 2 in its mirror bits instead, so that the pairing a sprite takes as
+            // it jumps, its low 2 bits other than its last's (above), has other mirror bits too (by the high 2, it
+            // kept them through 15 jumps in 16, and RT64 slid it there).
             uint32_t mirrors = own.pairing >> 4;
             if ((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B)) {
                 mirrors = own.pairing;
