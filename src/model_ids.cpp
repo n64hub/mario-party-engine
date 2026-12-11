@@ -45,11 +45,25 @@
 //   and the line, drawn at its own, went under it and came back (n64hub/mario-party-recomp#378). At 1280x720 with 120
 //   frames a second shown, the line was gone from 36 frames of the swing (v0.2.74), and from 2 since, at its first
 //   frame: the camera sets off from rest there, the sand's step of the frame before too short to tell it from a leap.
+//   So a slot whose first part went with its camera keeps its model, however far off its way that part lies: where a
+//   part of another slot, queued for the same draw, turned that part's place off it as it turned itself, to within a
+//   hundredth of how far apart they are and a quarter of its step. A slot whose data another slot holds too is no
+//   witness to that, as the vines all move on together, each to the next one's place. With it, the line is gone from
+//   none of the swing's frames, its first two included. Mario Party 1's Bash 'n' Cash, its camera easing to the end of
+//   its orbit round the player in the Bowser suit, pulls back from there at once: every slot's first part lay 0.06 to
+//   0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and the room's two matrices, whose
+//   data is loaded again beside the old, were each drawn as a new model, in that frame and in the second after it. The
+//   frames between held the room, and with it 166 of the 218 tiles of the picture that moved, while the players went on
+//   (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the frames shown in that game frame
+//   changed the picture by 47.1 and 3.1 on the mean, and since, with the suit's and its head's parts drawn partway too
+//   (below), by 36.9, 25.9 and 26.0.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
-//   a course's draw (below). One of another model queued in a walk (a model held at one of its parts, or a part taken
-//   from another model), whose part number is that model's, isn't.
+//   a course's draw (below). So is one of another model queued in a walk (a model held at one of its parts, or a part
+//   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
+//   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
+//   (above).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -280,10 +294,17 @@
 // (n64hub/mario-party-recomp#208). On the same run of the race (16:9, 640x360), 106 of its track's draws were paired
 // with one of the frame before that stood elsewhere while a draw of the same texture had stood where it is, and 0
 // after; 122 draws paired with one of another texture, and 0 after.
-// A part left untagged (one past its 32 copies, or of another model queued in a walk) is drawn at its own matrix where
-// its camera cut, in a group of no ID, and otherwise in a group of its camera and its model, an ID with RT64's own
-// order (G_EX_ORDER_AUTO), which RT64 pairs as it pairs untagged draws but among that group's draws alone. Left with
-// no group, RT64 paired untagged draws across cameras (loose parts too, before they were tagged):
+// A part of another model queued in a walk is tagged as a loose one is. Left untagged, in its camera's and its model's
+// group (below), it was drawn by RT64's own rule on its steps, whatever its camera did, apart from the model that holds
+// it. Mario Party 1's Bash 'n' Cash has the player in the Bowser suit, whose own head shows in the suit's mouth, a
+// model held at a part of the suit's: as the camera pulled back from its orbit at once, the head was drawn at its new
+// turn, its place partway, and its cap's middle went from 314 to 308 of the picture's 640 pixels across in the first
+// frame shown and then 0.7 a frame, while the suit went evenly on (n64hub/mario-party-recomp#380). Since, it goes 314,
+// 312.4, 311.1, 309.6 and 309.
+// A part left untagged (one past its 32 copies) is drawn at its own matrix where its camera cut, in a group of no ID,
+// and otherwise in a group of its camera and its model, an ID with RT64's own order (G_EX_ORDER_AUTO), which RT64 pairs
+// as it pairs untagged draws but among that group's draws alone. Left with no group, RT64 paired untagged draws across
+// cameras (loose parts too, before they were tagged):
 // Mario Party 2's Handcar Havoc draws one course in each half of the screen, its segments (one model's parts, all at
 // their camera's view) queued outside a model's walk, 13 to 18 of them a camera, and the same segment's mesh in both
 // halves drew alike. A segment of one half paired with the other's was drawn between the two views, and the frame
@@ -416,6 +437,23 @@
 // the minigame (1280x720 at 120 Hz), the pool's frames between that put-back were 10.8 to 12.0 off the frame before,
 // against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
 // the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
+// A part that went with another model's part of its camera wasn't put back: the two moved as one, as a camera that
+// turns about or pulls back moves everything in its view, and a loop's part is put back alone. So a part is put back
+// only where no other model's part, drawn in the frame before too and not put back itself, turned its place of then to
+// its place now as it turned itself, to within a hundredth of how far apart they are and a quarter of the part's step.
+// Mario Party 1's Bash 'n' Cash orbits its camera round the player in the Bowser suit after a shake, and then pulls
+// back: in the orbit's first frame the suit's parts moved 5.5 to 6.1 units, after 0.18 to 0.28 the other way, and in
+// the pull-back's, 41 parts of the room and the players moved 26 to 93, after 1.4 to 7.3. Each was taken as put back,
+// so the frames between drew it at its new place while what wasn't went partway, and the suit jumped against the room
+// (n64hub/mario-party-recomp#380). It is asked both ways, as a part tells of one drawn after it and of one drawn
+// before: the room's models are drawn first, with nothing before them to tell, so a part put back is placed as it was
+// before that once a later part that wasn't put back turns out to have gone with it. Of the 41, 22 weren't put back as
+// they were drawn and 19 were placed again. And within a quarter of its step, as a hundredth of how far apart they are
+// tells nothing of a part far off: in the minigame's next scene, pieces that fall 5 units a frame and are put back 10
+// to 80, 4,250 units up, each lay within a hundredth of the 4,300 units to a part that stood still, 43 units, so 479
+// put-backs of a run were undone where 27 are. On the same plays as above, Mario Party 2's Cake Factory puts its belts'
+// parts back 146 or 147 times each and draws each from its stand-in 146 times, as before, and none of Bobsled Run's
+// four looping models is taken to have gone with its camera.
 // A part that eased to a stop and turned back, then set off past where it turned, is neither put back nor jumped: it
 // set off from its easy motion, as a thing let go does. Where a part stepped under 5 units a frame in the frame it
 // turned and the frame before (its step against the one before), and on under 5 units a frame since, coming 5 units or
@@ -650,6 +688,18 @@ namespace {
     // it wasn't walked.
     constexpr uint8_t NO_RANK = 0xFF;
     uint8_t queued_rank[QUEUE];
+    // Its matrix, where its game says it (mp_model_queued_at), and the queueing it came in: a camera's queue is filled
+    // before the first of it is drawn, so each queueing after a part drawn is another, and the places of one before it
+    // hold what that one left there.
+    struct QueuedAt {
+        gpr mtx;
+        uint32_t queueing;
+    };
+    QueuedAt queued_at[QUEUE];
+    uint32_t queueing = 1;
+    bool queueing_drawn = false;
+    // The places the queueing going on filled, up to the last one's.
+    int32_t queued_end = 0;
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -835,6 +885,9 @@ namespace {
     // How far a part that passed the eye may stand off where another model's part would carry it, at most, to have
     // gone with it (the header says how): a hundredth of how far apart they are.
     constexpr float WENT_WITH = 0.01f;
+    // And how far off there of its own step, at most, for that to tell of its step at all where the two are far apart
+    // (the header says why): a quarter.
+    constexpr float WENT_STEP = 0.25f;
     // How far a part's camera's eye may have moved, at most, for the part to have come past it of its own (the header
     // says how): half as far as the part's step.
     constexpr float EYE_SHARE = 0.5f;
@@ -880,9 +933,9 @@ namespace {
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
 
-    // Whether a part's move since the frame before is its model's part by's: where by's matrix of the frame before put
-    // the part's origin of then, by's matrix now puts it within 5 units of its origin now.
-    bool carried(const Placed& by, const Placed& part) {
+    // How far a part's origin is, squared, from where another part by's matrix now puts it, its place off by that of the
+    // frame before, by's matrix of then and its origin of then; not finite where by's matrix of then collapsed.
+    float carried_off(const Placed& by, const Placed& part) {
         const float* a = by.was_rows;
         float inv[9] = {
             a[4] * a[8] - a[5] * a[7], a[2] * a[7] - a[1] * a[8], a[1] * a[5] - a[2] * a[4],
@@ -891,7 +944,7 @@ namespace {
         };
         float det = a[0] * inv[0] + a[1] * inv[3] + a[2] * inv[6];
         if (!std::isfinite(det) || (det == 0.0f)) {
-            return false;
+            return INFINITY;
         }
         float local[3];
         for (int c = 0; c < 3; c++) {
@@ -908,7 +961,43 @@ namespace {
             }
             d += (part.origin[c] - to) * (part.origin[c] - to);
         }
+        return d;
+    }
+
+    // Whether a part's move since the frame before is its model's part by's: where by's matrix of the frame before put
+    // the part's origin of then, by's matrix now puts it within 5 units of its origin now.
+    bool carried(const Placed& by, const Placed& part) {
+        const float d = carried_off(by, part);
         return std::isfinite(d) && (d < (MOVING * MOVING));
+    }
+
+    // Whether a part went with another model's part by of its camera, that part drawn in the frame before too and not
+    // put back itself (the header says why): to within a hundredth of how far apart they are, as went_with's, and a
+    // quarter of the part's step.
+    bool went_with_part(const Placed& by, const Placed& part) {
+        if (by.course || !by.stepped || (by.wrapped >= 0) || (by.jumped == PUT_BACK) ||
+            (camera_of(by.id) != camera_of(part.id)) || ((by.id >> MODEL_SHIFT) == (part.id >> MODEL_SHIFT))) {
+            return false;
+        }
+        float apart = 0.0f;
+        float step = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            apart += (part.origin[c] - by.origin[c]) * (part.origin[c] - by.origin[c]);
+            step += (part.origin[c] - part.was[c]) * (part.origin[c] - part.was[c]);
+        }
+        const float off = carried_off(by, part);
+        return std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f)) &&
+               (off <= (WENT_STEP * WENT_STEP * step));
+    }
+
+    // Whether a part went with one of the parts drawn before it in this frame.
+    bool went_with_drawn(const Placed& part) {
+        for (size_t i = 0; i < placed_count; i++) {
+            if (went_with_part(placed[i], part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Whether two origins are one place: within a hundredth of their distance from the eye (or share of it).
@@ -1421,12 +1510,108 @@ namespace {
         return nearest;
     }
 
+    // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
+    // no copy's number) drawn in the frame before: whether a part of another slot, queued for the same draw and drawn
+    // once in the frame before, turned that copy's place off it as it turned itself, to within a hundredth of how far
+    // apart they are (went_with's) and a quarter of the copy's step. A slot whose data another holds too is no witness,
+    // as the slots of one data can move on together, each to the next one's place. None where the game doesn't say its
+    // queued parts' matrices.
+    bool went_with_queue(uint8_t* rdram, uint32_t part_id, const float origin[3], int32_t frame) {
+        auto found = copies.find(part_id);
+        if ((found == copies.end()) || (found->second.frame != frame - 1)) {
+            return false;
+        }
+        const Copies& c = found->second;
+        const uint32_t camera = camera_of(part_id);
+        for (int32_t place = 0; place < queued_end; place++) {
+            const QueuedAt& at = queued_at[place];
+            const uint32_t id = queued[place];
+            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+                (camera_of(id) != camera)) {
+                continue;
+            }
+            const uint32_t slot = (id >> MODEL_SHIFT) & (SLOTS - 1);
+            const Held& h = held[camera][slot];
+            if ((h.data != slot_data[slot]) || (h.data == slot_data[(part_id >> MODEL_SHIFT) & (SLOTS - 1)])) {
+                continue;
+            }
+            // Its one copy of the frame before, drawn in this one already or not.
+            const uint32_t other = (h.model << MODEL_SHIFT) | (id & ((1u << MODEL_SHIFT) - 1));
+            auto by_copies = copies.find(other);
+            if (by_copies == copies.end()) {
+                continue;
+            }
+            const Copies& b = by_copies->second;
+            const uint32_t had = (b.frame == frame) ? b.had : ((b.frame == frame - 1) ? b.taken : 0);
+            if ((had == 0) || ((had & (had - 1u)) != 0)) {
+                continue;
+            }
+            uint32_t number = 0;
+            while (((had >> number) & 1u) == 0) {
+                number++;
+            }
+            auto by = seen.find(other | (number << COPY_SHIFT));
+            if (by == seen.end()) {
+                continue;
+            }
+            const Seen& was = by->second;
+            const bool drawn = (was.frame == frame) && (was.before_frame == frame - 1);
+            if (!drawn && (was.frame != frame - 1)) {
+                continue;
+            }
+            const Pose& pose_was = drawn ? was.before_pose : was.pose;
+            const float* was_at = drawn ? was.before : was.origin;
+            const Pose pose_now = pose(rdram, at.mtx);
+            if ((pose_now.sign == 0) || (pose_was.sign != pose_now.sign)) {
+                continue;
+            }
+            float now_at[3];
+            for (int k = 0; k < 3; k++) {
+                now_at[k] = element(rdram, at.mtx, 12 + k);
+            }
+            bool went = false;
+            for (int i = 0; !went && (i < COPIES); i++) {
+                if ((c.taken & (1u << i)) == 0) {
+                    continue;
+                }
+                float off = 0.0f;
+                float apart = 0.0f;
+                float step = 0.0f;
+                for (int k = 0; k < 3; k++) {
+                    float turned = 0.0f;
+                    for (int r = 0; r < 3; r++) {
+                        float t = pose_was.axes[0][r] * pose_now.axes[0][k] + pose_was.axes[1][r] * pose_now.axes[1][k] +
+                                  pose_was.axes[2][r] * pose_now.axes[2][k];
+                        turned += (c.now[i].origin[r] - was_at[r]) * t;
+                    }
+                    float now = origin[k] - now_at[k];
+                    off += (turned - now) * (turned - now);
+                    apart += now * now;
+                    step += (origin[k] - c.now[i].origin[k]) * (origin[k] - c.now[i].origin[k]);
+                }
+                went = std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f)) &&
+                       (off <= (WENT_STEP * WENT_STEP * step));
+            }
+            if (!went) {
+                continue;
+            }
+            bool shared = false;
+            for (int32_t s = 0; !shared && (s < SLOTS); s++) {
+                shared = (s != (int32_t)slot) && (held[camera][s].data == h.data) && (held[camera][s].frame >= frame - 1);
+            }
+            if (!shared) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // A walked part's ID as the model its slot's parts are drawn as in this frame, chosen at the slot's first part drawn
     // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
     // copy there and no other slot took that model yet; or else that of another slot of its camera with its data drawn
     // in the frame before, not taken yet, whose same part it goes on from; or else, where it leapt off its way or its
     // model was taken, a model neither frame drew; or else the one it had.
-    uint32_t followed_id(uint32_t id, const float origin[3], int32_t frame) {
+    uint32_t followed_id(uint8_t* rdram, uint32_t id, const float origin[3], int32_t frame) {
         constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
         constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
         uint32_t camera = camera_of(id);
@@ -1447,7 +1632,9 @@ namespace {
             float own_stride = -1.0f;
             float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
-            if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
+            const bool went = own_free && (own_off > COPY_NEAR) &&
+                              went_with_queue(rdram, part_of(own), origin, frame);
+            if (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR))) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
                 float best_off = 0.0f;
@@ -1806,6 +1993,20 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
+// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
+extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+    if ((place < 0) || (place >= QUEUE)) {
+        return;
+    }
+    if (queueing_drawn) {
+        queueing_drawn = false;
+        queueing++;
+        queued_end = 0;
+    }
+    queued_at[place] = QueuedAt{ mtx, queueing };
+    queued_end = std::max(queued_end, place + 1);
+}
+
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
@@ -1823,8 +2024,9 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = COURSE_ID_BASE | ((uint32_t)course_camera << COURSE_CAMERA_SHIFT) | (it->second << 12) | (uint32_t)part;
         return;
     }
-    // A loose part (the header says why): its camera goes in as it is pushed, as the camera last set up.
-    if ((walking < 0) && (model != 0) && (part >= 0) && (part < PARTS)) {
+    // A loose part, or one of a model held at a part of the model walked (the header says why): its camera goes in as it
+    // is pushed, as the camera last set up.
+    if (((walking < 0) || (model != walking_data)) && (model != 0) && (part >= 0) && (part < PARTS)) {
         auto it = loose_models.find(model);
         if (it == loose_models.end()) {
             if (loose_models.size() >= LOOSE_MODELS) {
@@ -2004,9 +2206,25 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         length += step[c] * step[c];
         was_length += was_step[c] * was_step[c];
     }
-    // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far (the header
-    // says why).
-    const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
+    // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far, and not with
+    // another model's part that wasn't (the header says why).
+    const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length)) &&
+                          !went_with_drawn(here);
+    // And a part put back before it in this frame that went with this one wasn't: it was only drawn first. It is placed
+    // as it was before, and its stand-in, made of that move, isn't kept past this frame.
+    for (size_t i = 0; !put_back && (i < placed_count); i++) {
+        Placed& other = placed[i];
+        if (other.course || !other.stepped || (other.jumped != PUT_BACK) || !went_with_part(here, other)) {
+            continue;
+        }
+        if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id)) {
+            wraps[other.wrapped].wrapped = frame - WRAP_KEPT;
+        }
+        other.wrapped = -1;
+        other.jumped = other.jumped_before;
+        const uint32_t other_camera = camera_of(other.id);
+        regroup(rdram, other, drawn_kept(other, other_camera), turning_camera[other_camera]);
+    }
     // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
     // step by 5 units or more, more than 60 degrees off this part's jump. And a part of the copy put back before it in
     // this frame is marked so where this part jumped 5 units or more, more than 60 degrees off its jump (the header
@@ -2109,7 +2327,6 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     // Put back and not drawn from its stand-in: put at its new place however its camera turned or moved, unless its
     // model's copy swung (the header says why).
     if (put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
-        here.jumped_before = here.jumped;
         here.jumped = PUT_BACK;
     }
     if ((index < 0) || !room) {
@@ -2162,6 +2379,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     push_frame = frame;
+    queueing_drawn = true;
     part_start = at;
     part_list = list;
     part_list_bytes = list_bytes;
@@ -2308,7 +2526,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (!is_course(id)) {
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
-            id = followed_id(id, origin, frame);
+            id = followed_id(rdram, id, origin, frame);
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
@@ -2421,6 +2639,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
             (by.jumped != here.jumped) && carried(by, here)) {
             here.jumped = by.jumped;
+            here.jumped_before = by.jumped_before;
             break;
         }
     }

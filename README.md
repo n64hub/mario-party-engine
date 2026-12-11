@@ -115,6 +115,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   model's, as where the model snaps back to its size about another of its parts drawn before it, jumped as that part
   did: Mario Party 3's file select put its chest's lid at its new place and drew the body partway as a file was
   picked, the sky through a gap between them.
+  Nor is a part that went with another model's part of its camera taken for one put back, nor a slot whose first part
+  went so for a new model: a camera that sets off at once, or turns back from a shake, moves everything in its view
+  alike. Mario Party 1's Bash 'n' Cash orbits its camera round the player in the Bowser suit and then pulls back, and
+  the frames between drew the suit, and then the room, at the new place while the rest went partway. Telling a slot so
+  needs its queued parts' matrices (`mp_model_queued_at`, which a game's hook calls after `mp_model_queued`). A model
+  held at a part of another, queued in its walk, is tagged with its own model as a loose part is: that player's own
+  head, in the suit's mouth, was drawn apart from the suit.
   A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
   keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
   were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
