@@ -1998,8 +1998,9 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = COURSE_ID_BASE | ((uint32_t)course_camera << COURSE_CAMERA_SHIFT) | (it->second << 12) | (uint32_t)part;
         return;
     }
-    // A loose part (the header says why): its camera goes in as it is pushed, as the camera last set up.
-    if ((walking < 0) && (model != 0) && (part >= 0) && (part < PARTS)) {
+    // A loose part, or one of a model held at a part of the model walked (the header says why): its camera goes in as it
+    // is pushed, as the camera last set up.
+    if (((walking < 0) || (model != walking_data)) && (model != 0) && (part >= 0) && (part < PARTS)) {
         auto it = loose_models.find(model);
         if (it == loose_models.end()) {
             if (loose_models.size() >= LOOSE_MODELS) {
@@ -2692,6 +2693,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
+    if (is_loose(id) && (getenv("MP_PART_LOG") != nullptr)) {
+        fprintf(stderr, "LOOSE %d %08x model %08x keep %d kept %d paired %d own %d jumped %d turning %d spun %d at %.1f %.1f %.1f\n", frame, id, (uint32_t)queued_model[place],
+                keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, (int)here.jumped, (int)turning_camera[camera], here.spun ? 1 : 0, origin[0], origin[1], origin[2]);
+    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
