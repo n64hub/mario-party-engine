@@ -335,9 +335,9 @@
 //   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
 //   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
 //   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on,
-//   as a rescaled one does (4-bit colour indices, which read it, a mirror bit they don't read flipped instead), so
-//   RT64 pairs none of its rectangles with the frame before's and draws it where it now is; it is unpaired that way
-//   alone, not as a sprite whose strips lie otherwise (join_strips). Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as
+//   as a rescaled one does (but for 4-bit colour indices, which read it), so RT64 pairs none of its rectangles with
+//   the frame before's and draws it where it now is; it is unpaired that way alone, not as a sprite whose strips lie
+//   otherwise (join_strips). Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as
 //   wide as the screen side by side, by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the
 //   game's frames it slid at twice the speed in every other one, and as it wrapped each copy jumped a screen's width,
 //   which RT64 slid across the screen in the frames between (patches/widescreen.c in that game). The game cuts the
@@ -2225,10 +2225,9 @@ namespace {
 
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
-    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite
-    // that jumped has its tiles take the other palette from now on, or, for 4-bit colour indices, which read it (8-bit
-    // ones don't), a mirror bit they don't read flipped (flip_mirror), so RT64 pairs none of its rectangles with the
-    // frame before's.
+    // the game put them (one the game cut off at x 0 too, whose texcoord there it set as far in as it cut). A sprite that jumped has its tiles take the other palette from now on, but for
+    // 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs none of its rectangles with the frame
+    // before's.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = nudges.find(sprite);
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -2245,12 +2244,8 @@ namespace {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
             uint32_t op = w0 >> 24;
-            if ((op == 0xF5) && (nudge.palette != 0)) {
-                if ((((w0 >> 21) & 7) != FMT_CI) || (((w0 >> 19) & 3) != SIZ_4B)) {
-                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
-                } else if (flip_mirror(w1)) {
-                    MEM_W(i * 8 + 4, start) = (int32_t)w1;
-                }
+            if ((op == 0xF5) && (nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
+                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
                 continue;
             }
             if ((op != 0xE4) || (nudge.quarters == 0) || (i + 2 >= count) ||
