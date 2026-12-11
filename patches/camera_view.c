@@ -543,6 +543,73 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
 }
 
+// The game's picture (list) drawn with its x moved by x pixels, from the window's centre (camera_view_split_picture,
+// camera_view.h).
+static void split_picture_at(Gfx** gfx, Gfx* list, f32 x) {
+    f32 quarters = (x - SCREEN_W / 2) * 4.0f;
+    s32 offset = (s32)(quarters + ((quarters < 0.0f) ? -0.5f : 0.5f));
+
+    gEXSetRectAlign((*gfx)++, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, offset, 0, offset, 0);
+    gSPDisplayList((*gfx)++, list);
+}
+
+// The scissor for a part of it from left to right, in pixels from the window's centre, cut to its half of the window
+// (side, -1 the left one), reach pixels wide, and to whole pixels, outwards.
+static void split_picture_scissor(Gfx** gfx, s32 side, s32 reach, f32 left, f32 right) {
+    s32 low = (side < 0) ? -reach : 0;
+    s32 high = (side < 0) ? 0 : reach;
+    s32 from = (s32)(left + SCREEN_W * 4) - SCREEN_W * 4;
+    s32 to = (s32)(right + SCREEN_W * 4 + 0.999f) - SCREEN_W * 4;
+
+    from = (from < low) ? low : ((from > high) ? high : from);
+    to = (to < low) ? low : ((to > high) ? high : to);
+    gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, from, 0, to, SCREEN_H);
+}
+
+void camera_view_split_picture(Gfx** gfx, Gfx* start, s32 band) {
+    Gfx* list = *gfx;
+    s32 count = *gfx - start;
+    f32 out;
+    f32 from, middle;
+    s32 reach, side, i, times, step;
+
+    if ((count <= 0) || (band <= 0) || board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f)) {
+        return;
+    }
+    // How far each half's pieces' middles move out: half the pieces' width from the window's centre past 4:3's.
+    out = (SCREEN_W / 2 * split_times() - SCREEN_W / 2) / 2.0f;
+    if (out < 0.25f) {
+        return;
+    }
+    reach = (s32)(SCREEN_W / 2 + 2.0f * out + 0.999f) + 2;
+    for (i = 0; i < count; i++) {
+        list[i] = start[i];
+    }
+    gSPEndDisplayList(&list[count]);
+    *gfx = start;
+    gSPBranchList((*gfx)++, &list[count + 1]);
+    *gfx = &list[count + 1];
+    gEXEnable((*gfx)++);
+    gEXPushScissor((*gfx)++);
+    for (side = -1; side <= 1; side += 2) {
+        // The band on each side of the half, outwards from the half's two edges: half of the first is under the half.
+        for (times = 0; (times * band - band / 2) < out; times++) {
+            for (step = -1; step <= 1; step += 2) {
+                // The half's edge this one is past, and the band's middle, in pixels from the window's centre.
+                from = side * out + ((side == step) ? side * (SCREEN_W / 2) : 0);
+                middle = from + step * times * band;
+                split_picture_scissor(gfx, side, reach, middle - band / 2.0f, middle + band / 2.0f);
+                split_picture_at(gfx, list, middle);
+            }
+        }
+        split_picture_scissor(gfx, side, reach, side * out + ((side < 0) ? -(SCREEN_W / 2) : 0),
+                              side * out + ((side < 0) ? 0 : (SCREEN_W / 2)));
+        split_picture_at(gfx, list, side * out);
+    }
+    gEXSetRectAlign((*gfx)++, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    gEXPopScissor((*gfx)++);
+}
+
 void camera_view_span(Gfx** gfx) {
     if (spanning) {
         span_width(gfx, span_origins[0], span_edges[0], span_origins[1], span_edges[1]);

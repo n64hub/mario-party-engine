@@ -2817,10 +2817,17 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // pixels, from the 4:3 middle's left edge, the window's own left edge less (wide - SCREEN_W) / 2.
     float wide = SCREEN_H * picture_aspect();
     sprite_shift = wide * origin / G_EX_ORIGIN_RIGHT + offset / 4.0f - (wide - SCREEN_W) / 2.0f;
-    GfxCommand commands[7];
+    GfxCommand commands[8];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], origin, origin, offset, 0, offset, 0);
     scissor_to_window(&commands[3]);
+    if (split) {
+        // A piece's middle is as far out as the window is wide, and the window's edges a scissor aligns to are the HUD's
+        // (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's, over their faces.
+        scissor_whole_window(&commands[6]);
+        open_emit(rdram, gfx, commands, 8);
+        return;
+    }
     whole_screen(&commands[6]);
     open_emit(rdram, gfx, commands, 7);
 }
