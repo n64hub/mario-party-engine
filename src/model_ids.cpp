@@ -2171,8 +2171,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     const bool seemed_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
     const bool put_back = seemed_back && (no_went || !went_with_drawn(here));
     if (seemed_back && (getenv("MP_PART_LOG") != nullptr)) {
-        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d
-", frame, here.id, std::sqrt(length),
+        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d\n", frame, here.id, std::sqrt(length),
                 std::sqrt(was_length), put_back ? 1 : 0);
     }
     // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
