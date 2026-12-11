@@ -860,6 +860,9 @@ namespace {
     // How far a part that passed the eye may stand off where another model's part would carry it, at most, to have
     // gone with it (the header says how): a hundredth of how far apart they are.
     constexpr float WENT_WITH = 0.01f;
+    // And how far off there of its own step, at most, for that to tell of its step at all where the two are far apart
+    // (the header says why): a quarter.
+    constexpr float WENT_STEP = 0.25f;
     // How far a part's camera's eye may have moved, at most, for the part to have come past it of its own (the header
     // says how): half as far as the part's step.
     constexpr float EYE_SHARE = 0.5f;
@@ -944,18 +947,22 @@ namespace {
     }
 
     // Whether a part went with another model's part by of its camera, that part drawn in the frame before too and not
-    // put back itself (the header says why): to within a hundredth of how far apart they are, as went_with's.
+    // put back itself (the header says why): to within a hundredth of how far apart they are, as went_with's, and a
+    // quarter of the part's step.
     bool went_with_part(const Placed& by, const Placed& part) {
         if (by.course || !by.stepped || (by.wrapped >= 0) || (by.jumped == PUT_BACK) ||
             (camera_of(by.id) != camera_of(part.id)) || ((by.id >> MODEL_SHIFT) == (part.id >> MODEL_SHIFT))) {
             return false;
         }
         float apart = 0.0f;
+        float step = 0.0f;
         for (int c = 0; c < 3; c++) {
             apart += (part.origin[c] - by.origin[c]) * (part.origin[c] - by.origin[c]);
+            step += (part.origin[c] - part.was[c]) * (part.origin[c] - part.was[c]);
         }
         const float off = carried_off(by, part);
-        return std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f));
+        return std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f)) &&
+               (off <= (WENT_STEP * WENT_STEP * step));
     }
 
     // Whether a part went with one of the parts drawn before it in this frame.
@@ -1481,7 +1488,7 @@ namespace {
     // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
     // no copy's number) drawn in the frame before: whether a part of another slot, queued for the same draw and drawn
     // once in the frame before, turned that copy's place off it as it turned itself, to within a hundredth of how far
-    // apart they are (went_with's). A slot whose data another holds too is no witness, as the slots of one data can move
+    // apart they are (went_with's) and a quarter of the copy's step. A slot whose data another holds too is no witness, as the slots of one data can move
     // on together, each to the next one's place. None where the game doesn't say its queued parts' matrices.
     bool went_with_queue(uint8_t* rdram, uint32_t part_id, const float origin[3], int32_t frame) {
         auto found = copies.find(part_id);
@@ -1543,6 +1550,7 @@ namespace {
                 }
                 float off = 0.0f;
                 float apart = 0.0f;
+                float step = 0.0f;
                 for (int k = 0; k < 3; k++) {
                     float turned = 0.0f;
                     for (int r = 0; r < 3; r++) {
@@ -1553,8 +1561,10 @@ namespace {
                     float now = origin[k] - now_at[k];
                     off += (turned - now) * (turned - now);
                     apart += now * now;
+                    step += (origin[k] - c.now[i].origin[k]) * (origin[k] - c.now[i].origin[k]);
                 }
-                went = std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f));
+                went = std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f)) &&
+                       (off <= (WENT_STEP * WENT_STEP * step));
             }
             if (!went) {
                 continue;
@@ -2299,7 +2309,6 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     // Put back and not drawn from its stand-in: put at its new place however its camera turned or moved, unless its
     // model's copy swung (the header says why).
     if (put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
-        here.jumped_before = here.jumped;
         here.jumped = PUT_BACK;
     }
     if ((index < 0) || !room) {
@@ -2612,6 +2621,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
             (by.jumped != here.jumped) && carried(by, here)) {
             here.jumped = by.jumped;
+            here.jumped_before = by.jumped_before;
             break;
         }
     }
