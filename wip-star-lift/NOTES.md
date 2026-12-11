@@ -25,3 +25,14 @@ Delete this folder before any PR. Nothing in `src/` is changed yet.
 | 1158244 in main's build | early return | none seen, every 3rd picture |
 | 1e0caa5 (main) | on | none seen, every 2nd picture |
 | 1e0caa5 (main) | forced on every lift part | none seen |
+
+## Second session (handover 2), 2026-12-11 evening
+- The reporter's two pictures are the DEPARTURE (`lift.txt`: four characters and the die on the star, a ring
+  round them). Their clip is the ARRIVAL (`ringa.txt`, rings in its 3rd and 9th sheet cells, sheet `o/clip3.png` on helga).
+  So the arrival is measured (table above), the departure is not: no v0.2.73 departure run exists yet.
+- `m0` on helga is main's departure (lift.txt, 1280x720 window, 10 s dump, 994 frames, frame_check passes, no ring
+  seen in sheet `o/m0a.png`). Its star is cyan, the reporter's yellow: check the route reaches their lift.
+- Next: run v0.2.73 (`17968689046010000-tools/v0273`) on lift.txt the way m0 ran (same seconds, window, rate),
+  as the before at their spot; then main's every frame there as the after.
+- The first session's commands (remote_frame_dump.sh lines, --seconds) are in its transcript under
+  tiss's claude/projects/*star-lift-transition*; *.jsonl (grep "remote_frame_dump").
