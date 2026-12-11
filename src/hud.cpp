@@ -2358,13 +2358,20 @@ namespace {
             if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
                 continue;
             }
-            if (!((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B))) {
+            // Its palette takes the pairing's low 4 bits and its mirror bits the next 2; a tile of 4-bit colour indices,
+            // which keeps its palette, has the low 2 in its mirror bits instead, so that the next pairing, which a
+            // sprite takes as it jumps, has other mirror bits than the last (by the high 2, it kept them through 15
+            // jumps in 16, and RT64 slid it there).
+            uint32_t mirrors = own.pairing >> 4;
+            if ((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == SIZ_4B)) {
+                mirrors = own.pairing;
+            } else {
                 w1 ^= (own.pairing & 0xFu) << 20;
             }
-            if (((own.pairing & 0x10u) != 0) && ((w1 & MASK_S) == 0)) {
+            if (((mirrors & 1u) != 0) && ((w1 & MASK_S) == 0)) {
                 w1 ^= MIRROR_S;
             }
-            if (((own.pairing & 0x20u) != 0) && ((w1 & MASK_T) == 0)) {
+            if (((mirrors & 2u) != 0) && ((w1 & MASK_T) == 0)) {
                 w1 ^= MIRROR_T;
             }
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
