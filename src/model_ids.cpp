@@ -47,20 +47,22 @@
 //   frame: the camera sets off from rest there, the sand's step of the frame before too short to tell it from a leap.
 //   So a slot whose first part went with its camera keeps its model, however far off its way that part lies: where a
 //   part of another slot, queued for the same draw, turned that part's place off it as it turned itself, to within a
-//   hundredth of how far apart they are. A slot whose data another slot holds too is no witness to that, as the vines
-//   all move on together, each to the next one's place. Mario Party 1's Bash 'n' Cash, its camera easing to the end of
-//   its orbit round the player in the Bowser suit, pulls back from there at once: every slot's first part lay 0.06 to
-//   0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and the room's two matrices, whose
-//   data is loaded again beside the old, were each drawn as a new model, in that frame and in the second after it. The
-//   frames between held the room, and with it 166 of the 218 tiles of the picture that moved, while the players went
-//   on (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the frames shown in that game
-//   frame changed the picture by 47.1 and 3.1 on the mean, and since, by 35.5, 29.2 and 29.6.
+//   hundredth of how far apart they are and a quarter of its step. A slot whose data another slot holds too is no
+//   witness to that, as the vines all move on together, each to the next one's place. Mario Party 1's Bash 'n' Cash,
+//   its camera easing to the end of its orbit round the player in the Bowser suit, pulls back from there at once: every
+//   slot's first part lay 0.06 to 0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and
+//   the room's two matrices, whose data is loaded again beside the old, were each drawn as a new model, in that frame
+//   and in the second after it. The frames between held the room, and with it 166 of the 218 tiles of the picture that
+//   moved, while the players went on (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the
+//   frames shown in that game frame changed the picture by 47.1 and 3.1 on the mean, and since, with the suit's and its
+//   head's parts drawn partway too (below), by 36.9, 25.9 and 26.0.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
-//   a course's draw (below). One of another model queued in a walk (a model held at one of its parts, or a part taken
-//   from another model), whose part number is that model's, isn't. And mp_model_queued_at after it, with the same place
-//   and the part's matrix, which tells which way the camera went before the queue's first part is drawn (above).
+//   a course's draw (below). So is one of another model queued in a walk (a model held at one of its parts, or a part
+//   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
+//   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
+//   (above).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -291,10 +293,17 @@
 // (n64hub/mario-party-recomp#208). On the same run of the race (16:9, 640x360), 106 of its track's draws were paired
 // with one of the frame before that stood elsewhere while a draw of the same texture had stood where it is, and 0
 // after; 122 draws paired with one of another texture, and 0 after.
-// A part left untagged (one past its 32 copies, or of another model queued in a walk) is drawn at its own matrix where
-// its camera cut, in a group of no ID, and otherwise in a group of its camera and its model, an ID with RT64's own
-// order (G_EX_ORDER_AUTO), which RT64 pairs as it pairs untagged draws but among that group's draws alone. Left with
-// no group, RT64 paired untagged draws across cameras (loose parts too, before they were tagged):
+// A part of another model queued in a walk is tagged as a loose one is. Left untagged, in its camera's and its model's
+// group (below), it was drawn by RT64's own rule on its steps, whatever its camera did, apart from the model that holds
+// it. Mario Party 1's Bash 'n' Cash has the player in the Bowser suit, whose own head shows in the suit's mouth, a
+// model held at a part of the suit's: as the camera pulled back from its orbit at once, the head was drawn at its new
+// turn, its place partway, and its cap's middle went from 314 to 308 of the picture's 640 pixels across in the first
+// frame shown and then 0.7 a frame, while the suit went evenly on (n64hub/mario-party-recomp#380). Since, it goes 314,
+// 312.4, 311.1, 309.6 and 309.
+// A part left untagged (one past its 32 copies) is drawn at its own matrix where its camera cut, in a group of no ID,
+// and otherwise in a group of its camera and its model, an ID with RT64's own order (G_EX_ORDER_AUTO), which RT64 pairs
+// as it pairs untagged draws but among that group's draws alone. Left with no group, RT64 paired untagged draws across
+// cameras (loose parts too, before they were tagged):
 // Mario Party 2's Handcar Havoc draws one course in each half of the screen, its segments (one model's parts, all at
 // their camera's view) queued outside a model's walk, 13 to 18 of them a camera, and the same segment's mesh in both
 // halves drew alike. A segment of one half paired with the other's was drawn between the two views, and the frame
@@ -427,6 +436,23 @@
 // the minigame (1280x720 at 120 Hz), the pool's frames between that put-back were 10.8 to 12.0 off the frame before,
 // against 0.3 for the rest of its frames between, and at 3840x2160, 11.6 against 1.2; after, the frames between held at
 // the new place (0.0) in two plays, and the put-backs after it were drawn from the stand-in, as before.
+// A part that went with another model's part of its camera wasn't put back: the two moved as one, as a camera that
+// turns about or pulls back moves everything in its view, and a loop's part is put back alone. So a part is put back
+// only where no other model's part, drawn in the frame before too and not put back itself, turned its place of then to
+// its place now as it turned itself, to within a hundredth of how far apart they are and a quarter of the part's step.
+// Mario Party 1's Bash 'n' Cash orbits its camera round the player in the Bowser suit after a shake, and then pulls
+// back: in the orbit's first frame the suit's parts moved 5.5 to 6.1 units, after 0.18 to 0.28 the other way, and in
+// the pull-back's, 41 parts of the room and the players moved 26 to 93, after 1.4 to 7.3. Each was taken as put back,
+// so the frames between drew it at its new place while what wasn't went partway, and the suit jumped against the room
+// (n64hub/mario-party-recomp#380). It is asked both ways, as a part tells of one drawn after it and of one drawn
+// before: the room's models are drawn first, with nothing before them to tell, so a part put back is placed as it was
+// before that once a later part that wasn't put back turns out to have gone with it. Of the 41, 22 weren't put back as
+// they were drawn and 19 were placed again. And within a quarter of its step, as a hundredth of how far apart they are
+// tells nothing of a part far off: in the minigame's next scene, pieces that fall 5 units a frame and are put back 10
+// to 80, 4,250 units up, each lay within a hundredth of the 4,300 units to a part that stood still, 43 units, so 479
+// put-backs of a run were undone where 27 are. On the same plays as above, Mario Party 2's Cake Factory puts its belts'
+// parts back 146 or 147 times each and draws each from its stand-in 146 times, as before, and none of Bobsled Run's
+// four looping models is taken to have gone with its camera.
 // A part that eased to a stop and turned back, then set off past where it turned, is neither put back nor jumped: it
 // set off from its easy motion, as a thing let go does. Where a part stepped under 5 units a frame in the frame it
 // turned and the frame before (its step against the one before), and on under 5 units a frame since, coming 5 units or
@@ -459,8 +485,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1488,8 +1512,9 @@ namespace {
     // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
     // no copy's number) drawn in the frame before: whether a part of another slot, queued for the same draw and drawn
     // once in the frame before, turned that copy's place off it as it turned itself, to within a hundredth of how far
-    // apart they are (went_with's) and a quarter of the copy's step. A slot whose data another holds too is no witness, as the slots of one data can move
-    // on together, each to the next one's place. None where the game doesn't say its queued parts' matrices.
+    // apart they are (went_with's) and a quarter of the copy's step. A slot whose data another holds too is no witness,
+    // as the slots of one data can move on together, each to the next one's place. None where the game doesn't say its
+    // queued parts' matrices.
     bool went_with_queue(uint8_t* rdram, uint32_t part_id, const float origin[3], int32_t frame) {
         auto found = copies.find(part_id);
         if ((found == copies.end()) || (found->second.frame != frame - 1)) {
@@ -2184,18 +2209,12 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     // another model's part that wasn't (the header says why).
     const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length)) &&
                           !went_with_drawn(here);
-    if (getenv("MP_PART_LOG") != nullptr && steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length))) {
-        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d\n", frame, here.id, std::sqrt(length), std::sqrt(was_length), put_back ? 1 : 0);
-    }
     // And a part put back before it in this frame that went with this one wasn't: it was only drawn first. It is placed
     // as it was before, and its stand-in, made of that move, isn't kept past this frame.
     for (size_t i = 0; !put_back && (i < placed_count); i++) {
         Placed& other = placed[i];
         if (other.course || !other.stepped || (other.jumped != PUT_BACK) || !went_with_part(here, other)) {
             continue;
-        }
-        if (getenv("MP_PART_LOG") != nullptr) {
-            fprintf(stderr, "UNDO %d %08x by %08x steady %d\n", frame, other.id, here.id, steady ? 1 : 0);
         }
         if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id)) {
             wraps[other.wrapped].wrapped = frame - WRAP_KEPT;
@@ -2293,9 +2312,6 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             }
             at += 24;
             here.wrap_id = WRAP_ID_BASE | (uint32_t)index;
-            if (getenv("MP_PART_LOG") != nullptr) {
-                fprintf(stderr, "STAND %d %08x\n", frame, here.id);
-            }
             return at;
         }
     }
@@ -2693,10 +2709,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
-    if (is_loose(id) && (getenv("MP_PART_LOG") != nullptr)) {
-        fprintf(stderr, "LOOSE %d %08x model %08x keep %d kept %d paired %d own %d jumped %d turning %d spun %d at %.1f %.1f %.1f\n", frame, id, (uint32_t)queued_model[place],
-                keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, (int)here.jumped, (int)turning_camera[camera], here.spun ? 1 : 0, origin[0], origin[1], origin[2]);
-    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
