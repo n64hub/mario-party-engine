@@ -55,14 +55,14 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
-  shrinks (Mario Party 3's title logo as it bounces) is drawn whole at each game frame's size in the frames
-  between, not half at the size before.
+  shrinks (Mario Party's text windows as they open and close, Mario Party 3's title logo as it bounces) grows or
+  shrinks whole in the frames between the game's too, not at the game's rate, with no line between its strips.
   A scene a game draws as texture rectangles in its own code at a scale that changes (Mario Party 3's Vine With Me
   zooming in on its winner) is drawn where the game puts it in the frames between the game's while it zooms, not
   some of its pieces at the size before and the rest at the new one (`mp_hud_rescaled_start`, `mp_hud_rescaled_end`).
-  Strips whose rectangles stop short of the rows they load (Vine With Me's leaves) are clamped at the last row they
-  draw, so a high resolution doesn't filter in a line of what lies past them (`mp_hud_spanned_start`,
-  `mp_hud_spanned_end`).
+  Strips whose rectangles stop short of the rows or columns they load (Vine With Me's leaves, Picking Panic's bushes)
+  are clamped at the last row and column they draw, so a high resolution doesn't filter in a line of what lies past
+  them (`mp_hud_spanned_start`, `mp_hud_spanned_end`).
 - `src/wipe.cpp`: a screen wipe past 4:3, its colour (an iris's black around the shape, a fade) drawn out to the
   window's left and right edges, through hooks in the wipe module, whose code is the decompilations' asm. A shape
   wipe's shape (a star, a circle) is made as many times larger as the picture is wider than 4:3, so it sweeps past the
@@ -115,6 +115,13 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   model's, as where the model snaps back to its size about another of its parts drawn before it, jumped as that part
   did: Mario Party 3's file select put its chest's lid at its new place and drew the body partway as a file was
   picked, the sky through a gap between them.
+  Nor is a part that went with another model's part of its camera taken for one put back, nor a slot whose first part
+  went so for a new model: a camera that sets off at once, or turns back from a shake, moves everything in its view
+  alike. Mario Party 1's Bash 'n' Cash orbits its camera round the player in the Bowser suit and then pulls back, and
+  the frames between drew the suit, and then the room, at the new place while the rest went partway. Telling a slot so
+  needs its queued parts' matrices (`mp_model_queued_at`, which a game's hook calls after `mp_model_queued`). A model
+  held at a part of another, queued in its walk, is tagged with its own model as a loose part is: that player's own
+  head, in the suit's mouth, was drawn apart from the suit.
   A model the game loads again into its slot, its data at a new address with the same parts and its pose going on,
   keeps its parts' IDs where its first part drawn goes on from the frame before: with IDs of their own, its parts
   were drawn in the frame between at the new frame's matrix (Mario Party 1's Skateboard Scamper, each racer as the
@@ -134,9 +141,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   as that part, in an ID of its own that is interpolated as the part is: Mario Party 1's Crane Game draws the claw's
   shadow on what lies under it as those parts again, a decal, and untagged, a frame between drew a part's shadow off
   the part, so the decal drew nothing there and the shadow on a character under the claw was gone for that frame.
-  Its shadow on the green pipe is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal
-  passed the pipe's inner walls, seen almost edge on, through the faces in front of them, dark lines down the pipe
-  at a high resolution.
+  Each part's shadow is a test of depth instead, at a projection that puts it a hair nearer: RT64's decal passed
+  faces seen almost edge on through the faces in front of them, dark lines at a high resolution down and inside the
+  green pipe (its inner walls) and across a character under the claw (a leg's through the shoe in front of it).
   A model whose texture the game scrolls (`mp_model_scrolled`, with the texture's size) has its texture coordinates
   interpolated too, the step wrapped at the texture's size: Mario Party 1's green-screen intro scrolls its backdrop,
   and untagged, every frame between drew it where the frame before had it, the whole picture held.

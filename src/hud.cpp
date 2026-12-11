@@ -97,19 +97,24 @@
 //   screen. To make room, its commands drop their syncs (RT64 has no use for them) and each
 //   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
 //   not fit in their own place is left as it was.
-//   A sprite drawn in strips at another scale than the last time it was drawn is unpaired from the frame before: its
-//   tiles take the other palette until its scale changes again, so RT64 pairs none of its strips with that frame's. A
-//   tile of 4-bit colour indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped
-//   instead, as a scene's are (mp_hud_rescaled_start below): Mario Party 3's speech bubble as it grows open in Chance
-//   Time, a sprite of 4-bit colour indices in 5 strips, kept its palette, and in the frames between two of its strips
-//   were drawn at the size of the game frame before and the rest at the new one, the bubble torn into bands. RT64 pairs
-//   each strip by itself, a strip drawn at another scale with one whose texels at its corners are the same within a
-//   texel, and the game puts each strip's edges on whole pixels, so some of a shrinking sprite's strips were paired and
-//   others not: Mario Party 3's title logo, as it bounces after it lands, was drawn in the frames between with every
-//   other strip at its size of the game frame before and the rest at the new one, big and small at once. It is drawn
-//   where the game puts it in each game frame, as it was already in the most of them, where none of its strips paired.
-//   So is a board's title card as it grows in (Chilly Waters' picture in its frame, 8-bit colour indices in 15 strips
-//   of 8 rows), whose frames between showed a band of its strips wider than those above and below it.
+//   A sprite drawn in strips that grows or shrinks, at another scale than the last time it was drawn or the time
+//   before, is drawn without joins. RT64 pairs each strip with the same strip of the frame before at its other scale
+//   (its texels at its corners the same within a pixel's), so the sprite grows or shrinks whole over the frames
+//   between, but which joins a sprite gets (join_height) changes from one game frame to the next as its scale does,
+//   and a strip a texel short at a join in one game frame and whole in the next left, in the frames between, a line of
+//   what lies behind it where the join had been: Mario Party's text window, as it closes before Toad in Mushroom
+//   Village, showed a dark line across it at a row between two of its strips. Without joins its strips meet edge to
+//   edge in every game frame. They come back a game frame after it stops, where it stands still.
+//   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
+//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again,
+//   so RT64 pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour
+//   indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
+//   (mp_hud_rescaled_start below). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
+//   new scale, and so stepped at the game's rate as it grew or shrank: some of its strips had paired and others not,
+//   and Mario Party 3's speech bubble as it grows open in Chance Time (4-bit colour indices in 5 strips), its title
+//   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
+//   8-bit colour indices in 15 strips of 8 rows) were drawn in the frames between with some strips at the size of the
+//   game frame before and the rest at the new one, torn into bands.
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. Mario Party 2's
@@ -139,6 +144,14 @@
 //   (G_EX_ASPECT_ADJUST): RT64 by itself would stretch the rectangles of one that covers the scissor's whole width,
 //   only its middle showing between the black at the window's sides and what stands on it no longer on it (Mario
 //   Party 2's Bumper Balloon Cars' sand under the cars).
+// - mp_hud_sprite_scale, from a game's hook just before mp_hud_sprite_start, the sprite's scale across. One drawn
+//   larger than its picture (a scale over 1) is never a picture behind the scene by its width: Mario Party 3's board
+//   title card (a picture 226 wide) overshoots to about 1.6 times its size as it bounces in, wider than the screen, and
+//   was stretched over the window for that game frame, wider by the window's aspect than the frames either side of it,
+//   and unpaired from them by the switch (#126). A game whose hook doesn't say has every sprite judged by its width.
+//   In a 4:3 picture its scale changes nothing: one as wide as the screen is kept to 4:3 as any other, since RT64
+//   would stretch it by itself (Mario Party 3's title logo, which zooms in from twice its size). One up to two pixels
+//   short of the screen is kept so there too, its rectangles rounding out to the scissor's whole width.
 // - mp_hud_sprite_box, from a game's hook just before mp_hud_sprite_start, the left and right edges (in the screen's
 //   pixels) of the box a sprite is drawn in where the game draws it there and not at its x (Mario Party's sprite
 //   manager, a sprite with only the first of its two crop bits: its rectangles from the box's corners, an s16 each at
@@ -210,9 +223,11 @@
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
 //   what it writes its gDPSetScissor is: one that reaches past those edges is drawn whole, the viewport moved right and
-//   down by as far as it reaches past them and its rectangles aligned as far back (gEXSetRectAlign), and the viewport
-//   and that scissor put back at the end. Cut, each strip started on another texel in every game frame as the picture
-//   moved or grew, and RT64 paired none of them with the frame before's: Mario Party 3's Bobbing Bow-loons' brick wall
+//   down by as far as it reaches past them (its top left where it is and its bottom moved twice as far, so the strips
+//   wholly above the screen are drawn too: see mp_hud_view_picture_start) and its rectangles aligned as far back
+//   (gEXSetRectAlign), and the viewport and that scissor put back at the end. Cut, each strip started on another
+//   texel in every game frame as the picture moved or grew, and RT64 paired none of them with the frame before's: Mario
+//   Party 3's Bobbing Bow-loons' brick wall
 //   (func_8004BCE4_main), as the minigame's opening zooms out over it, stepped once a game frame while the towers in
 //   front of it moved on every frame. One that would reach past 1023 moved, which a corner's 12 bits can't hold, stays
 //   cut. In a 4:3 picture its rectangles are kept 4:3 (G_EX_ASPECT_ADJUST) till mp_hud_view_picture_end, moved or not:
@@ -222,7 +237,12 @@
 //   Mario Party 3's Bounce 'n' Trounce draws its curtains and cloud canopy as a 320-texel picture 1.47 times its size,
 //   five rows a strip (each loading six, the next strip's first too), its edges every 7.33 lines, part way down one,
 //   so none was joined, and each strip's coordinates started at the line its top was in, a fraction of a texel back
-//   from the strip above's: a faint line ran across the canopy's blurred edge at every one. A strip loaded from row 0
+//   from the strip above's: a faint line ran across the canopy's blurred edge at every one. In a picture
+//   mp_hud_view_picture_start started (a backdrop, opaque) each strip goes on under its join and each join a line
+//   under the strip after it, drawn over them in turn: a strip whose edge moved
+//   onto another line changed height by one, RT64 paired it with nothing (drawn where the game frame has it) while its
+//   join, paired, slid there from its place in the frame before, and a black line opened between them across the
+//   window in the frames between, the tent's backdrop seamed as the canopy zoomed. A strip loaded from row 0
 //   of an image set at its own first row is read as loaded from the first strip's image, as many rows on (one_image).
 //   mp_hud_strips_picture_start, with the display list pointer's address and a key of the caller's (the function's
 //   address), starts such a picture with no viewport to move, its strips joined at mp_hud_view_picture_end and, while
@@ -302,13 +322,29 @@
 //   pixels were put back on them, and the frames between, sliding from there, stood still or stepped back at each game
 //   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
 //   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
-//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on, as a rescaled one does (but for 4-bit colour indices,
-//   which read it), so RT64 pairs none of its rectangles with the frame before's and draws it where it now is. Mario
-//   Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as wide as the screen side by side,
-//   by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the game's frames it slid at twice
-//   the speed in every other one, and as it wrapped each copy jumped a screen's width, which RT64 slid across the
-//   screen in the frames between (patches/widescreen.c in that game). It holds until it is called again; mp_hud_reset
-//   forgets it, as does a call with a sprite of 0.
+//   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on,
+//   as a rescaled one does (but for 4-bit colour indices, which read it), so RT64 pairs none of its rectangles with
+//   the frame before's and draws it where it now is; it is unpaired that way alone, not as a sprite whose strips lie
+//   otherwise (join_strips). Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as
+//   wide as the screen side by side, by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the
+//   game's frames it slid at twice the speed in every other one, and as it wrapped each copy jumped a screen's width,
+//   which RT64 slid across the screen in the frames between (patches/widescreen.c in that game). The game cuts the
+//   left copy at the screen's edge, its strips starting another texel each game frame, which took the other palette
+//   each time as strips laid otherwise: in every wrap its nudge's palette was 0, two in four, RT64 paired it with
+//   none of the frame before's, and it stood where the game put it while the right copy slid on, a dark line down the
+//   jungle between them (n64hub/mario-party-recomp#377). It holds until it is called again; mp_hud_reset forgets it,
+//   as does a call with a sprite of 0.
+// - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
+//   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
+//   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
+//   sprite keeps its outline and the joins of its strips. It counts for that one draw (mp_hud_reset forgets one not
+//   drawn). For a game built with RT64's sub-pixel texture rectangles, which draws a rectangle at its quarter-pixel
+//   edges and its texture from its top; the sprite is drawn upscaled too (gEXForceUpscale2D, from mp_hud_sprite_start
+//   to its end), since RT64 samples a rectangle drawn a texel a pixel on the screen's grid of the console's pixels,
+//   wherever its edges are, and its picture still stepped a whole pixel at a time. Without these, a sprite the game
+//   bobs by a fraction of a pixel a frame stepped by whole ones and held still between, which at four or five times the
+//   console's height reads as a jitter. Mario Party's minigame roulette bobs its banner (the Lakitu figure, the sign it
+//   holds up and the sign's words) by up to 5 pixels on a sine (patches/roulette_banner.c in that game).
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -324,7 +360,31 @@
 //   0) has its mirror bit for s (or t) flipped in turn, game frame by game frame of a new scale: neither RT64 nor the
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
-//   frame rate while it zooms, as on the console, and is paired again once the scale holds.
+//   frame rate while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since
+//   drawn its zoom uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it.
+// - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
+//   a scene as texture rectangles in its own code and cuts those that reach past the screen's left or top edge at it,
+//   with the address of the display list's pointer it draws through and a key of the caller's (the function's
+//   address): each rectangle the game cut there is drawn uncut, as RT64's extended one (gEXTextureRectangle, three
+//   commands as the game's are, its edges signed), its edge as far past the screen's as the texels the game cut off
+//   it reach, from the texel it began at in the game frame before, or else 0. Its own in the frame before is the
+//   nearest drawn from the same texture and tile with the same texels at its lower right, which a cut at its upper left
+//   leaves as they were (within a texel and its corner's rounding); a call that drew nothing leaves the last's. The
+//   scissor cuts it where the game did, so the picture is the same. A rectangle the game cut has another texel at its
+//   cut edge in each game frame of a zoom, and RT64 pairs a rectangle at another scale only with one of the same texels
+//   at its corners: Mario Party 3's Vine With Me, zooming in on the winner on the goal ledge at the screen's right,
+//   draws its vines, leaves and ledges in some 250 rectangles, and the third of them the zoom pushed past the screen's
+//   left and top edges went unpaired, so the scene was kept unpaired whole (mp_hud_rescaled_start) and stepped at the
+//   game's frame rate. Uncut, each rectangle pairs with itself and grows smoothly with the rest in the frames between.
+//   A rectangle the game moved both edges of to 0 shows nothing, and is left as it is. A tile size the game sets just
+//   after loading its texels (gDPSetTileSize after gDPLoadTile) reaches down to the farthest row the game set the same
+//   to in any of these scenes in the last 120 calls that drew (some 2 seconds), as far as the texels loaded reach: Vine
+//   With Me draws its winner's banner and its row of tiles in strips loaded the same way in each game frame of the
+//   zoom, and sets a strip's lower edge a row higher in some than in others, and RT64 hashes a tile's texels to its
+//   lower edge and pairs a rectangle only with one of the same, so those strips went unpaired and stepped at the game's
+//   frame rate. A size the game sets a single row farther than that is held where it was: the row of tiles is sized a
+//   row farther in a few game frames of the zoom, rows it loaded but drew in no frame before, and that strip went
+//   unpaired in the first of them. The start sends a gEXEnable before the scene.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -363,14 +423,22 @@
 //   holds whatever TMEM had there: Mario Party 3's Chance Time machine, 172 pixels wide in strips of 4 rows of 8-bit
 //   colour indices, each tile 5 rows tall, had a magenta line across it at every strip's bottom as it dropped in. Cut
 //   to its rows, the tile clamps there (a tile with no mask is clamped), so that line is filtered with its own row.
-// - mp_hud_spanned_start and mp_hud_spanned_end, from the same hooks, for a picture whose strips load rows their
-//   rectangles stop short of: every tile in the span that clamps in t, sized (SetTileSize) past the last row its
-//   texture rectangles reach (from t, by dtdy, to each one's bottom edge), is cut to that row. The console filters a
-//   rectangle's last line at a texel a pixel and so stops short of the row under the rectangle's bottom edge, but at a
-//   higher resolution RT64 samples lines nearer that edge and filters them with the row under it, which the picture
-//   didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip from row 15 to 30 and draws it
-//   to row 27.5, so above 320x240 a dashed green line ran across the canopy and the background behind it in both
-//   halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the tile clamps there.
+// - mp_hud_spanned_start and mp_hud_spanned_end, from the same hooks, for a picture whose strips load rows or columns
+//   their rectangles stop short of: every tile in the span that clamps in t, sized (SetTileSize) past the last row its
+//   texture rectangles reach (from t, by dtdy, to each one's bottom edge), is cut to that row, and every tile that
+//   clamps in s, sized past the last column they reach (from s, by dsdx, to each one's right edge), to that column.
+//   The console filters a rectangle's last line at a texel a pixel and so stops short of the row under the
+//   rectangle's bottom edge, but at a higher resolution RT64 samples lines nearer that edge and filters them with the
+//   row under it, which the picture didn't mean to show: Mario Party 3's Vine With Me loads its leaves' second strip
+//   from row 15 to 30 and draws it to row 27.5, so above 320x240 a dashed green line ran across the canopy and the
+//   background behind it in both halves of the screen, plainest as it zoomed in on the winner. Cut to row 27, the
+//   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws
+//   the last columns of a picture of bushes 115 columns wide at the left of the winners' screen, its last strip
+//   loaded to column 115, a column past the picture, so with its texture filtered (Texture Filtering at Original) a
+//   dark line ran down the bushes' right edge there. Cut to column 114, the tile clamps there. An edge where another
+//   strip of the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or
+//   the next is a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to
+//   filter across into the next.
 // - recomp_hud_front_pictures, from a game's patch as a minigame's overlay is set up, says whether that minigame draws
 //   pictures as wide as the screen in front of its scene (a frame over it, the dark of a room around a light), not
 //   behind it. Such a picture is drawn on the scene, whose 3D is widened to the window: stretched across the window,
@@ -418,10 +486,12 @@
 // RT64 reads extended commands only after a gEXEnable in the same display list, so each start sends one.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -602,6 +672,9 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Nudge> nudges;
+    // A sprite a game's patch places between whole pixels down, from recomp_hud_sprite_lower: how many quarter pixels
+    // below its whole-pixel y its texture rectangles are drawn the next time it is, by its address.
+    std::unordered_map<gpr, int32_t> lowered;
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
@@ -649,6 +722,8 @@ namespace {
     // How wide the next sprite is on the screen, from mp_hud_sprite_width, and whether the one being drawn is a picture
     // as wide as the screen, with an aspect of its own until its end.
     float sprite_width = 0.0f;
+    // The next sprite's scale across, from mp_hud_sprite_scale: 0 where a game's hook doesn't say.
+    float sprite_scale = 0.0f;
     bool sprite_picture = false;
     // Whether a picture a game draws in its own code, from mp_hud_picture_start, is kept to 4:3 until its end.
     bool own_picture = false;
@@ -1325,6 +1400,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     }
     hand_read = -1;
     nudges.clear();
+    lowered.clear();
     own_sprites.clear();
     cursor_rows.clear();
     leap_unpairing = false;
@@ -1371,6 +1447,10 @@ extern "C" void mp_hud_sprite_width(uint8_t* rdram, float width) {
     sprite_width = width;
 }
 
+extern "C" void mp_hud_sprite_scale(uint8_t* rdram, float scale) {
+    sprite_scale = scale;
+}
+
 extern "C" void mp_hud_sprite_at(uint8_t* rdram, float x, float y) {
     sprite_x = x;
     sprite_y = y;
@@ -1407,8 +1487,8 @@ namespace {
     // none.
     gpr strips_key = 0;
 
-    // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps (and for a strips picture where
-    // its strips were, placed), and the palette its tiles take.
+    // A sprite drawn in strips, as unpair_rescaled last saw it: for a picture its first strip's steps and where its
+    // strips were, for a sprite how they lay (strip_layout) in placed, and the palette its tiles take.
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
@@ -1417,6 +1497,16 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Scaled> scaled;
+
+    // A sprite drawn in strips, as join_strips last saw it: its first strip's steps, and how many times in a row since
+    // they last changed it has been drawn at them.
+    struct Steps {
+        int32_t dsdx, dtdy;
+        int still;
+    };
+
+    // By the sprite's address.
+    std::unordered_map<gpr, Steps> sprite_steps;
 
     // A display list's command, its two words.
     struct Command {
@@ -1658,6 +1748,26 @@ namespace {
         return true;
     }
 
+    // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
+    // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
+    // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
+    // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
+    // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
+    // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
+    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t k = 0; k < strips.size(); k++) {
+            if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
+                continue;
+            }
+            int32_t joined = (k < joins.size()) && (joins[k] != 0);
+            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+                hash = (hash ^ (uint32_t)v) * 1099511628211ull;
+            }
+        }
+        return hash;
+    }
+
     // Where a strips picture's strips are (their edges and texture coordinates), as a hash: any two frames that differ
     // in one of them differ in it. With relative, their edges are counted from the first strip's corner, so a picture
     // moved whole, every strip as far, is placed as it was.
@@ -1673,26 +1783,31 @@ namespace {
         return hash;
     }
 
-    // A sprite drawn in more than one strip (key the sprite) at another scale than the last time it was drawn, or, for
-    // a picture behind the scene (laid), with its strips laid otherwise against each other, or a strips picture (key
-    // its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
+    // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
+    // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), at another scale or with its strips
+    // laid otherwise against each other, or a strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
     // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
-    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header.
+    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
+    // (recomp_hud_sprite_nudge) is unpaired by its nudge alone.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
-                         const std::vector<Strip>& strips, bool placed = false, bool laid = false) {
-        if ((key == 0) || (strips.size() < 2)) {
+                         const std::vector<Strip>& strips, bool placed = false, bool laid = false,
+                         uint64_t layout = 0) {
+        if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
-        uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
+        bool sprite = !placed && !laid;
+        uint64_t place = sprite ? layout : (placed ? placement(strips) : placement(strips, true));
+        int32_t dsdx = sprite ? 0 : strips[0].dsdx;
+        int32_t dtdy = sprite ? 0 : strips[0].dtdy;
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {strips[0].dsdx, strips[0].dtdy, 0, place};
+            scaled[key] = {dsdx, dtdy, 0, place};
             return;
         }
         Scaled& last = found->second;
-        if ((last.dsdx != strips[0].dsdx) || (last.dtdy != strips[0].dtdy) || (last.placed != place)) {
-            last.dsdx = strips[0].dsdx;
-            last.dtdy = strips[0].dtdy;
+        if ((last.dsdx != dsdx) || (last.dtdy != dtdy) || (last.placed != place)) {
+            last.dsdx = dsdx;
+            last.dtdy = dtdy;
             last.placed = place;
             last.palette ^= 1;
         }
@@ -1769,10 +1884,13 @@ namespace {
 
     // The sprite's commands from start to *gfx with each join of its strips drawn from one texture: see the header.
     // Left as they are where no strips join, or where the commands that would replace them don't fit in their place.
-    // Before that, a sprite whose scale changed is unpaired from the frame before (unpair_rescaled, by key). lined for a
-    // picture drawn behind the scene (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and
-    // whose edges are moved onto lines' tops first.
-    void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false) {
+    // A sprite growing or shrinking is drawn without joins, and one whose strips lie otherwise than the last time is
+    // unpaired from the frame before (unpair_rescaled, by key). lined for a picture drawn behind the scene
+    // (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and whose edges are moved onto
+    // lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose strips and joins each go
+    // on under the next (mp_hud_view_picture_start).
+    void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false,
+                     bool overlapped = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
             return;
@@ -1833,7 +1951,9 @@ namespace {
                     break;
             }
         }
-        unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        if (lined || laid) {
+            unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
         // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
@@ -1858,6 +1978,23 @@ namespace {
         for (size_t k = 0; k + 1 < strips.size(); k++) {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
+        }
+        if (!lined && !laid && (key != 0) && (strips.size() > 1)) {
+            // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
+            // drawn without joins (see the header).
+            auto found = sprite_steps.find(key);
+            if (found == sprite_steps.end()) {
+                sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 2};
+            } else if ((found->second.dsdx != strips[0].dsdx) || (found->second.dtdy != strips[0].dtdy)) {
+                found->second = {strips[0].dsdx, strips[0].dtdy, 0};
+            } else if (found->second.still < 2) {
+                found->second.still++;
+            }
+            if (sprite_steps[key].still < 2) {
+                std::fill(joins.begin(), joins.end(), 0);
+                any = false;
+            }
+            unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
         }
         if (!any) {
             return;
@@ -1897,12 +2034,16 @@ namespace {
             // A strip, a texel short at a join above it and one below. Then its join with the next: the two rows each
             // side of it loaded into its tile, drawn a texel up and down from it, from where the strip above leaves off
             // to where the next one starts (join_top, join_step).
+            // In an overlapped picture the strip goes on under its join and the join a line under the next strip, each
+            // drawn over the one before it, so neither edge between them is one RT64 can move apart: see the header.
             const Strip& strip = strips[next];
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
+            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below);
+            int32_t under_join = overlapped ? 4 : 0;
             const Command& coords = commands[i + 1];
-            if ((strip.yh - below) > (strip.yl + above)) {
-                out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(strip.yh - below), (c.w1 & ~0xFFFu) | (uint32_t)(strip.yl + above)});
+            if (strip_bottom > (strip.yl + above)) {
+                out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)strip_bottom, (c.w1 & ~0xFFFu) | (uint32_t)(strip.yl + above)});
                 out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)(strip.t + texels_down(above, strip.dtdy))});
                 out.push_back(commands[i + 2]);
             }
@@ -1911,7 +2052,8 @@ namespace {
                 int32_t row = under.t / TEXEL;
                 out.push_back(join_load(strip, row));
                 out.push_back(with_rows(strip.size, row - 2, row + 1));
-                out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)(under.yl + below), (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
+                int32_t join_bottom = std::min(under.yl + below + under_join, 0xFFF);
+                out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)join_bottom, (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
                 out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)join_top(strip, under, below)});
                 const Command& steps = commands[i + 2];
                 out.push_back({steps.w0, (steps.w1 & 0xFFFF0000u) | (uint16_t)join_step(strip, under, below)});
@@ -2107,6 +2249,37 @@ namespace {
             MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
             i += 2;
         }
+    }
+
+    // The sprite's commands from start to *gfx moved down as recomp_hud_sprite_lower said for this draw: each texture
+    // rectangle's top and bottom edges (u10.2 both) that many quarter pixels. Whether it was lowered for this draw (by
+    // 0 too), so drawn upscaled from its start.
+    bool lower_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
+        auto found = lowered.find(sprite);
+        if (found == lowered.end()) {
+            return false;
+        }
+        int32_t quarters = found->second;
+        lowered.erase(found);
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((quarters == 0) || (start == 0) || (end <= start)) {
+            return true;
+        }
+        int count = (end - start) / 8;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t op = w0 >> 24;
+            if ((op != 0xE4) && (op != 0xE5)) {
+                continue;
+            }
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t bottom = std::min<uint32_t>((w0 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
+            uint32_t top = std::min<uint32_t>((w1 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
+            MEM_W(i * 8, start) = (int32_t)((w0 & ~0xFFFu) | bottom);
+            MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | top);
+            i += 2;
+        }
+        return true;
     }
 
     // The most commands of a sprite own_sprite, a tint or a leapt sprite's unpairing looks at.
@@ -2311,6 +2484,16 @@ extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
     nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
 }
 
+// recomp_hud_sprite_lower(sprite, quarters), a native the patches call: the sprite at sprite has its texture rectangles
+// drawn quarters (0 to 4) quarter pixels below where the game puts them, the next time it is drawn: see the header.
+extern "C" void recomp_hud_sprite_lower(uint8_t* rdram, recomp_context* ctx) {
+    gpr sprite = (gpr)(int32_t)ctx->r4;
+    if (sprite == 0) {
+        return;
+    }
+    lowered[sprite] = std::clamp((int32_t)ctx->r5, 0, 4);
+}
+
 namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
@@ -2374,6 +2557,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
+    // A sprite lowered for this draw (recomp_hud_sprite_lower) is drawn upscaled, to its end: RT64 samples a texture
+    // rectangle drawn a texel a pixel (not upscaled) on the screen's grid of the console's pixels, wherever its
+    // quarter-pixel edges are, so its picture stepped a whole pixel at a time all the same.
+    if (lowered.count(sprite) != 0) {
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXForceUpscale2D(&commands[1], 1);
+        open_emit(rdram, gfx, commands, 2);
+    }
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
     sprite_leapt = false;
@@ -2389,6 +2581,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
     sprite_width = 0.0f;
+    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone. A 4:3
+    // picture keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
+    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f);
+    float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
+    sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
     float height = sprite_height;
@@ -2400,7 +2597,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_box = false;
     bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
-    sprite_picture = (width >= SCREEN_W) || box_picture || ((width == HALF) && (height >= SCREEN_H));
+    sprite_picture = ((width >= screen_wide) && !enlarged) || box_picture || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
     sprite_sides = false;
     picture_tint = 0;
@@ -3140,11 +3337,10 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
 
 namespace {
     // The viewport mp_hud_view_picture_start moved (its four floats' address, 0 for none), its words as they were, how
-    // far right and down it was moved, and where the scissor the picture's code writes from it is.
+    // far each was moved (left, top, right and bottom), and where the scissor the picture's code writes from it is.
     gpr view_moved = 0;
     uint32_t view_words[4] = {};
-    int32_t view_right = 0;
-    int32_t view_down = 0;
+    int32_t view_moves[4] = {};
     gpr view_scissor = 0;
     // Where the picture's strips start in the display list, after the scissor its code writes, for join_strips at
     // mp_hud_view_picture_end: 0 for none.
@@ -3152,12 +3348,17 @@ namespace {
     // Whether mp_hud_wide_strips_picture_start or mp_hud_view_picture_start set the rectangles' aspect, for
     // mp_hud_view_picture_end to put back.
     bool strips_wide = false;
+    // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
+    // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
+    // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
+    bool view_backdrop = false;
 }
 
 extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport, float left, float top, float right,
                                           float bottom, int32_t scissor) {
     view_moved = 0;
     strips_key = 0;
+    view_backdrop = true;
     // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
     // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
     // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
@@ -3181,21 +3382,27 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     for (int i = 0; i < 4; i++) {
         words[i] = (uint32_t)MEM_W(i * 4, viewport);
     }
+    // The viewport's top stays and its bottom goes twice as far down, its middle (where the picture is put) as far as
+    // the picture: the strips the function leaves out above the viewport's top and below its bottom are then those
+    // wholly above the screen and as many lines below it, not those above the moved top, and a strip is left out a
+    // frame after it is gone from the screen. Left out while a line of it still showed in a frame between the game's
+    // now and then: Bounce 'n' Trounce's canopy, as it grew, lost its top strip in a game frame where the strip went
+    // wholly above the moved top, and the strip under it, paired with its own place in the frame before, slid up from
+    // there over the frames between, black above it, a bar along the window's top edge flickering as it grew.
+    int32_t moves[4] = {moved_right, 0, moved_right, 2 * moved_down};
     // A rectangle's corner and a scissor's are 12 bits of quarter pixels: one moved past 1023 would wrap.
-    float far_right = std::fmax(right, word_float(words[2]));
-    float far_bottom = std::fmax(bottom, word_float(words[3]));
-    if ((word_float(words[0]) < 0.0f) || (word_float(words[1]) < 0.0f) || ((far_right + moved_right) > 1023.0f) ||
-        ((far_bottom + moved_down) > 1023.0f)) {
+    float far_right = std::fmax(right, word_float(words[2])) + moved_right;
+    float far_bottom = std::fmax(bottom + moved_down, word_float(words[3]) + moves[3]);
+    if ((word_float(words[0]) < 0.0f) || (word_float(words[1]) < 0.0f) || (far_right > 1023.0f) ||
+        (far_bottom > 1023.0f)) {
         return;
     }
     for (int i = 0; i < 4; i++) {
         view_words[i] = words[i];
-        float moved = (float)(((i % 2) == 0) ? moved_right : moved_down);
-        MEM_W(i * 4, viewport) = (int32_t)float_word(word_float(words[i]) + moved);
+        view_moves[i] = moves[i];
+        MEM_W(i * 4, viewport) = (int32_t)float_word(word_float(words[i]) + (float)moves[i]);
     }
     view_moved = viewport;
-    view_right = moved_right;
-    view_down = moved_down;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -moved_right * 4, -moved_down * 4,
@@ -3208,6 +3415,7 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
 extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     view_moved = 0;
     strips_key = (gpr)(int32_t)key;
+    view_backdrop = false;
     view_strips = (int32_t)MEM_W(0, gfx);
 }
 
@@ -3226,7 +3434,8 @@ extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32
 }
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
-    join_strips(rdram, gfx, view_strips, strips_key, true);
+    join_strips(rdram, gfx, view_strips, strips_key, true, false, view_backdrop);
+    view_backdrop = false;
     view_strips = 0;
     strips_key = 0;
     if (strips_wide) {
@@ -3248,10 +3457,12 @@ extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     uint32_t word0 = (uint32_t)MEM_W(0, view_scissor);
     uint32_t word1 = (uint32_t)MEM_W(4, view_scissor);
     if ((word0 >> 24) == 0xED) {
-        uint32_t x = 4 * (uint32_t)view_right;
-        uint32_t y = 4 * (uint32_t)view_down;
-        word0 = (word0 & 0xFF000000u) | ((((word0 >> 12) & 0xFFF) - x) << 12) | ((word0 & 0xFFF) - y);
-        word1 = (word1 & 0xFF000000u) | ((((word1 >> 12) & 0xFFF) - x) << 12) | ((word1 & 0xFFF) - y);
+        uint32_t left = 4 * (uint32_t)view_moves[0];
+        uint32_t top = 4 * (uint32_t)view_moves[1];
+        uint32_t right = 4 * (uint32_t)view_moves[2];
+        uint32_t bottom = 4 * (uint32_t)view_moves[3];
+        word0 = (word0 & 0xFF000000u) | ((((word0 >> 12) & 0xFFF) - left) << 12) | ((word0 & 0xFFF) - top);
+        word1 = (word1 & 0xFF000000u) | ((((word1 >> 12) & 0xFFF) - right) << 12) | ((word1 & 0xFFF) - bottom);
         MEM_W(0, view_scissor) = (int32_t)word0;
         MEM_W(4, view_scissor) = (int32_t)word1;
     }
@@ -3329,6 +3540,11 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    if (lower_sprite(rdram, gfx, sprite_start, sprite_drawn)) {
+        GfxCommand commands[1];
+        gEXForceUpscale2D(&commands[0], 0);
+        emit(rdram, gfx, commands, 1);
+    }
     if (sprite_unpairing) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
@@ -3518,6 +3734,213 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
 }
 
 namespace {
+    // A texture rectangle of a scene the game cuts at the screen's left and top edges, as a game frame drew it: the
+    // texture it was drawn from (the last gDPSetTextureImage before it) and its tile, the texels at its lower right
+    // (10.5), which a cut at its upper left leaves as they were, its lower right (quarter pixels), and the texels it
+    // begins at uncut.
+    struct UncutRect {
+        uint32_t image;
+        uint32_t tile;
+        int32_t end_s, end_t;
+        int32_t lrx, lry;
+        int32_t s0, t0;
+    };
+
+    // A scene (mp_hud_uncut_start and mp_hud_uncut_end): where its commands start, and its rectangles in the last
+    // game frame whose call drew any.
+    struct Uncut {
+        gpr start;
+        std::vector<UncutRect> before;
+    };
+
+    // The farthest row (10.2) the game set a tile size (gDPSetTileSize) to just after loading its texels
+    // (gDPLoadTile), and the call of mp_hud_uncut_end that drew (uncut_calls) it was last set in.
+    struct UncutSize {
+        uint32_t lrt;
+        uint32_t seen;
+    };
+
+    // By the texture the texels were loaded from, the tile, and its other corners (uls, ult, lrs), in any scene.
+    std::map<std::array<uint32_t, 5>, UncutSize> uncut_sizes;
+
+    // The calls of mp_hud_uncut_end that drew.
+    uint32_t uncut_calls = 0;
+
+    // A tile size not set in so many calls that drew is forgotten: some 2 seconds of a game drawing two such scenes at
+    // 30 frames a second.
+    constexpr uint32_t UNCUT_SIZE_CALLS = 120;
+
+    // A texel row in a tile size's coordinates (10.2).
+    constexpr uint32_t SIZE_ROW = 4;
+
+    // By the caller's key.
+    std::unordered_map<uint32_t, Uncut> uncut;
+
+    // The most commands of a scene mp_hud_uncut_end looks at.
+    constexpr int UNCUT_COMMANDS = 16384;
+
+    // A rectangle's step (5.10) as it draws: in copy mode it steps 4 texels a pixel as the game writes it, for 1.
+    int32_t uncut_step(int32_t step) {
+        return (step == 4 * STEP_ONE) ? STEP_ONE : step;
+    }
+
+    // Where a rectangle cut at 0 begins uncut, in quarter pixels (0 or less), from the texel it shows at 0 (cut, 10.5)
+    // and the texel it begins at uncut: the game moved its edge to 0 and its texel by as many texels as it cut off
+    // (a quarter pixel is step / 128 of the texel's 32nds).
+    int32_t uncut_edge(int32_t cut, int32_t begins, int32_t step) {
+        return -(int32_t)std::lround((double)(cut - begins) * 128.0 / uncut_step(step));
+    }
+
+    // Moves the lower edge of each tile size of a scene's commands the game set just after loading its texels down to
+    // the farthest row the game set it to in the last UNCUT_SIZE_CALLS (the same texture, tile and other corners, in
+    // any scene), as far as the texels loaded reach: rows the game draws those texels with itself. One the game moves
+    // a single row farther than that is held where it was, so a strip it first sizes a row farther in a frame of the
+    // zoom pairs with the frame before's (a row it then leaves out); farther still is taken as the game's new size.
+    void steady_sizes(uint8_t* rdram, gpr start, int count) {
+        uncut_calls++;
+        for (auto it = uncut_sizes.begin(); it != uncut_sizes.end();) {
+            it = (uncut_calls - it->second.seen > UNCUT_SIZE_CALLS) ? uncut_sizes.erase(it) : std::next(it);
+        }
+        uint32_t image = 0;
+        bool loaded = false;
+        uint32_t load_ult = 0, load_lrt = 0;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if (op == 0xFD) {
+                image = w1;
+                loaded = false;
+            } else if (op == 0xF4) {
+                loaded = true;
+                load_ult = w0 & 0xFFF;
+                load_lrt = w1 & 0xFFF;
+            } else if ((op == 0xF2) && loaded) {
+                loaded = false;
+                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                if (ult != load_ult) {
+                    continue;
+                }
+                UncutSize& size = uncut_sizes[{image, (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, ult, (w1 >> 12) & 0xFFF}];
+                bool held = (size.seen != 0) && (size.lrt <= load_lrt) &&
+                    ((lrt < size.lrt) || (lrt == size.lrt + SIZE_ROW));
+                if (held) {
+                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | size.lrt);
+                } else {
+                    size.lrt = lrt;
+                }
+                size.seen = uncut_calls;
+            }
+        }
+    }
+}
+
+extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    GfxCommand command;
+    gEXEnable(&command);
+    emit(rdram, gfx, &command, 1);
+    uncut[key].start = (int32_t)MEM_W(0, gfx);
+}
+
+extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
+    auto found = uncut.find(key);
+    if (found == uncut.end()) {
+        return;
+    }
+    Uncut& scene = found->second;
+    gpr start = scene.start;
+    gpr end = (int32_t)MEM_W(0, gfx);
+    scene.start = 0;
+    // A call that drew nothing leaves the rectangles of the last that drew.
+    if ((start == 0) || (end <= start) || ((end - start) / 8 > UNCUT_COMMANDS)) {
+        return;
+    }
+    int count = (int)((end - start) / 8);
+    steady_sizes(rdram, start, count);
+    // The rectangles (gSPTextureRectangle: the command, then its texels and its steps in two halves) in order, each
+    // with the texture it was drawn from.
+    std::vector<std::pair<int, uint32_t>> rects;
+    uint32_t image = 0;
+    for (int i = 0; i + 2 < count; i++) {
+        uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
+        if (op == 0xFD) {
+            image = (uint32_t)MEM_W(i * 8 + 4, start);
+        } else if ((op == 0xE4) && (((uint32_t)MEM_W(i * 8 + 8, start) >> 24) == 0xE1) &&
+                   (((uint32_t)MEM_W(i * 8 + 16, start) >> 24) == 0xF1)) {
+            rects.push_back({i, image});
+            i += 2;
+        }
+    }
+    std::vector<UncutRect> drawn;
+    drawn.reserve(rects.size());
+    for (const auto& [i, image] : rects) {
+        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+        uint32_t st = (uint32_t)MEM_W(i * 8 + 12, start);
+        uint32_t steps = (uint32_t)MEM_W(i * 8 + 20, start);
+        uint32_t tile = (w1 >> 24) & 7;
+        int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF), uly = (int32_t)(w1 & 0xFFF);
+        int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF), lry = (int32_t)(w0 & 0xFFF);
+        int32_t s = (int16_t)(st >> 16), t = (int16_t)(st & 0xFFFF);
+        int32_t dsdx = (int16_t)(steps >> 16), dtdy = (int16_t)(steps & 0xFFFF);
+        // One that shows nothing (the game puts both its edges at 0) is left as it is.
+        if ((lrx <= ulx) || (lry <= uly)) {
+            continue;
+        }
+        int32_t step_s = uncut_step(dsdx), step_t = uncut_step(dtdy);
+        int32_t end_s = s + (int32_t)(((int64_t)(lrx - ulx) * step_s) / 128);
+        int32_t end_t = t + (int32_t)(((int64_t)(lry - uly) * step_t) / 128);
+        const bool cut_s = (ulx == 0) && (dsdx > 0);
+        const bool cut_t = (uly == 0) && (dtdy > 0);
+        // Uncut it begins at the texels its own in the frame before began at, or at 0, and never past those it shows
+        // at 0. Its own: the nearest drawn from the same texture and tile with the same texels at its lower right,
+        // within a texel and the quarter pixels its corner was rounded to.
+        int32_t s0 = s, t0 = t;
+        if (cut_s || cut_t) {
+            const UncutRect* own = nullptr;
+            int32_t nearest = INT32_MAX;
+            const int32_t within_s = 32 + std::abs(step_s) / 64, within_t = 32 + std::abs(step_t) / 64;
+            for (const UncutRect& other : scene.before) {
+                if ((other.image != image) || (other.tile != tile) || (std::abs(other.end_s - end_s) > within_s) ||
+                    (std::abs(other.end_t - end_t) > within_t)) {
+                    continue;
+                }
+                int32_t off = std::abs(other.lrx - lrx) + std::abs(other.lry - lry);
+                if (off < nearest) {
+                    nearest = off;
+                    own = &other;
+                }
+            }
+            if (cut_s) {
+                s0 = std::min(s, (own != nullptr) ? own->s0 : 0);
+            }
+            if (cut_t) {
+                t0 = std::min(t, (own != nullptr) ? own->t0 : 0);
+            }
+        }
+        drawn.push_back({image, tile, end_s, end_t, lrx, lry, s0, t0});
+        // One that was not cut is left as the game drew it.
+        if ((s0 == s) && (t0 == t)) {
+            continue;
+        }
+        if (s0 != s) {
+            ulx = uncut_edge(s, s0, dsdx);
+        }
+        if (t0 != t) {
+            uly = uncut_edge(t, t0, dtdy);
+        }
+        GfxCommand commands[3];
+        gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx, uly, lrx, lry, tile, s0, t0, dsdx,
+                            dtdy);
+        for (int c = 0; c < 3; c++) {
+            MEM_W(i * 8 + c * 8, start) = (int32_t)commands[c].values.word0;
+            MEM_W(i * 8 + c * 8 + 4, start) = (int32_t)commands[c].values.word1;
+        }
+    }
+    scene.before = std::move(drawn);
+}
+
+namespace {
     // A picture the game draws in strips in its own code (mp_hud_loaded_start and mp_hud_loaded_end): the address of
     // the display list's pointer it draws through, and where its commands start, 0 for none.
     gpr loaded_gfx = 0;
@@ -3593,9 +4016,10 @@ namespace {
     // The most commands of a picture mp_hud_spanned_end looks at.
     constexpr int SPANNED_COMMANDS = 16384;
 
-    // A row in texture coordinates, of 1/4096ths (t's 1/32 times a line's 1/4 times dtdy's 1/1024), rounded down.
-    int64_t spanned_row(int64_t t) {
-        return (t >= 0) ? (t / 4096) : -((-t + 4095) / 4096);
+    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
+    // dtdy's 1/1024), rounded down.
+    int64_t spanned_texel(int64_t coord) {
+        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
     }
 }
 
@@ -3613,28 +4037,44 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
         return;
     }
     int count = (int)((end - start) / 8);
-    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in t (a clamp
-    // bit or no mask), and for each SetTileSize the last row its rectangles span: INT64_MIN for none drawn yet,
-    // INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
+    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in t
+    // (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span: INT64_MIN for
+    // none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
+    // And the picture each SetTileSize's tile was loaded from (the address of the SetTImg before the last load), and
+    // where each picture's tiles start, its first column and row: a texel past a strip's edge that another strip of
+    // the same picture starts on is that strip's, not past the picture.
     int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-    bool clamps[8] = {};
-    std::unordered_map<int, int64_t> reach;
+    bool clamps[8][2] = {};
+    std::unordered_map<int, std::array<int64_t, 2>> reach;
+    uint32_t image = 0, loaded = 0;
+    std::unordered_map<int, uint32_t> image_of;
+    std::unordered_map<uint32_t, std::vector<std::array<int64_t, 2>>> starts;
     for (int i = 0; i < count; i++) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         switch (w0 >> 24) {
             case 0xF5: {
                 uint32_t tile = (w1 >> 24) & 7;
-                clamps[tile] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
+                clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
                 break;
             }
+            case 0xFD:
+                image = w1;
+                break;
+            case 0xF3:
+                loaded = image;
+                break;
             case 0xF4:
+                loaded = image;
                 size_at[(w1 >> 24) & 7] = -1;
                 break;
             case 0xF2: {
                 uint32_t tile = (w1 >> 24) & 7;
                 size_at[tile] = i;
-                reach[i] = INT64_MIN;
+                reach[i] = { INT64_MIN, INT64_MIN };
+                image_of[i] = loaded;
+                starts[loaded].push_back({ ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 });
                 break;
             }
             case 0xE4:
@@ -3644,46 +4084,75 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                 if (at < 0) {
                     break;
                 }
-                int64_t& last = reach[at];
-                if (((w0 >> 24) != 0xE4) || !clamps[tile] || (i + 2 >= count) ||
+                std::array<int64_t, 2>& last = reach[at];
+                if (((w0 >> 24) != 0xE4) || (i + 2 >= count) ||
                     (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
                     (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
-                    last = INT64_MAX;
+                    last = { INT64_MAX, INT64_MAX };
                     break;
                 }
-                int64_t uly = w1 & 0xFFF, lry = w0 & 0xFFF;
-                int64_t t = (int16_t)((uint32_t)MEM_W((i + 1) * 8 + 4, start) & 0xFFFF);
-                int64_t dtdy = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) & 0xFFFF);
-                if ((dtdy < 0) || (lry < uly)) {
-                    last = INT64_MAX;
+                // Each axis (s across, t down): the rectangle's first and last edge (10.2), its first texel's
+                // coordinate (10.5) and its step a pixel (5.10).
+                uint32_t st = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
+                uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
+                const int64_t first[2] = { (w1 >> 12) & 0xFFF, w1 & 0xFFF };
+                const int64_t edge[2] = { (w0 >> 12) & 0xFFF, w0 & 0xFFF };
+                const int64_t coord[2] = { (int16_t)(st >> 16), (int16_t)(st & 0xFFFF) };
+                const int64_t step[2] = { (int16_t)(steps >> 16), (int16_t)(steps & 0xFFFF) };
+                // A rectangle with no width or height draws nothing, whatever its coordinates say: one cut to the
+                // screen's top edge (uly = lry = 0) comes with a t far past the picture's rows, and counting it would
+                // keep the tile whole.
+                if ((edge[0] == first[0]) || (edge[1] == first[1])) {
                     break;
                 }
-                // A rectangle with no height draws nothing, whatever its t says: one cut to the screen's top edge
-                // (uly = lry = 0) comes with a t far past the picture's rows, and counting it would keep the tile
-                // whole.
-                if (lry == uly) {
-                    break;
+                for (int axis = 0; axis < 2; axis++) {
+                    if (!clamps[tile][axis] || (step[axis] < 0) || (edge[axis] < first[axis])) {
+                        last[axis] = INT64_MAX;
+                        continue;
+                    }
+                    // The texels from the first coordinate to where the rectangle's far edge reaches, its last the
+                    // one that edge is in (or the one before, where it falls on a texel's start).
+                    int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                    int64_t texel =
+                        (far > coord[axis] * 128) ? spanned_texel(far - 1) : spanned_texel(coord[axis] * 128);
+                    if (last[axis] != INT64_MAX) {
+                        last[axis] = std::max(last[axis], texel);
+                    }
                 }
-                // The rows from t to where the rectangle's bottom edge reaches, its last the one that edge is in (or
-                // the one above, where it falls on a row's top).
-                int64_t bottom = t * 128 + (lry - uly) * dtdy;
-                int64_t row = (bottom > t * 128) ? spanned_row(bottom - 1) : spanned_row(t * 128);
-                last = std::max(last, row);
                 break;
             }
         }
     }
     for (const auto& [at, last] : reach) {
-        if ((last == INT64_MIN) || (last == INT64_MAX)) {
-            continue;
-        }
+        uint32_t w0 = (uint32_t)MEM_W(at * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(at * 8 + 4, start);
-        int64_t ult = ((uint32_t)MEM_W(at * 8, start) & 0xFFF) >> 2;
-        int64_t lrt = (w1 & 0xFFF) >> 2;
-        if ((last >= lrt) || (last < ult)) {
-            continue;
+        // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2).
+        const int64_t first[2] = { ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 };
+        const int64_t tile_last[2] = { ((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2 };
+        const int shift[2] = { 12, 0 };
+        const auto& others = starts[image_of[at]];
+        uint32_t cut = w1;
+        for (int axis = 0; axis < 2; axis++) {
+            if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                (last[axis] < first[axis])) {
+                continue;
+            }
+            // Another strip of the picture starting on the last texel the rectangles reach or the one after it: the
+            // strips meet there, and the game loads the texels past this one's edge to filter across into the next
+            // (Picking Panic's sky and canopy, in strips 40 texels each way, each loaded a texel past both edges), so
+            // the tile is left reaching them. One starting further on is not met: rows loaded but never drawn
+            // (Vine With Me's leaves) are still cut.
+            if (std::any_of(others.begin(), others.end(), [&](const std::array<int64_t, 2>& other) {
+                    return (other[axis] > first[axis]) && (other[axis] >= last[axis]) &&
+                        (other[axis] <= last[axis] + 1);
+                })) {
+                continue;
+            }
+            cut = (cut & ~(0xFFFu << shift[axis])) | ((uint32_t)last[axis] << (shift[axis] + 2));
         }
-        MEM_W(at * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | ((uint32_t)last << 2));
+        if (cut != w1) {
+            MEM_W(at * 8 + 4, start) = (int32_t)cut;
+        }
     }
 }
 
