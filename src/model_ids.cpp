@@ -652,6 +652,18 @@ namespace {
     // it wasn't walked.
     constexpr uint8_t NO_RANK = 0xFF;
     uint8_t queued_rank[QUEUE];
+    // Its matrix, where its game says it (mp_model_queued_at), and the queueing it came in: a camera's queue is filled
+    // before the first of it is drawn, so each queueing after a part drawn is another, and the places of one before it
+    // hold what that one left there.
+    struct QueuedAt {
+        gpr mtx;
+        uint32_t queueing;
+    };
+    QueuedAt queued_at[QUEUE];
+    uint32_t queueing = 1;
+    bool queueing_drawn = false;
+    // The places the queueing going on filled, up to the last one's.
+    int32_t queued_end = 0;
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -1423,12 +1435,104 @@ namespace {
         return nearest;
     }
 
+    // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
+    // no copy's number) drawn in the frame before: whether a part of another slot, queued for the same draw and drawn
+    // once in the frame before, turned that copy's place off it as it turned itself, to within a hundredth of how far
+    // apart they are (went_with's). A slot whose data another holds too is no witness, as the slots of one data can move
+    // on together, each to the next one's place. None where the game doesn't say its queued parts' matrices.
+    bool went_with_queue(uint8_t* rdram, uint32_t part_id, const float origin[3], int32_t frame) {
+        auto found = copies.find(part_id);
+        if ((found == copies.end()) || (found->second.frame != frame - 1)) {
+            return false;
+        }
+        const Copies& c = found->second;
+        const uint32_t camera = camera_of(part_id);
+        for (int32_t place = 0; place < queued_end; place++) {
+            const QueuedAt& at = queued_at[place];
+            const uint32_t id = queued[place];
+            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+                (camera_of(id) != camera)) {
+                continue;
+            }
+            const uint32_t slot = (id >> MODEL_SHIFT) & (SLOTS - 1);
+            const Held& h = held[camera][slot];
+            if ((h.data != slot_data[slot]) || (h.data == slot_data[(part_id >> MODEL_SHIFT) & (SLOTS - 1)])) {
+                continue;
+            }
+            // Its one copy of the frame before, drawn in this one already or not.
+            const uint32_t other = (h.model << MODEL_SHIFT) | (id & ((1u << MODEL_SHIFT) - 1));
+            auto by_copies = copies.find(other);
+            if (by_copies == copies.end()) {
+                continue;
+            }
+            const Copies& b = by_copies->second;
+            const uint32_t had = (b.frame == frame) ? b.had : ((b.frame == frame - 1) ? b.taken : 0);
+            if ((had == 0) || ((had & (had - 1u)) != 0)) {
+                continue;
+            }
+            uint32_t number = 0;
+            while (((had >> number) & 1u) == 0) {
+                number++;
+            }
+            auto by = seen.find(other | (number << COPY_SHIFT));
+            if (by == seen.end()) {
+                continue;
+            }
+            const Seen& was = by->second;
+            const bool drawn = (was.frame == frame) && (was.before_frame == frame - 1);
+            if (!drawn && (was.frame != frame - 1)) {
+                continue;
+            }
+            const Pose& pose_was = drawn ? was.before_pose : was.pose;
+            const float* was_at = drawn ? was.before : was.origin;
+            const Pose pose_now = pose(rdram, at.mtx);
+            if ((pose_now.sign == 0) || (pose_was.sign != pose_now.sign)) {
+                continue;
+            }
+            float now_at[3];
+            for (int k = 0; k < 3; k++) {
+                now_at[k] = element(rdram, at.mtx, 12 + k);
+            }
+            bool went = false;
+            for (int i = 0; !went && (i < COPIES); i++) {
+                if ((c.taken & (1u << i)) == 0) {
+                    continue;
+                }
+                float off = 0.0f;
+                float apart = 0.0f;
+                for (int k = 0; k < 3; k++) {
+                    float turned = 0.0f;
+                    for (int r = 0; r < 3; r++) {
+                        float t = pose_was.axes[0][r] * pose_now.axes[0][k] + pose_was.axes[1][r] * pose_now.axes[1][k] +
+                                  pose_was.axes[2][r] * pose_now.axes[2][k];
+                        turned += (c.now[i].origin[r] - was_at[r]) * t;
+                    }
+                    float now = origin[k] - now_at[k];
+                    off += (turned - now) * (turned - now);
+                    apart += now * now;
+                }
+                went = std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f));
+            }
+            if (!went) {
+                continue;
+            }
+            bool shared = false;
+            for (int32_t s = 0; !shared && (s < SLOTS); s++) {
+                shared = (s != (int32_t)slot) && (held[camera][s].data == h.data) && (held[camera][s].frame >= frame - 1);
+            }
+            if (!shared) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // A walked part's ID as the model its slot's parts are drawn as in this frame, chosen at the slot's first part drawn
     // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
     // copy there and no other slot took that model yet; or else that of another slot of its camera with its data drawn
     // in the frame before, not taken yet, whose same part it goes on from; or else, where it leapt off its way or its
     // model was taken, a model neither frame drew; or else the one it had.
-    uint32_t followed_id(uint32_t id, const float origin[3], int32_t frame) {
+    uint32_t followed_id(uint8_t* rdram, uint32_t id, const float origin[3], int32_t frame) {
         constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
         constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
         uint32_t camera = camera_of(id);
@@ -1449,7 +1553,14 @@ namespace {
             float own_stride = -1.0f;
             float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
-            if (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)) {
+            static const bool no_went = getenv("MP_NO_WENT") != nullptr;
+            const bool went = !no_went && own_free && (own_off > COPY_NEAR) &&
+                              went_with_queue(rdram, part_of(own), origin, frame);
+            if (getenv("MP_PART_LOG") != nullptr) {
+                fprintf(stderr, "FOLLOW %d slot %u own %03x free %d off %.4f stride %.4f went %d\n", frame, slot, own,
+                        own_free ? 1 : 0, own_off, own_stride, went ? 1 : 0);
+            }
+            if (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR))) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
                 float best_off = 0.0f;
@@ -1814,6 +1925,20 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
+// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
+extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+    if ((place < 0) || (place >= QUEUE)) {
+        return;
+    }
+    if (queueing_drawn) {
+        queueing_drawn = false;
+        queueing++;
+        queued_end = 0;
+    }
+    queued_at[place] = QueuedAt{ mtx, queueing };
+    queued_end = std::max(queued_end, place + 1);
+}
+
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
@@ -2170,6 +2295,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                               int32_t list_bytes) {
     pushed = false;
     push_frame = frame;
+    queueing_drawn = true;
     part_start = at;
     part_list = list;
     part_list_bytes = list_bytes;
@@ -2316,7 +2442,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (!is_course(id)) {
         if (!is_loose(id)) {
             id = reloaded_id(id, now, origin, frame);
-            id = followed_id(id, origin, frame);
+            id = followed_id(rdram, id, origin, frame);
         }
         float world_at[3];
         bool world = world_place(camera_of(id), origin, frame, world_at);
