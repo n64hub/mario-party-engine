@@ -48,14 +48,15 @@
 //   So a slot whose first part went with its camera keeps its model, however far off its way that part lies: where a
 //   part of another slot, queued for the same draw, turned that part's place off it as it turned itself, to within a
 //   hundredth of how far apart they are and a quarter of its step. A slot whose data another slot holds too is no
-//   witness to that, as the vines all move on together, each to the next one's place. Mario Party 1's Bash 'n' Cash,
-//   its camera easing to the end of its orbit round the player in the Bowser suit, pulls back from there at once: every
-//   slot's first part lay 0.06 to 0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and
-//   the room's two matrices, whose data is loaded again beside the old, were each drawn as a new model, in that frame
-//   and in the second after it. The frames between held the room, and with it 166 of the 218 tiles of the picture that
-//   moved, while the players went on (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the
-//   frames shown in that game frame changed the picture by 47.1 and 3.1 on the mean, and since, with the suit's and its
-//   head's parts drawn partway too (below), by 36.9, 25.9 and 26.0.
+//   witness to that, as the vines all move on together, each to the next one's place. With it, the line is gone from
+//   none of the swing's frames, its first two included. Mario Party 1's Bash 'n' Cash, its camera easing to the end of
+//   its orbit round the player in the Bowser suit, pulls back from there at once: every slot's first part lay 0.06 to
+//   0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and the room's two matrices, whose
+//   data is loaded again beside the old, were each drawn as a new model, in that frame and in the second after it. The
+//   frames between held the room, and with it 166 of the 218 tiles of the picture that moved, while the players went on
+//   (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the frames shown in that game frame
+//   changed the picture by 47.1 and 3.1 on the mean, and since, with the suit's and its head's parts drawn partway too
+//   (below), by 36.9, 25.9 and 26.0.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
