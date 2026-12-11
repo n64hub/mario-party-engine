@@ -45,11 +45,22 @@
 //   and the line, drawn at its own, went under it and came back (n64hub/mario-party-recomp#378). At 1280x720 with 120
 //   frames a second shown, the line was gone from 36 frames of the swing (v0.2.74), and from 2 since, at its first
 //   frame: the camera sets off from rest there, the sand's step of the frame before too short to tell it from a leap.
+//   So a slot whose first part went with its camera keeps its model, however far off its way that part lies: where a
+//   part of another slot, queued for the same draw, turned that part's place off it as it turned itself, to within a
+//   hundredth of how far apart they are. A slot whose data another slot holds too is no witness to that, as the vines
+//   all move on together, each to the next one's place. Mario Party 1's Bash 'n' Cash, its camera easing to the end of
+//   its orbit round the player in the Bowser suit, pulls back from there at once: every slot's first part lay 0.06 to
+//   0.28 of its distance from the eye off its way, after a step of 0.004 to 0.015, and the room's two matrices, whose
+//   data is loaded again beside the old, were each drawn as a new model, in that frame and in the second after it. The
+//   frames between held the room, and with it 166 of the 218 tiles of the picture that moved, while the players went
+//   on (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the frames shown in that game
+//   frame changed the picture by 47.1 and 3.1 on the mean, and since, by 35.5, 29.2 and 29.6.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
 //   a course's draw (below). One of another model queued in a walk (a model held at one of its parts, or a part taken
-//   from another model), whose part number is that model's, isn't.
+//   from another model), whose part number is that model's, isn't. And mp_model_queued_at after it, with the same place
+//   and the part's matrix, which tells which way the camera went before the queue's first part is drawn (above).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -448,9 +459,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 
 #include "display_list.h"
@@ -932,21 +943,25 @@ namespace {
         return std::isfinite(d) && (d < (MOVING * MOVING));
     }
 
-    // Whether a part went with a part of another model of its camera drawn before it in this frame that wasn't put back
-    // itself (the header says why): to within a hundredth of how far apart they are, as went_with's.
+    // Whether a part went with another model's part by of its camera, that part drawn in the frame before too and not
+    // put back itself (the header says why): to within a hundredth of how far apart they are, as went_with's.
+    bool went_with_part(const Placed& by, const Placed& part) {
+        if (by.course || !by.stepped || (by.wrapped >= 0) || (by.jumped == PUT_BACK) ||
+            (camera_of(by.id) != camera_of(part.id)) || ((by.id >> MODEL_SHIFT) == (part.id >> MODEL_SHIFT))) {
+            return false;
+        }
+        float apart = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            apart += (part.origin[c] - by.origin[c]) * (part.origin[c] - by.origin[c]);
+        }
+        const float off = carried_off(by, part);
+        return std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f));
+    }
+
+    // Whether a part went with one of the parts drawn before it in this frame.
     bool went_with_drawn(const Placed& part) {
         for (size_t i = 0; i < placed_count; i++) {
-            const Placed& by = placed[i];
-            if (by.course || !by.stepped || (by.wrapped >= 0) || (by.jumped == PUT_BACK) ||
-                (camera_of(by.id) != camera_of(part.id)) || ((by.id >> MODEL_SHIFT) == (part.id >> MODEL_SHIFT))) {
-                continue;
-            }
-            float apart = 0.0f;
-            for (int c = 0; c < 3; c++) {
-                apart += (part.origin[c] - by.origin[c]) * (part.origin[c] - by.origin[c]);
-            }
-            const float off = carried_off(by, part);
-            if (std::isfinite(off) && (off <= ((WENT_WITH * WENT_WITH * apart) + 1.0f))) {
+            if (went_with_part(placed[i], part)) {
                 return true;
             }
         }
@@ -1581,13 +1596,8 @@ namespace {
             float own_stride = -1.0f;
             float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
-            static const bool no_went = getenv("MP_NO_WENT") != nullptr;
-            const bool went = !no_went && own_free && (own_off > COPY_NEAR) &&
+            const bool went = own_free && (own_off > COPY_NEAR) &&
                               went_with_queue(rdram, part_of(own), origin, frame);
-            if (getenv("MP_PART_LOG") != nullptr) {
-                fprintf(stderr, "FOLLOW %d slot %u own %03x free %d off %.4f stride %.4f went %d\n", frame, slot, own,
-                        own_free ? 1 : 0, own_off, own_stride, went ? 1 : 0);
-            }
             if (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR))) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
@@ -1814,12 +1824,6 @@ namespace {
         }
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
-        if (getenv("MP_PART_LOG") != nullptr) {
-            fprintf(stderr, "INTERP %d %08x found %d last %d sign %d/%d far %d spun %d blinked %d passed %d moved %d jumped %d at %.1f %.1f %.1f\n",
-                    frame, id, (it != seen.end()) ? 1 : 0, (it != seen.end()) ? it->second.frame : -1,
-                    (it != seen.end()) ? (int)it->second.pose.sign : 0, (int)now.sign, far ? 1 : 0, spun ? 1 : 0,
-                    blinked ? 1 : 0, passed ? 1 : 0, moved ? 1 : 0, (int)jumped, origin[0], origin[1], origin[2]);
-        }
         seen[id] = next;
         return same && (now.sign != 0);
     }
@@ -2167,12 +2171,28 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     }
     // Put back: it moved 5 units or more, against its step of the frame before and more than twice as far, and not with
     // another model's part that wasn't (the header says why).
-    static const bool no_went = getenv("MP_NO_WENT2") != nullptr;
-    const bool seemed_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length));
-    const bool put_back = seemed_back && (no_went || !went_with_drawn(here));
-    if (seemed_back && (getenv("MP_PART_LOG") != nullptr)) {
-        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d\n", frame, here.id, std::sqrt(length),
-                std::sqrt(was_length), put_back ? 1 : 0);
+    const bool put_back = steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length)) &&
+                          !went_with_drawn(here);
+    if (getenv("MP_PART_LOG") != nullptr && steady && (length >= (MOVING * MOVING)) && (along < 0.0f) && (length > (4.0f * was_length))) {
+        fprintf(stderr, "BACK %d %08x step %.2f was %.2f put %d\n", frame, here.id, std::sqrt(length), std::sqrt(was_length), put_back ? 1 : 0);
+    }
+    // And a part put back before it in this frame that went with this one wasn't: it was only drawn first. It is placed
+    // as it was before, and its stand-in, made of that move, isn't kept past this frame.
+    for (size_t i = 0; !put_back && (i < placed_count); i++) {
+        Placed& other = placed[i];
+        if (other.course || !other.stepped || (other.jumped != PUT_BACK) || !went_with_part(here, other)) {
+            continue;
+        }
+        if (getenv("MP_PART_LOG") != nullptr) {
+            fprintf(stderr, "UNDO %d %08x by %08x steady %d\n", frame, other.id, here.id, steady ? 1 : 0);
+        }
+        if ((other.wrapped >= 0) && (wraps[other.wrapped].id == other.id)) {
+            wraps[other.wrapped].wrapped = frame - WRAP_KEPT;
+        }
+        other.wrapped = -1;
+        other.jumped = other.jumped_before;
+        const uint32_t other_camera = camera_of(other.id);
+        regroup(rdram, other, drawn_kept(other, other_camera), turning_camera[other_camera]);
     }
     // Put back as its model's copy jumped another way: another part of it drawn before it in this frame jumped off its
     // step by 5 units or more, more than 60 degrees off this part's jump. And a part of the copy put back before it in
@@ -2262,6 +2282,9 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
             }
             at += 24;
             here.wrap_id = WRAP_ID_BASE | (uint32_t)index;
+            if (getenv("MP_PART_LOG") != nullptr) {
+                fprintf(stderr, "STAND %d %08x\n", frame, here.id);
+            }
             return at;
         }
     }
@@ -2659,11 +2682,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     here.keep = keep;
     const bool kept = drawn_kept(here, camera);
-    if (getenv("MP_PART_LOG") != nullptr) {
-        fprintf(stderr, "PART %d %08x cam %u keep %d kept %d paired %d own %d doubt %d jumped %d turning %d flew %d cut %d\n",
-                frame, id, camera, keep ? 1 : 0, kept ? 1 : 0, paired ? 1 : 0, here.own ? 1 : 0, here.doubt ? 1 : 0,
-                (int)here.jumped, (int)turning_camera[camera], flew ? 1 : 0, cut[camera] ? 1 : 0);
-    }
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
     }
