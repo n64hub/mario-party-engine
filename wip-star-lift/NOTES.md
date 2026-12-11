@@ -54,3 +54,12 @@ Delete this folder before any PR. Nothing in `src/` is changed yet.
   `--seconds`.
 - `hs.sh <dump> <sheet.mjs args>`: runs sheet.mjs on helga in the frame-dump image (no node on helga itself).
 - Kept dumps go 6 h after last use (FRAME_DUMP_KEEP_HOURS), m0 included (made 12:39 CET).
+
+## Fourth session, 2026-12-11: done, no engine change needed
+- The table above is wrong in one line: 1158244 with the early return shows the same one-frame ring (frames 436-437),
+  missed by looking at every 3rd picture. The stand-ins never made a ring.
+- v0.2.64's ring: a wall section past the eye drawn at its new place. Fixed in f4bac69.
+- v0.2.73's rings: sections that took a new model ID and lost their pair. Fixed in 0d9d934, in v0.2.75 (412747b).
+- Rings counted by angle in every in-between frame: departure 17 in v0.2.73, 0 in v0.2.75 and main; arrival with
+  3f5a66b's model_ids.cpp 32, with the early return 33, v0.2.75 and main 0.
+- #330 answered and closed.
