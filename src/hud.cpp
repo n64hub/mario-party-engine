@@ -280,23 +280,23 @@
 //   the screen's edges, and cuts a texture rectangle off at x 0 in its own code (gSPScisTextureRectangle), so
 //   mp_hud_sprite_reach, from a game's hook just after mp_hud_sprite_start, moves a message's sprite drawn as
 //   rectangles right by as far as the window reaches past 4:3 (its x, an s16 at the address given, put back by
-//   mp_hud_sprite_end), and aligns its rectangles from the screen's centre as far back left (gEXSetRectAlign): it is
-//   drawn where it was, and cut off at the window's edge, not 4:3's. mp_hud_sprite_reach_float does the same for a
-//   game whose sprite's x is a float (Mario Party 2's SprDisp, whose PutSprite cuts a rectangle off at x 0 too: Game
-//   Setup's cards, sliding in from past the screen's left edge, were cut off at 4:3's). PutSprite cuts a rectangle off
-//   at y 0 the same way, and a sprite drawn in strips (a texture rectangle a few rows each) cut there changes from one
-//   game frame to the next: the strip at the cut shorter each frame, and the ones under it joined (join_strips) at
-//   rows that move with it, so RT64 paired none of them across the game frames (matchRectScrolls pairs a rect with
-//   one of the same size and texels). mp_hud_sprite_lift_float, from the hook after mp_hud_sprite_reach_float, moves
-//   such a sprite (drawn as rectangles, up to the screen's height tall, starting above its top and reaching into it)
-//   down by whole pixels till its top is in the screen (its y, a float at the address given, its centre, put back by
-//   mp_hud_sprite_end), and aligns its rectangles as far back up (gEXSetRectAlign, x as mp_hud_sprite_reach_float
-//   aligned it): drawn where it was, whole, and cut off at the window's top edge by its scissor. Mario Party 2's Mario
-//   Land menu slides its wooden sign up past the screen's top, 15 strips 10 rows each, and the frames between the
-//   game's drew it torn into strips, stretched rows and gaps. mp_hud_sprite_left and
-//   mp_hud_sprite_right, from a game's hook where the sprite manager drops a sprite wholly off the screen (its left
-//   past 320, its right before 0), say where the window's edges are in the sprite's x, moved or not, so one in the
-//   window's sides is drawn.
+//   mp_hud_sprite_end), and draws its rectangles as far back left, with no origin (gEXSetRectAlign), so RT64 doesn't
+//   put them on its grid of the console's pixels, which 4:3's left edge is off at 16:9: it is drawn where it was, and
+//   cut off at the window's edge, not 4:3's. mp_hud_sprite_reach_float does the same for a game whose sprite's x is a
+//   float (Mario Party 2's SprDisp, whose PutSprite cuts a rectangle off at x 0 too: Game Setup's cards, sliding in
+//   from past the screen's left edge, were cut off at 4:3's). PutSprite cuts a rectangle off at y 0 the same way, and a
+//   sprite drawn in strips (a texture rectangle a few rows each) cut there changes from one game frame to the next: the
+//   strip at the cut shorter each frame, and the ones under it joined (join_strips) at rows that move with it, so RT64
+//   paired none of them across the game frames (matchRectScrolls pairs a rect with one of the same size and texels).
+//   mp_hud_sprite_lift_float, from the hook after mp_hud_sprite_reach_float, moves such a sprite (drawn as rectangles,
+//   up to the screen's height tall, starting above its top and reaching into it) down by whole pixels till its top is
+//   in the screen (its y, a float at the address given, its centre, put back by mp_hud_sprite_end), and aligns its
+//   rectangles as far back up (gEXSetRectAlign, x as mp_hud_sprite_reach_float aligned it): drawn where it was, whole,
+//   and cut off at the window's top edge by its scissor. Mario Party 2's Mario Land menu slides its wooden sign up past
+//   the screen's top, 15 strips 10 rows each, and the frames between the game's drew it torn into strips, stretched
+//   rows and gaps. mp_hud_sprite_left and mp_hud_sprite_right, from a game's hook where the sprite manager drops a
+//   sprite wholly off the screen (its left past 320, its right before 0), say where the window's edges are in the
+//   sprite's x, moved or not, so one in the window's sides is drawn.
 //   Every other sprite in the 4:3 middle (none of a panel's, a side's or the bar's) is drawn the same way, where the
 //   game puts it and cut off at the window's edges: Shell Game's coins, poured from past the screen's top-left corner
 //   into the player, were cut off at 4:3's left edge, and those wholly past it not drawn. Only one that reaches past
@@ -2864,14 +2864,17 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
     return true;
 }
 
-// The rectangles of a sprite moved right by sprite_reach, aligned from the window's centre as far back left.
+// The rectangles of a sprite moved right by sprite_reach, drawn as far back left.
 static void reach_align(uint8_t* rdram, gpr gfx) {
-    // A rectangle drawn at x is at the window's centre plus x plus the offset: back by as far as it was moved, from
-    // the screen's left edge.
-    int32_t offset = -(HALF + sprite_reach) * 4;
+    // A rectangle drawn at x is at x plus the offset, back by as far as it was moved, with no origin: where the game put
+    // it, as a sprite that doesn't reach is drawn. RT64 puts a rectangle aligned to an origin on the grid of the
+    // console's pixels from the window's left edge, which 4:3's left edge is off at 16:9 (a third of a pixel at 720p):
+    // aligned to the centre, Cake Factory's wall, four sprites side by side, had its outer ones drawn a pixel left of
+    // the middle ones, a black line where the first met the second.
+    int32_t offset = -sprite_reach * 4;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
-    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, offset, 0, offset, 0);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, offset, 0, offset, 0);
     open_emit(rdram, gfx, commands, 3);
 }
 
@@ -3007,11 +3010,10 @@ extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float h
     MEM_W(0, y) = (int32_t)value.u;
     // Its rectangles drawn as far back up, and as far back left as mp_hud_sprite_reach_float moved them right.
     bool moved = sprite_reaching && (sprite_moved != 0);
-    int32_t offset = moved ? -(HALF + sprite_reach) * 4 : 0;
-    uint32_t origin = moved ? G_EX_ORIGIN_CENTER : G_EX_ORIGIN_NONE;
+    int32_t offset = moved ? -sprite_reach * 4 : 0;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
-    gEXSetRectAlign(&commands[1], origin, origin, offset, -lift * 4, offset, -lift * 4);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, offset, -lift * 4, offset, -lift * 4);
     open_emit(rdram, gfx, commands, 3);
 }
 
