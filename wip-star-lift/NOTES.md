@@ -36,3 +36,21 @@ Delete this folder before any PR. Nothing in `src/` is changed yet.
   as the before at their spot; then main's every frame there as the after.
 - The first session's commands (remote_frame_dump.sh lines, --seconds) are in its transcript under
   tiss's claude/projects/*star-lift-transition*; *.jsonl (grep "remote_frame_dump").
+
+## Third session (tiss, handover 3), 2026-12-11 ~18:00 Oslo
+- How m0 ran (from its folder): lift.txt, `--window 1280x720`, a 10 s dump starting 105.3 s after launch (wall), so
+  its `--seconds` was most likely `105-115` (RT64_FRAME_DUMP_SECONDS counts from launch). Frames dump at 640x360.
+- Ran both on helga, kept (`rush2049/frame-dumps/c17968689046010000-d73`, `-dmain`), 20 s each:
+  ```
+  export N64RB=C:/Users/Alek/Documents/Source/N64Recomp-browser; source ~/.claude/helga-queue.sh
+  R=rush2049/mp3-star-lift-17968689046010000/repo/roms/marioparty3.us.z64
+  bash "$OPS_TOOLS/remote_frame_dump.sh" rush2049/17968689046010000-tools/v0273/MarioParty3Recompiled-v0.2.73-linux-x64 \
+    MarioParty3Recompiled marioparty3.n64.us.1.0 $R lift.txt d73 --window 1280x720 --rate 120 --seconds 95-115 --keep
+  (same with rush2049/mp3-star-lift-17968689046010000/game-main and dmain)
+  ```
+  Results: d73 1686 frames, dmain 1687, both 84 presented/s but only 1.2-1.4 of the game's own a second: the game
+  barely moved in 95-115, so the span probably MISSED the lift (m0's had 19.3/s). Not yet looked at. First list the
+  frames (`bash hs.sh d73 list`) and a sheet; if it's a still screen, compare plan.log wall times with m0's and move
+  `--seconds`.
+- `hs.sh <dump> <sheet.mjs args>`: runs sheet.mjs on helga in the frame-dump image (no node on helga itself).
+- Kept dumps go 6 h after last use (FRAME_DUMP_KEEP_HOURS), m0 included (made 12:39 CET).
