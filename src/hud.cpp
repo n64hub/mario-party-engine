@@ -104,7 +104,13 @@
 //   and a strip a texel short at a join in one game frame and whole in the next left, in the frames between, a line of
 //   what lies behind it where the join had been: Mario Party's text window, as it closes before Toad in Mushroom
 //   Village, showed a dark line across it at a row between two of its strips. Without joins its strips meet edge to
-//   edge in every game frame. They come back a game frame after it stops, where it stands still.
+//   edge in every game frame. They come back a game frame after it stops, where it stands still. A sprite drawn for
+//   the first time is drawn without joins too, which come back in its next game frame if it is at the same scale:
+//   drawn with them, its strips lay otherwise in its first step of size than in its first frame, and it was unpaired
+//   for it, so Mario Party 3's board title card, which appears at its own size and grows to 1.33 times it in the next
+//   game frame, made that first step whole, held for a game frame (Chilly Waters' at 4096x2160: 291 pixels wide in
+//   the dump, then 388 for three presents). Its first step now pairs and is drawn between (291, 315, 339), as every
+//   step after it is.
 //   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
 //   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again,
 //   so RT64 pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour
@@ -156,7 +162,12 @@
 //   larger than its picture (a scale over 1) is never a picture behind the scene by its width: Mario Party 3's board
 //   title card (a picture 226 wide) overshoots to about 1.6 times its size as it bounces in, wider than the screen, and
 //   was stretched over the window for that game frame, wider by the window's aspect than the frames either side of it,
-//   and unpaired from them by the switch (#126). A game whose hook doesn't say has every sprite judged by its width.
+//   and unpaired from them by the switch (#126). Nor is one as wide as the screen stretched by RT64: it is kept to 4:3
+//   (G_EX_ASPECT_ADJUST) until its end, since RT64 stretches by itself a rectangle that covers the screen's whole
+//   width, as the card's strips do at its overshoot (-3 to 322), so it was stretched all the same: Chilly Waters' at
+//   4096x2160, 562 to 584 pixels wide in the dump for that game frame where its own size makes it about 417, between
+//   frames of 388 and 408; it now peaks at 396, drawn between. A game whose hook doesn't say has every sprite judged
+//   by its width.
 //   In a 4:3 picture its scale changes nothing: one as wide as the screen is kept to 4:3 as any other, since RT64
 //   would stretch it by itself (Mario Party 3's title logo, which zooms in from twice its size). One up to two pixels
 //   short of the screen is kept so there too, its rectangles rounding out to the scissor's whole width.
@@ -771,6 +782,8 @@ namespace {
     // The next sprite's scale across, from mp_hud_sprite_scale: 0 where a game's hook doesn't say.
     float sprite_scale = 0.0f;
     bool sprite_picture = false;
+    // Whether the one being drawn is drawn larger than its picture and as wide as the screen, kept to 4:3 until its end.
+    bool sprite_enlarged = false;
     // Whether a picture a game draws in its own code, from mp_hud_picture_start, is kept to 4:3 until its end.
     bool own_picture = false;
     // Whether the one being drawn is a piece of the bar, stretched as a picture under a scissor of the whole window.
@@ -2061,10 +2074,11 @@ namespace {
         }
         if (!lined && (key != 0) && (strips.size() > 1)) {
             // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
-            // drawn without joins (see the header), a picture behind the scene too.
+            // drawn without joins (see the header), a picture behind the scene too, and so is one drawn for the first
+            // time, which may start growing in its next.
             auto found = sprite_steps.find(key);
             if (found == sprite_steps.end()) {
-                sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 2};
+                sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 1};
             } else if ((found->second.dsdx != strips[0].dsdx) || (found->second.dtdy != strips[0].dtdy)) {
                 found->second = {strips[0].dsdx, strips[0].dtdy, 0};
             } else if (found->second.still < 2) {
@@ -2841,6 +2855,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                          (picture_4x3 || sprite_front) ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_STRETCH);
         open_emit(rdram, gfx, commands, 2);
         return;
+    }
+    // One drawn larger than its picture and as wide as the screen is kept to 4:3 (see the header), RT64 stretching by
+    // itself a rectangle that covers the screen's width.
+    sprite_enlarged = enlarged && (width >= screen_wide);
+    if (sprite_enlarged) {
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXSetRectAspect(&commands[1], G_EX_ASPECT_ADJUST);
+        open_emit(rdram, gfx, commands, 2);
     }
 
     // A message's letter, drawn in the 4:3 middle under a scissor of the whole window.
@@ -3894,6 +3917,13 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     }
     sprite_step_moved = false;
     lift_end(rdram, gfx);
+    if (sprite_enlarged) {
+        sprite_enlarged = false;
+        GfxCommand commands[2];
+        gEXEnable(&commands[0]);
+        gEXSetRectAspect(&commands[1], G_EX_ASPECT_AUTO);
+        close_emit(rdram, gfx, commands, 2);
+    }
     gpr drawn_from = sprite_start;
     const bool drawn_nudged = nudges.find(sprite_drawn) != nudges.end();
     sprite_start = 0;
