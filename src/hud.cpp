@@ -83,7 +83,10 @@
 //   lines, its texture coordinates moved as far, to within 1/32 of a texel: a texture rectangle covers whole lines, and
 //   its texture coordinates start at the line its top is in, so a join edged part way down a line drew its rows a line
 //   ahead and past the last one it loaded, with a step at each of its edges. Strips are loaded a few rows at a time
-//   with a LoadTile, a 4-bit texture as 8-bit texels half as wide (its edge part way into one), or with a LoadBlock
+//   with a LoadTile, a 4-bit texture as 8-bit texels half as wide (its edge part way into one), which may load the
+//   next strip's first row as well, the row the console's filter reads at the strip's bottom edge (Mario Party 2's
+//   Honeycomb Havoc, its sky, tree and ground in strips of five rows each loading six: left unjoined, a smeared step
+//   ran across the window at every strip's top, every 45 pixels at 2160 lines), or with a LoadBlock
 //   from an image set at each strip's first row, whose join loads its rows as far into the strip above's image (Mario
 //   Party 3's speech bubble in Chance Time: its outline, 192 texels of 4-bit colour indices in strips of 21 rows, had a
 //   line across it at each join). As the bubble grows open, the game rounds each strip's height to whole lines, so a
@@ -1592,7 +1595,7 @@ namespace {
         Command image, load_tile, own_tile, load, size;
         // A strip of a picture drawn behind the scene (join_strips' lined) under another: its top on a line's top, moved
         // down onto it with its texture coordinates where it was part way down one, so they may start part way into
-        // its first row, and its load may begin with the last row of the one above's.
+        // its first row (its load may begin with the last row of the one above's, as any strip's may: next_rows).
         bool lined = false;
     };
 
@@ -1696,12 +1699,15 @@ namespace {
     // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
     // LoadBlock from an image set at each one's first row, a's image as many rows on as a has, and whether a join of
     // the two can load the four rows each side of it. A cut a (whole_rows) goes on to b if b is at least two rows
-    // into the texture, so the join's four rows start in it.
+    // into the texture, so the join's four rows start in it. a's LoadTile may end on b's first row, a row past those a
+    // draws, which the console's filter reads at a's bottom edge (Mario Party 2's Honeycomb Havoc, func_8007A7FC_7B3FC:
+    // its picture in strips of five rows drawn five lines tall, each loading six), as a lined b's load may begin with
+    // the last row of the one above's.
     bool next_rows(const Strip& a, const Strip& b, bool cut) {
         if (whole_rows(a, cut) && whole_rows(b)) {
             return same(a.image, b.image) && (columns(a.load) == columns(b.load)) &&
                    ((last_row(a.load) + 1 == first_row(b.load)) ||
-                    (b.lined && (last_row(a.load) == first_row(b.load)) && (first_row(b.load) > first_row(a.load)))) &&
+                    ((last_row(a.load) == first_row(b.load)) && (first_row(b.load) > first_row(a.load)))) &&
                    (first_row(b.load) >= 2);
         }
         if (!block_rows(a) || !block_rows(b)) {

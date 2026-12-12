@@ -54,7 +54,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
-  height) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
+  height, Mario Party 2's Honeycomb Havoc's sky, tree and ground, five rows a strip, each loading the next one's first
+  row too) is filtered across each join of its strips, with no hard line along it. One drawn in strips that grows or
   shrinks (Mario Party's text windows as they open and close, Mario Party 3's title logo as it bounces) grows or
   shrinks whole in the frames between the game's too, not at the game's rate, with no line between its strips.
   A scene a game draws as texture rectangles in its own code at a scale that changes (Mario Party 3's Vine With Me
