@@ -117,7 +117,15 @@
 //   game frame before and the rest at the new one, torn into bands.
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
-//   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. Mario Party 2's
+//   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
+//   is a sprite growing or shrinking as any other: drawn without joins, and unpaired only where its strips lie
+//   otherwise (strip_layout), its last layout kept beside where its strips were whichever way it was drawn; and a
+//   strip the game cut at the screen's left edge is drawn uncut from the picture's first texel past it (uncut_left),
+//   as the game cuts another texel there at each scale. Mario Party 3's title logo bounces to wider than the screen
+//   and back (1.04, 1.19, 1.17 and 1.07 times its size): every one of those game frames was unpaired for its new
+//   scale, so the bounce was held at the game's rate; now RT64 draws the frames between. Its opening zoom, from 2.3
+//   times down, stays held: the game cuts it at the top, so its strips above the screen go and come, and shifts its
+//   texels a row in some frames, so the strips lie otherwise. Mario Party 2's
 //   Totem Pole Pound draws its backdrop of cliffs, 328 wide, in strips joined every few lines, and moves it up and
 //   down with the camera by part of a line a frame: the game rounds each strip's edges to whole lines, so some strips
 //   kept their size and texels and others didn't, RT64 paired the ones that did with the frame before's and slid them
@@ -1526,12 +1534,12 @@ namespace {
     // none.
     gpr strips_key = 0;
 
-    // A sprite drawn in strips, as unpair_rescaled last saw it: for a picture its first strip's steps and where its
-    // strips were, for a sprite how they lay (strip_layout) in placed, and the palette its tiles take.
+    // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
+    // picture), how they lay (strip_layout), and the palette its tiles take.
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
-        uint64_t placed;
+        uint64_t placed, layout;
     };
 
     // By the sprite's address.
@@ -1823,10 +1831,11 @@ namespace {
     }
 
     // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
-    // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), at another scale or with its strips
-    // laid otherwise against each other, or a strips picture (key its caller's, placed) at another scale or place, has every tile setting of its commands (those at start, as
-    // commands holds them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a
-    // mirror bit it doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
+    // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
+    // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
+    // placed) at another scale or place, has every tile setting of its commands (those at start, as commands holds
+    // them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a mirror bit it
+    // doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
     // (recomp_hud_sprite_nudge) is unpaired by its nudge alone.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
@@ -1834,22 +1843,25 @@ namespace {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
-        bool sprite = !placed && !laid;
-        uint64_t place = sprite ? layout : (placed ? placement(strips) : placement(strips, true));
-        int32_t dsdx = sprite ? 0 : strips[0].dsdx;
-        int32_t dtdy = sprite ? 0 : strips[0].dtdy;
+        uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
+        int32_t dsdx = strips[0].dsdx;
+        int32_t dtdy = strips[0].dtdy;
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, 0, place};
+            scaled[key] = {dsdx, dtdy, 0, place, layout};
             return;
         }
         Scaled& last = found->second;
-        if ((last.dsdx != dsdx) || (last.dtdy != dtdy) || (last.placed != place)) {
-            last.dsdx = dsdx;
-            last.dtdy = dtdy;
-            last.placed = place;
-            last.palette ^= 1;
+        bool rescaled = (last.dsdx != dsdx) || (last.dtdy != dtdy);
+        bool otherwise;
+        if (placed) {
+            otherwise = rescaled || (last.placed != place);
+        } else if (laid && !rescaled) {
+            otherwise = last.placed != place;
+        } else {
+            otherwise = last.layout != layout;
         }
+        last = {dsdx, dtdy, last.palette ^ (otherwise ? 1u : 0u), place, layout};
         if (last.palette == 0) {
             return;
         }
@@ -1868,6 +1880,35 @@ namespace {
                 c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
             }
             MEM_W(i * 8 + 4, start) = (int32_t)c.w1;
+        }
+    }
+
+    // A picture behind the scene growing or shrinking (join_strips' laid) with each strip the game cut at x 0, its
+    // texel there as far into the picture as it cut, drawn uncut from the picture's first texel, its edge as far past
+    // the screen's (whole pixels, the game's cut), as RT64's extended rectangle, whose edges are signed (the sprite's
+    // start sent a gEXEnable): RT64 pairs a strip at another scale only with one of the same texels at its corners,
+    // and the game cuts another texel at x 0 in each game frame. The scissor cuts it where the game did, so the
+    // picture is the same. Its strips (and commands, as start holds them) are left as drawn.
+    void uncut_left(uint8_t* rdram, gpr start, std::vector<Command>& commands, std::vector<Strip>& strips) {
+        for (Strip& strip : strips) {
+            if ((strip.xl != 0) || (strip.xh <= 0) || (strip.s <= 0) || (strip.dsdx <= 0)) {
+                continue;
+            }
+            int32_t cut = (int32_t)std::lround((double)strip.s * 128.0 / strip.dsdx);
+            if (cut <= 0) {
+                continue;
+            }
+            int32_t s0 = strip.s - cut * strip.dsdx / 128;
+            GfxCommand rect[3];
+            gEXTextureRectangle(&rect[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -cut, strip.yl, strip.xh, strip.yh,
+                                strip.tile, s0, strip.t, strip.dsdx, strip.dtdy);
+            for (int c = 0; c < 3; c++) {
+                commands[strip.index + c] = {rect[c].values.word0, rect[c].values.word1};
+                MEM_W((strip.index + c) * 8, start) = (int32_t)rect[c].values.word0;
+                MEM_W((strip.index + c) * 8 + 4, start) = (int32_t)rect[c].values.word1;
+            }
+            strip.xl = -cut;
+            strip.s = s0;
         }
     }
 
@@ -1990,8 +2031,8 @@ namespace {
                     break;
             }
         }
-        if (lined || laid) {
-            unpair_rescaled(rdram, key, start, commands, strips, lined, laid);
+        if (lined) {
+            unpair_rescaled(rdram, key, start, commands, strips, true);
         }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
@@ -2018,9 +2059,9 @@ namespace {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
         }
-        if (!lined && !laid && (key != 0) && (strips.size() > 1)) {
+        if (!lined && (key != 0) && (strips.size() > 1)) {
             // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
-            // drawn without joins (see the header).
+            // drawn without joins (see the header), a picture behind the scene too.
             auto found = sprite_steps.find(key);
             if (found == sprite_steps.end()) {
                 sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 2};
@@ -2032,8 +2073,11 @@ namespace {
             if (sprite_steps[key].still < 2) {
                 std::fill(joins.begin(), joins.end(), 0);
                 any = false;
+                if (laid && (nudges.find(key) == nudges.end())) {
+                    uncut_left(rdram, start, commands, strips);
+                }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, false, strip_layout(strips, joins));
+            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins));
         }
         if (!any) {
             return;
