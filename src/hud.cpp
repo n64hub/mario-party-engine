@@ -1696,8 +1696,8 @@ namespace {
         }
         int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
         uint32_t first = (uint32_t)((row - 2 - first_row(a.size)) * per_row);
-        uint32_t last = first + 4 * (uint32_t)per_row - 1;
-        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (last << 12)};
+        uint32_t end = first + 4 * (uint32_t)per_row - 1;
+        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (end << 12)};
     }
 
     // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
