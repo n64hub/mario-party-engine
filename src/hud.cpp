@@ -360,7 +360,8 @@
 //   frame. A rectangle whose texcoords moved by a fraction of a texel has its texture slid by RT64 in the frames
 //   between, and its edges moved by whole pixels, so a sprite the game scrolls by a fraction of a pixel a frame moves by
 //   as much in each one, and evenly in the frames between. A sprite that jumped takes the other palette from then on,
-//   as a rescaled one does (but for 4-bit colour indices, which read it), so RT64 pairs none of its rectangles with
+//   as a rescaled one does (for 4-bit colour indices, which read it, a mirror bit they don't read flipped: End of the
+//   Line's line between its views, Mario Party 3's minigame, was paired on), so RT64 pairs none of its rectangles with
 //   the frame before's and draws it where it now is; it is unpaired that way alone, not as a sprite whose strips lie
 //   otherwise (join_strips). Mario Party's Piranha's Pursuit scrolls its jungle backdrop, two copies of a picture as
 //   wide as the screen side by side, by 1.5 pixels a frame: the game moved it 2, 1, 2, 1 whole pixels, so between the
@@ -2382,8 +2383,8 @@ namespace {
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
     // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles take
-    // the other palette from now on, but for 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs
-    // none of its rectangles with the frame before's; and one with a trail (recomp_hud_sprite_trail) is drawn once
+    // the other palette from now on, or, for 4-bit colour indices, which read it (8-bit ones don't), a mirror bit they
+    // don't read flipped (flip_mirror), so RT64 pairs none of its rectangles with the frame before's; and one with a trail (recomp_hud_sprite_trail) is drawn once
     // more after it, as far aside as the trail says, in the palette it had, which RT64 pairs with the frame before's.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = nudges.find(sprite);
@@ -2415,11 +2416,18 @@ namespace {
             uint32_t op = w0 >> 24;
             if (op == 0xF5) {
                 const bool reads = (((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0);
-                if (!reads && (nudge.palette != 0)) {
-                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+                uint32_t flipped = w1;
+                const bool flips = reads && flip_mirror(flipped);
+                if (nudge.palette != 0) {
+                    if (!reads) {
+                        MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+                    } else if (flips) {
+                        MEM_W(i * 8 + 4, start) = (int32_t)flipped;
+                    }
                 }
                 if (trailing) {
-                    trail.push_back({w0, reads ? w1 : ((w1 & ~(0xFu << 20)) | (before << 20))});
+                    trail.push_back({w0, reads ? (((before != 0) && flips) ? flipped : w1)
+                                               : ((w1 & ~(0xFu << 20)) | (before << 20))});
                 }
                 continue;
             }
