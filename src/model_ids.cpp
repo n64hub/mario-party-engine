@@ -346,6 +346,16 @@
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
 // part that leapt is still interpolated outright, as a turn moves far parts as far.
+// A swap can also trade two blocks' places as they slide at different speeds, the one's step going on along its way
+// as much as across it, so that RT64's rule finds no jump. In each tower's opening pan (four players, 16:9, 640x360,
+// 60 Hz), the game put one purple block 204 units up and across onto its partner's place, 3.5 times its step before,
+// and its partner 156 units onto its place: the partner leapt, and the block was drawn halfway, over the partner, for
+// a frame (n64hub/mario-party-3-recomp#352). So two parts of a camera that traded places leapt, each that moved a
+// hundredth of its distance from the eye or more, whether RT64 found a jump or not; this is found as the second is
+// drawn, and the first is drawn again. A step onto a new part's place is not a trade (the slot hops at the tower's
+// foot are put back), nor is a pan's steady slide. In the 427x240 frames of a 112 s play, the pair was one
+// purple patch of 383 pixels in the frame between in all four towers, and two of 201 to 215 each in its neighbours;
+// after, two in every frame. The trade was found in that frame alone, once in each tower.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
