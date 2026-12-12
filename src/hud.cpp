@@ -2158,10 +2158,12 @@ namespace {
             if (below != 0) {
                 const Strip& under = strips[next + 1];
                 // The next strip's coordinates part way into its first row (moved onto a line's top), the join's go
-                // as far into the row under its four, so a LoadTile's takes that row too, where TMEM holds it.
+                // as far into the row under its four, so a LoadTile's takes that row too when the strip loaded five
+                // rows or more itself, so TMEM holds them.
                 int32_t row = under.t / TEXEL;
                 int32_t last = row + 1;
-                if ((under.t % TEXEL != 0) && ((strip.load.w0 >> 24) == 0xF4) && (row_bytes(strip.load_tile) * 5 <= 0x1000)) {
+                if ((under.t % TEXEL != 0) && ((strip.load.w0 >> 24) == 0xF4) &&
+                    (last_row(strip.load) - first_row(strip.load) >= 4)) {
                     last = row + 2;
                 }
                 out.push_back(join_load(strip, row, last));
