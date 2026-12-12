@@ -396,6 +396,19 @@
 //   bobs by a fraction of a pixel a frame stepped by whole ones and held still between, which at four or five times the
 //   console's height reads as a jitter. Mario Party's minigame roulette bobs its banner (the Lakitu figure, the sign it
 //   holds up and the sign's words) by up to 5 pixels on a sine (patches/roulette_banner.c in that game).
+// - mp_hud_sprite_glide and mp_hud_sprite_fraction, for a game whose sprite manager places a sprite drawn as texture
+//   rectangles at a float x and y and scales and takes whole pixels of its edges: mp_hud_sprite_glide, from the hook
+//   just before mp_hud_sprite_start, with the sprite and its x, y and scales, says whether it glides: it does from the
+//   first draw that moved or scaled it (one it saw before) until it has stood still for GLIDE_STILL draws, and on
+//   while it stands between whole pixels. mp_hud_sprite_fraction, from a hook where the game has the sprite's float
+//   left and top edges on the screen, before it takes whole pixels of them, places a gliding sprite as
+//   recomp_hud_sprite_lower does (above, drawn upscaled), the quarter pixels right of its whole-pixel left edge and
+//   below its top one, so its picture moves by quarter pixels as the game moves it. A sprite the game glides by less
+//   than a pixel a frame otherwise stood still for a game frame or more and then jumped a whole pixel, four or five
+//   at a window's height, while the 3D around it moved on smoothly: Mario Party 2's Mini-Game Land slides its cloud
+//   panels and its character select's board and portraits in by fractions of a pixel a frame as they ease to a stop,
+//   and its Mini-Game Park zooms in on a tree of apple icons and bobs a thought bubble and a hand over it. A sprite
+//   that stands still at a whole pixel, as most of a HUD does, is drawn as before.
 // - recomp_hud_sprite_zoom, from a game's patch that zooms the picture behind a scene about the screen's centre until
 //   it reaches the window's sides, with a sprite drawn over that picture and the same zoom (1 or less for none): each
 //   time it is drawn, its texture rectangles are zoomed as zoom_to_sides zooms a picture's (below), under a scissor out
@@ -731,9 +744,25 @@ namespace {
 
     // By the sprite's address.
     std::unordered_map<gpr, Nudge> nudges;
-    // A sprite a game's patch places between whole pixels down, from recomp_hud_sprite_lower: how many quarter pixels
-    // below its whole-pixel y its texture rectangles are drawn the next time it is, by its address.
-    std::unordered_map<gpr, int32_t> lowered;
+    // A sprite placed between whole pixels, from recomp_hud_sprite_lower or mp_hud_sprite_fraction: how many quarter
+    // pixels right of its whole-pixel x and below its whole-pixel y its texture rectangles are drawn the next time it
+    // is, by its address.
+    struct Lower {
+        int32_t right = 0;
+        int32_t down = 0;
+    };
+    std::unordered_map<gpr, Lower> lowered;
+    // A sprite mp_hud_sprite_glide saw, by its address: its x, y and scales the last time, how many of its draws since
+    // then it stood still in, and whether the last of them was drawn between whole pixels. Whether the sprite being
+    // drawn glides, so mp_hud_sprite_fraction places it, and whether that has placed it in this draw.
+    struct Glide {
+        float place[4] = {};
+        int32_t still = 0;
+        bool between = false;
+    };
+    std::unordered_map<gpr, Glide> glides;
+    bool sprite_gliding = false;
+    bool sprite_placed = false;
     // A sprite a game's patch zooms with the picture behind it, from recomp_hud_sprite_zoom: its zoom, by its address.
     std::unordered_map<gpr, float> zooms;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
@@ -1466,6 +1495,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     hand_read = -1;
     nudges.clear();
     lowered.clear();
+    glides.clear();
     zooms.clear();
     own_sprites.clear();
     cursor_rows.clear();
@@ -2394,18 +2424,19 @@ namespace {
         }
     }
 
-    // The sprite's commands from start to *gfx moved down as recomp_hud_sprite_lower said for this draw: each texture
-    // rectangle's top and bottom edges (u10.2 both) that many quarter pixels. Whether it was lowered for this draw (by
-    // 0 too), so drawn upscaled from its start.
+    // The sprite's commands from start to *gfx moved right and down as recomp_hud_sprite_lower or
+    // mp_hud_sprite_fraction said for this draw: each texture rectangle's left and right edges, and its top and bottom
+    // ones (u10.2 all), that many quarter pixels. Whether it was lowered for this draw (by 0 too), so drawn upscaled
+    // from its start.
     bool lower_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = lowered.find(sprite);
         if (found == lowered.end()) {
             return false;
         }
-        int32_t quarters = found->second;
+        const Lower lower = found->second;
         lowered.erase(found);
         gpr end = (int32_t)MEM_W(0, gfx);
-        if ((quarters == 0) || (start == 0) || (end <= start)) {
+        if (((lower.right == 0) && (lower.down == 0)) || (start == 0) || (end <= start)) {
             return true;
         }
         int count = (end - start) / 8;
@@ -2416,10 +2447,12 @@ namespace {
                 continue;
             }
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
-            uint32_t bottom = std::min<uint32_t>((w0 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
-            uint32_t top = std::min<uint32_t>((w1 & 0xFFFu) + (uint32_t)quarters, 0xFFFu);
-            MEM_W(i * 8, start) = (int32_t)((w0 & ~0xFFFu) | bottom);
-            MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | top);
+            uint32_t bottom = std::min<uint32_t>((w0 & 0xFFFu) + (uint32_t)lower.down, 0xFFFu);
+            uint32_t top = std::min<uint32_t>((w1 & 0xFFFu) + (uint32_t)lower.down, 0xFFFu);
+            uint32_t right = std::min<uint32_t>(((w0 >> 12) & 0xFFFu) + (uint32_t)lower.right, 0xFFFu);
+            uint32_t left = std::min<uint32_t>(((w1 >> 12) & 0xFFFu) + (uint32_t)lower.right, 0xFFFu);
+            MEM_W(i * 8, start) = (int32_t)((w0 & ~0xFFFFFFu) | (right << 12) | bottom);
+            MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFFFFu) | (left << 12) | top);
             i += 2;
         }
         return true;
@@ -2646,7 +2679,57 @@ extern "C" void recomp_hud_sprite_lower(uint8_t* rdram, recomp_context* ctx) {
     if (sprite == 0) {
         return;
     }
-    lowered[sprite] = std::clamp((int32_t)ctx->r5, 0, 4);
+    lowered[sprite] = Lower{0, std::clamp((int32_t)ctx->r5, 0, 4)};
+}
+
+// How many of a sprite's draws it glides on for after the last that moved it (mp_hud_sprite_glide): half a second at 60.
+constexpr int32_t GLIDE_STILL = 30;
+
+// mp_hud_sprite_glide(sprite, x, y, scale_x, scale_y), from a game's hook just before mp_hud_sprite_start, for a sprite
+// it draws as texture rectangles from a float place: whether it glides, so its next mp_hud_sprite_fraction places it
+// between whole pixels (see the header).
+extern "C" void mp_hud_sprite_glide(uint8_t* rdram, gpr sprite, float x, float y, float scale_x, float scale_y) {
+    const float place[4] = {x, y, scale_x, scale_y};
+    auto [found, fresh] = glides.emplace(sprite, Glide());
+    Glide& glide = found->second;
+    if (fresh) {
+        glide.still = GLIDE_STILL;
+    } else if (std::memcmp(place, glide.place, sizeof(place)) != 0) {
+        glide.still = 0;
+    } else if (glide.still < GLIDE_STILL) {
+        glide.still++;
+    }
+    std::memcpy(glide.place, place, sizeof(place));
+    sprite_gliding = (glide.still < GLIDE_STILL) || glide.between;
+    sprite_placed = false;
+    if (sprite_gliding) {
+        lowered[sprite] = Lower();
+    }
+}
+
+// The quarter pixels past its whole pixel that a texture rectangle's edge at a float place is: 0 to 3, as the console
+// would take a u10.2 edge of it, and 0 for one left of or above the screen's, which the game cuts to it.
+static int32_t quarters_past(float place) {
+    if (!(place > 0.0f) || (place >= 1024.0f)) {
+        return 0;
+    }
+    return std::clamp((int32_t)((place - (float)(int32_t)place) * 4.0f), 0, 3);
+}
+
+// mp_hud_sprite_fraction(left, top), from a game's hook where it has its sprite's float left and top edges on the
+// screen and takes whole pixels of them: a sprite mp_hud_sprite_glide said glides is drawn the quarters between (see
+// the header). The first call of a sprite's draw counts.
+extern "C" void mp_hud_sprite_fraction(uint8_t* rdram, float left, float top) {
+    if (!sprite_gliding || sprite_placed || (sprite_drawn == 0)) {
+        return;
+    }
+    sprite_placed = true;
+    const Lower lower{quarters_past(left), quarters_past(top)};
+    lowered[sprite_drawn] = lower;
+    auto found = glides.find(sprite_drawn);
+    if (found != glides.end()) {
+        found->second.between = (lower.right != 0) || (lower.down != 0);
+    }
 }
 
 // recomp_hud_sprite_zoom(sprite, zoom), a native the patches call, its float in a1 (o32's place for a float after a
@@ -3914,6 +3997,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    sprite_gliding = false;
     if (lower_sprite(rdram, gfx, sprite_start, sprite_drawn)) {
         GfxCommand commands[1];
         gEXForceUpscale2D(&commands[0], 0);
