@@ -140,7 +140,13 @@
 //   code (mp_hud_picture_start), by its first texture image: Mario Party 2's Honeycomb Havoc draws its sky, tree and
 //   ground in 48 strips of five rows (func_8007A7FC_7B3FC) and shakes them up and down by under two lines each game
 //   frame after a block is hit, every strip 4.75 or 5 lines tall in another order each time, and the same lines opened
-//   across the window in the frames between.
+//   across the window in the frames between. Each edge between its strips is first moved down onto a line's top, as a
+//   view picture's is (mp_hud_view_picture_end below), and a join whose next strip then starts part way into its first
+//   row loads the row under its four too, where its coordinates end: its strips, five rows each loading six, are edged
+//   three quarters of the way down a line (at 4.75 lines and every 5 under it), so none was joined, and each strip's
+//   rows were drawn from the line its top was in, a line ahead, its last line past the last row it loaded: one row
+//   stretched over that line and a step under it, with the texture filter on a smeared band across the window at
+//   every strip (every 45 pixels at 2160 lines, #272).
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -1592,7 +1598,8 @@ namespace {
         Command image, load_tile, own_tile, load, size;
         // A strip of a picture drawn behind the scene (join_strips' lined) under another: its top on a line's top, moved
         // down onto it with its texture coordinates where it was part way down one, so they may start part way into
-        // its first row, and its load may begin with the last row of the one above's.
+        // its first row, and its load may begin with the last row of the one above's. A picture a game draws in its
+        // own code (join_strips' edged) has its strips lined so too.
         bool lined = false;
     };
 
@@ -1682,15 +1689,15 @@ namespace {
 
     // The load of the four rows each side of the join of strip a with the next, from row - 2 to row + 1 (row the next
     // strip's first): a's LoadTile for those rows, or, for a LoadBlock, one that starts that far into a's texture image,
-    // which is still set when the join is drawn, so the join sets no image of its own.
-    Command join_load(const Strip& a, int32_t row) {
+    // which is still set when the join is drawn, so the join sets no image of its own. A LoadTile's goes on to last.
+    Command join_load(const Strip& a, int32_t row, int32_t last) {
         if ((a.load.w0 >> 24) == 0xF4) {
-            return with_rows(a.load, row - 2, row + 1);
+            return with_rows(a.load, row - 2, last);
         }
         int32_t per_row = row_bytes(a.own_tile) * 8 / texel_bits(a.load_tile);
         uint32_t first = (uint32_t)((row - 2 - first_row(a.size)) * per_row);
-        uint32_t last = first + 4 * (uint32_t)per_row - 1;
-        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (last << 12)};
+        uint32_t end = first + 4 * (uint32_t)per_row - 1;
+        return {(a.load.w0 & 0xFF000000u) | (first << 12), (a.load.w1 & 0xFF000FFFu) | (end << 12)};
     }
 
     // Whether b's rows go on from a's in the texture both are loaded from, with a LoadTile from one texture image or a
@@ -1981,9 +1988,10 @@ namespace {
     // unpaired from the frame before (unpair_rescaled, by key). lined for a picture drawn behind the scene
     // (mp_hud_view_picture_end), whose strips are read as from one image (one_image) and whose edges are moved onto
     // lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose strips and joins each go
-    // on under the next (mp_hud_view_picture_start).
+    // on under the next (mp_hud_view_picture_start). edged for a picture a game draws in its own code
+    // (mp_hud_picture_end), whose edges are moved onto lines' tops as a lined one's are, its strips read as drawn.
     void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false,
-                     bool overlapped = false) {
+                     bool overlapped = false, bool edged = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
             return;
@@ -2051,8 +2059,11 @@ namespace {
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
         // coordinates then start at the line its top is in, up to a texel back from where the one above left off, and
         // no join is drawn there (join_height). Each such edge is moved down onto the next line's top, the strip under
-        // it starting that much further into its texture, so the picture goes on across it and the strips join.
-        for (size_t k = 1; lined && (k < strips.size()); k++) {
+        // it starting that much further into its texture, so the picture goes on across it and the strips join. So is
+        // a picture a game draws in its own code (edged): Mario Party 2's Honeycomb Havoc edges every strip three
+        // quarters of the way down a line, 4.75 lines and then every 5, each strip's rows drawn a line ahead and its last
+        // line past the last row it loaded, one row stretched over that line and a step under it: see the header.
+        for (size_t k = 1; (lined || edged) && (k < strips.size()); k++) {
             Strip& a = strips[k - 1];
             Strip& b = strips[k];
             int32_t edge = (b.yl + 3) & ~3;
@@ -2146,9 +2157,17 @@ namespace {
             }
             if (below != 0) {
                 const Strip& under = strips[next + 1];
+                // The next strip's coordinates part way into its first row (moved onto a line's top), the join's go
+                // as far into the row under its four, so a LoadTile's takes that row too when the strip loaded five
+                // rows or more itself, so TMEM holds them.
                 int32_t row = under.t / TEXEL;
-                out.push_back(join_load(strip, row));
-                out.push_back(with_rows(strip.size, row - 2, row + 1));
+                int32_t last = row + 1;
+                if ((under.t % TEXEL != 0) && ((strip.load.w0 >> 24) == 0xF4) &&
+                    (last_row(strip.load) - first_row(strip.load) >= 4)) {
+                    last = row + 2;
+                }
+                out.push_back(join_load(strip, row, last));
+                out.push_back(with_rows(strip.size, row - 2, last));
                 int32_t join_bottom = std::min(under.yl + below + under_join, 0xFFF);
                 out.push_back({(c.w0 & ~0xFFFu) | (uint32_t)join_bottom, (c.w1 & ~0xFFFu) | (uint32_t)(under.yl - below)});
                 out.push_back({coords.w0, (coords.w1 & 0xFFFF0000u) | (uint16_t)join_top(strip, under, below)});
@@ -3609,7 +3628,7 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
     gpr end = (int32_t)MEM_W(0, gfx);
     for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
         if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
-            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true);
+            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
             break;
         }
     }
