@@ -493,6 +493,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -1782,7 +1784,14 @@ namespace {
                 bool jump = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
                 bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
                              (step >= (LEAPING * reach));
-                leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
+                bool took = jump && (step >= (TAKING * reach)) && took_place(id, origin, frame);
+                leapt = leapt || took;
+                static const bool dbg_log = std::getenv("MP_MODEL_LOG") != nullptr;
+                if (dbg_log && jump) {
+                    std::fprintf(stderr, "MPLOG jump f=%d cam=%u id=%08x step=%.1f before=%.1f cos=%.3f reach=%.0f leapt=%d took=%d o=(%.0f,%.0f,%.0f)
+",
+                                 frame, camera_of(id), id, step, before, cosine, reach, (int)leapt, (int)took, origin[0], origin[1], origin[2]);
+                }
                 // Set off: from a step under 5 units, against it, past where it eased to a stop and turned, having come
                 // 5 units or more back from there (the header says why).
                 if (it->second.eased && (it->second.before_frame == frame - 2) && (before < MOVING) && (along < 0.0f)) {
@@ -2611,6 +2620,14 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A part drawn at its own matrix draws the parts at its place at theirs too (the header says why). A part that
     // collapses draws nothing, so it holds nobody back: Mario Party 3's dial keeps one part at 0 every frame.
     if (frame != placed_frame) {
+        static const bool dbg_log2 = std::getenv("MP_MODEL_LOG") != nullptr;
+        for (int c = 0; dbg_log2 && (c < CAMERAS); c++) {
+            if (paired_parts[c] > 0) {
+                std::fprintf(stderr, "MPLOG cam f=%d cam=%d paired=%d turned=%d moved=%d flown=%d state=%d
+", placed_frame, c,
+                             paired_parts[c], turned_parts[c], moved_parts[c], flown_parts[c], turning_camera[c]);
+            }
+        }
         placed_count = 0;
         placed_frame = frame;
         for (int c = 0; c < CAMERAS; c++) {
