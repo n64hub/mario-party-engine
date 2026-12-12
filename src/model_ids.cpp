@@ -348,17 +348,17 @@
 // part that leapt is still interpolated outright, as a turn moves far parts as far.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
-// INTERPOLATE, its rotation and scale still RT64's), by RT64's own rule on the part's own steps: put at its new place
-// where it moved 5 units or more and, divided by the cosine of its turn from its step of the frame before, 10 times as
-// far as that step; drawn partway otherwise. RT64's AUTO divided by the cosine before it looked at the 5 units, so a
-// part that eased to a stop and turned back read as a jump however little it moved, and a step it never kept (a place
-// interpolated outright, above) read as from rest. Mario Party 3's Frigid Bridges lays its bridges as rows of ice
-// blocks, each at its own matrix, and as a player's camera eased along, blocks of a row moved a third of a unit back
-// and forth: some were put at their new place and their neighbours drawn partway, and the frame between showed a dark
-// hairline across the bridge at the join (n64hub/mario-party-3-recomp#135). On the same plan (2340x1234, MSAA 2X, 60
-// Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a dark line of 40 pixels or
-// more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge where a block meets the
-// bridge. A minigame's effects (below) keep RT64's AUTO.
+// INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
+// own steps: put at its new place where it moved 5 units or more and, divided by the cosine of its turn from its step
+// of the frame before, 10 times as far as that step; drawn partway otherwise. RT64's AUTO divided by the cosine before
+// it looked at the 5 units, so a part that eased to a stop and turned back read as a jump however little it moved, and
+// a step it never kept (a place interpolated outright, above) read as from rest. Mario Party 3's Frigid Bridges lays
+// its bridges as rows of ice blocks, each at its own matrix, and as a player's camera eased along, blocks of a row
+// moved a third of a unit back and forth: some were put at their new place and their neighbours drawn partway, and the
+// frame between showed a dark hairline across the bridge at the join (n64hub/mario-party-3-recomp#135). On the same
+// plan (2340x1234, MSAA 2X, 60 Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a
+// dark line of 40 pixels or more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge
+// where a block meets the bridge. A minigame's effects (below) keep RT64's AUTO.
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
@@ -366,6 +366,13 @@
 // the lid, hung from its hinge above the body's origin, moved far enough to have jumped and the body didn't, and the
 // frame between drew the lid at its new place and the body partway, the sky showing through a gap 3 rows high between
 // them at 1440x1080.
+// A part put at its new place is put at its new size too: its scale (and skew) taken from the new frame, not RT64's
+// AUTO, which interpolates a scale however far the part's place went. Mario Party 2's Tile Driver draws the rope
+// between its boards at height 0 and full size, under the raised middle board, while the picture to make is shown,
+// then lifts it to 400 at 0.6 of its size, over it, which its camera shows at the same size in the same place; the
+// frames between put it at the new height at 0.9, 0.8 and 0.7 of its size, the rope 1.5, 1.33 and 1.17 times as big,
+// the divider out past the window's sides for the game's frame (n64hub/mario-party-2-recomp#267). Its turn stays
+// RT64's (or its own, above), as a part the game moves fast while it turns reads as a jump too, and turns on evenly.
 //
 // A part the game puts back along its way, again and again, is drawn partway from a stand-in. Mario Party 2's Cake
 // Factory runs its two conveyor belts as four parts, each stepping about 4 units a frame along its belt and put back 44
@@ -2084,14 +2091,16 @@ static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
 }
 
 // The group's two commands at the address: the part interpolated (its components AUTO, its place as given, its turn
-// at its own where it turned far on its way) or drawn at its own matrix.
+// at its own where it turned far on its way, and its scale and skew the new frame's where its place is: the header
+// says why) or drawn at its own matrix.
 static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position, bool spun = false) {
     uint8_t component = keep ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
+    uint8_t size = (keep && (position != G_EX_COMPONENT_SKIP)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     uint8_t texcoords = (keep && (scroll_of(id) != nullptr)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
-                   component, component, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
+                   size, size, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
                    G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, texcoords, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
         MEM_W(i * 8, at) = commands[i].values.word0;
