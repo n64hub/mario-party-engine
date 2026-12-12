@@ -385,6 +385,17 @@
 //   left edge, for five of the window's frames (n64hub/mario-party-recomp#377 once more). Uncut, it is as wide in
 //   every game frame, and RT64 slides it as it slides the right copy. It holds until it is called again; mp_hud_reset
 //   forgets it, as does a call with a sprite of 0.
+// - recomp_hud_sprite_trail, from a game's patch, with a nudged sprite that jumped since the frame before and how many
+//   pixels aside of where it jumped to it would be had it gone on: the next time it is drawn, nudge_sprite draws it
+//   once more there after it, as RT64's extended rectangles (their edges signed, that place being off the screen), in
+//   the palette it had before it jumped, which RT64 pairs with the frame before's and slides on to there in the frames
+//   between, while the sprite itself, in the other palette, is drawn where it jumped to. Two copies of a picture as
+//   wide as the screen side by side, one jumping to the far side as the other comes to cover the screen, leave the
+//   near edge bare in the frames between unless the one that jumped is there too: in Piranha's Pursuit's jungle
+//   backdrop the left copy jumped to the right while its right edge was still up to a game frame's scroll inside the
+//   screen, and the right copy's left edge, sliding from there to past the screen's, left the black behind them
+//   showing in a sliver up to 2 of the window's pixels wide at the left edge in the frames between, in some of its
+//   wraps (n64hub/mario-party-recomp#377 again). It counts for that one draw.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
@@ -722,11 +733,14 @@ namespace {
     int hand_read = -1;
     // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
     // of its whole-pixel x its texels are drawn, whether it jumped since it was last drawn, and the palette its tiles
-    // take (0 or 1, the other each time it jumps).
+    // take (0 or 1, the other each time it jumps); and, from recomp_hud_sprite_trail, how many pixels aside of where
+    // it jumped to it is drawn once more as it was, and whether it is, the time it jumps.
     struct Nudge {
         int32_t quarters;
         bool fresh;
         uint32_t palette;
+        int32_t trail;
+        bool trailing;
     };
 
     // By the sprite's address.
@@ -2333,7 +2347,8 @@ namespace {
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
     // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles take
     // the other palette from now on, but for 4-bit colour indices, which read it (8-bit ones don't), so RT64 pairs
-    // none of its rectangles with the frame before's.
+    // none of its rectangles with the frame before's; and one with a trail (recomp_hud_sprite_trail) is drawn once
+    // more after it, as far aside as the trail says, in the palette it had, which RT64 pairs with the frame before's.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         auto found = nudges.find(sprite);
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -2341,57 +2356,99 @@ namespace {
             return;
         }
         Nudge& nudge = found->second;
+        const uint32_t before = nudge.palette;
+        const bool trailing = nudge.fresh && nudge.trailing;
+        nudge.trailing = false;
         if (nudge.fresh) {
             nudge.fresh = false;
             nudge.palette ^= 1;
+        }
+        // The trail's commands: the sprite's own, each texture rectangle moved aside as RT64's extended one (whose
+        // edges are signed, the trail being off the screen), its tiles in the palette before the jump.
+        std::vector<Command> trail;
+        const int32_t aside = nudge.trail * 4;
+        if (trailing) {
+            GfxCommand enable[1];
+            gEXEnable(&enable[0]);
+            trail.push_back({enable[0].values.word0, enable[0].values.word1});
         }
         int count = (end - start) / 8;
         for (int i = 0; i < count; i++) {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
             uint32_t op = w0 >> 24;
-            if ((op == 0xF5) && (nudge.palette != 0) && !((((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0))) {
-                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+            if (op == 0xF5) {
+                const bool reads = (((w0 >> 21) & 7) == FMT_CI) && (((w0 >> 19) & 3) == 0);
+                if (!reads && (nudge.palette != 0)) {
+                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~(0xFu << 20)) | (nudge.palette << 20));
+                }
+                if (trailing) {
+                    trail.push_back({w0, reads ? w1 : ((w1 & ~(0xFu << 20)) | (before << 20))});
+                }
                 continue;
             }
             if ((op != 0xE4) || (i + 2 >= count) ||
                 (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
                 (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
+                if (trailing) {
+                    trail.push_back({w0, w1});
+                }
                 continue;
             }
             uint32_t coords = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
+            uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
             int32_t s = (int16_t)(coords >> 16);
-            int32_t dsdx = (int16_t)((uint32_t)MEM_W((i + 2) * 8 + 4, start) >> 16);
+            int32_t dsdx = (int16_t)(steps >> 16);
             int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF);
             int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF);
+            int32_t left = ulx;
             // One the game cut at x 0, its texel there as far in as it cut, is drawn uncut from its picture's first
             // texel, its edge as far past the screen's as that (whole pixels, the game's cut), as RT64's extended
             // rectangle, whose edges are signed: the same width in every game frame, which RT64 pairs as it pairs the
             // other copy, moving both its edges, rather than one whose left edge holds and whose texels move by the
             // nudge's quarter pixels besides its other edge's whole ones, which it paired only while it was 4 times
             // wider than it moved, and then drew where the game put it while the other copy slid (see the header).
+            int32_t cut = 0;
             if ((ulx == 0) && (lrx > 0) && (s > 0) && (dsdx > 0)) {
-                int32_t cut = (int32_t)std::lround((double)s * 128.0 / dsdx);
-                if (cut > 0) {
-                    uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
-                    int32_t s0 = s - cut * dsdx / 128 - nudge.quarters * dsdx / 128;
-                    GfxCommand commands[3];
-                    gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -cut,
-                                        (int32_t)(w1 & 0xFFF), lrx, (int32_t)(w0 & 0xFFF), (w1 >> 24) & 7, s0,
-                                        (int16_t)(coords & 0xFFFF), dsdx, (int16_t)(steps & 0xFFFF));
-                    for (int c = 0; c < 3; c++) {
-                        MEM_W((i + c) * 8, start) = (int32_t)commands[c].values.word0;
-                        MEM_W((i + c) * 8 + 4, start) = (int32_t)commands[c].values.word1;
-                    }
-                    i += 2;
-                    continue;
-                }
+                cut = (int32_t)std::lround((double)s * 128.0 / dsdx);
+            }
+            if (cut > 0) {
+                left = -cut;
+                s -= cut * dsdx / 128;
             }
             // s10.5 by s5.10 a pixel, a quarter of one: 128 times less.
             s -= nudge.quarters * dsdx / 128;
-            MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
+            if (cut > 0) {
+                GfxCommand commands[3];
+                gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, (int32_t)(w1 & 0xFFF), lrx,
+                                    (int32_t)(w0 & 0xFFF), (w1 >> 24) & 7, s, (int16_t)(coords & 0xFFFF), dsdx,
+                                    (int16_t)(steps & 0xFFFF));
+                for (int c = 0; c < 3; c++) {
+                    MEM_W((i + c) * 8, start) = (int32_t)commands[c].values.word0;
+                    MEM_W((i + c) * 8 + 4, start) = (int32_t)commands[c].values.word1;
+                }
+            } else {
+                MEM_W((i + 1) * 8 + 4, start) = (int32_t)((coords & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16));
+            }
+            if (trailing) {
+                GfxCommand commands[3];
+                gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left + aside,
+                                    (int32_t)(w1 & 0xFFF), lrx + aside, (int32_t)(w0 & 0xFFF), (w1 >> 24) & 7, s,
+                                    (int16_t)(coords & 0xFFFF), dsdx, (int16_t)(steps & 0xFFFF));
+                for (int c = 0; c < 3; c++) {
+                    trail.push_back({commands[c].values.word0, commands[c].values.word1});
+                }
+            }
             i += 2;
         }
+        if (trail.size() <= 1) {
+            return;
+        }
+        for (size_t i = 0; i < trail.size(); i++) {
+            MEM_W((int32_t)(i * 8), end) = (int32_t)trail[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), end) = (int32_t)trail[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(end + (gpr)(trail.size() * 8));
     }
 
     // The sprite's commands from start to *gfx moved down as recomp_hud_sprite_lower said for this draw: each texture
@@ -2637,6 +2694,18 @@ extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
     Nudge& nudge = nudges[sprite];
     nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
     nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
+}
+
+// recomp_hud_sprite_trail(sprite, pixels), a native the patches call: the nudged sprite at sprite, which jumped since
+// the last frame (recomp_hud_sprite_nudge), is drawn once more the next time it is, pixels (signed) aside of where the
+// game puts it, as it was before it jumped: see the header. A sprite not nudged has none.
+extern "C" void recomp_hud_sprite_trail(uint8_t* rdram, recomp_context* ctx) {
+    auto found = nudges.find((gpr)(int32_t)ctx->r4);
+    if (found == nudges.end()) {
+        return;
+    }
+    found->second.trail = (int32_t)ctx->r5;
+    found->second.trailing = true;
 }
 
 // recomp_hud_sprite_lower(sprite, quarters), a native the patches call: the sprite at sprite has its texture rectangles
