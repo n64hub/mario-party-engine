@@ -1788,8 +1788,7 @@ namespace {
                 leapt = leapt || took;
                 static const bool dbg_log = std::getenv("MP_MODEL_LOG") != nullptr;
                 if (dbg_log && jump) {
-                    std::fprintf(stderr, "MPLOG jump f=%d cam=%u id=%08x step=%.1f before=%.1f cos=%.3f reach=%.0f leapt=%d took=%d o=(%.0f,%.0f,%.0f)
-",
+                    std::fprintf(stderr, "MPLOG jump f=%d cam=%u id=%08x step=%.1f before=%.1f cos=%.3f reach=%.0f leapt=%d took=%d o=(%.0f,%.0f,%.0f)\n",
                                  frame, camera_of(id), id, step, before, cosine, reach, (int)leapt, (int)took, origin[0], origin[1], origin[2]);
                 }
                 // Set off: from a step under 5 units, against it, past where it eased to a stop and turned, having come
@@ -2623,8 +2622,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         static const bool dbg_log2 = std::getenv("MP_MODEL_LOG") != nullptr;
         for (int c = 0; dbg_log2 && (c < CAMERAS); c++) {
             if (paired_parts[c] > 0) {
-                std::fprintf(stderr, "MPLOG cam f=%d cam=%d paired=%d turned=%d moved=%d flown=%d state=%d
-", placed_frame, c,
+                std::fprintf(stderr, "MPLOG cam f=%d cam=%d paired=%d turned=%d moved=%d flown=%d state=%d\n", placed_frame, c,
                              paired_parts[c], turned_parts[c], moved_parts[c], flown_parts[c], turning_camera[c]);
             }
         }
