@@ -1374,6 +1374,17 @@ namespace {
         return best;
     }
 
+    // Whether a part's step from was to origin is a hundredth of its distance from the eye or more (TAKING).
+    bool took_far(const float was[3], const float origin[3]) {
+        float d = 0.0f;
+        float reach = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            d += (origin[c] - was[c]) * (origin[c] - was[c]);
+            reach += origin[c] * origin[c];
+        }
+        return d >= (TAKING * TAKING * reach);
+    }
+
     // Whether a part, at origin in this frame, stands where another part of its camera stood in the frame before
     // (one place, as same_place says): the game swapped the two, or moved it onto the other's place.
     bool took_place(uint32_t id, const float origin[3], int32_t frame) {
@@ -2670,6 +2681,26 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.jumped = by.jumped;
             here.jumped_before = by.jumped_before;
             break;
+        }
+    }
+    // A part of its camera drawn before it that left its place to this one, new in the frame or standing where this
+    // one stood, leapt, as it moved a hundredth of its distance from the eye or more; and so did this one where they
+    // traded places (the header says why).
+    for (size_t i = 0; keep && (i < others); i++) {
+        Placed& other = placed[i];
+        if (other.course || !other.keep || !other.stepped || (camera_of(other.id) != camera) ||
+            (other.jumped == LEAPT) || (other.jumped == PUT_BACK) || !same_place(other.was, here.origin) ||
+            (here.stepped && !same_place(here.was, other.origin)) || !took_far(other.was, other.origin)) {
+            continue;
+        }
+        other.jumped = LEAPT;
+        regroup(rdram, other, drawn_kept(other, camera), turning_camera[camera]);
+        if (std::getenv("MP_MODEL_LOG") != nullptr) {
+            std::fprintf(stderr, "MPLOG left f=%d cam=%u id=%08x to=%08x new=%d\n", frame, camera, other.id, id,
+                         (int)!here.stepped);
+        }
+        if (paired && here.stepped && (here.jumped != PUT_BACK) && took_far(here.was, here.origin)) {
+            here.jumped = LEAPT;
         }
     }
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part, is drawn at
