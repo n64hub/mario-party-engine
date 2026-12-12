@@ -352,7 +352,7 @@
 //   past 4:3, in a window wider still, they go to its edges rather than the window's, aligned from the window's centre.
 //   src/wipe.cpp asks it too (picture_is_4x3, picture_short_half).
 // - recomp_hud_sprite_nudge, from a game's patch that places a sprite at a float x the sprite manager takes only whole
-//   pixels of, with the sprite, how many quarter pixels right of its whole pixel x it is (0 to 4), and whether it
+//   pixels of, with the sprite, how many quarter pixels right of its whole pixel x it is (0 to 8), and whether it
 //   jumped since the frame before: mp_hud_sprite_end moves the texels of its texture rectangles that much right, their
 //   texcoords back by as many as the quarter pixels cover, and leaves their edges on the whole pixels the game gave
 //   them. RT64 draws a texture rectangle's edges on whole pixels in the game's own frames, so edges moved by quarter
@@ -395,7 +395,10 @@
 //   backdrop the left copy jumped to the right while its right edge was still up to a game frame's scroll inside the
 //   screen, and the right copy's left edge, sliding from there to past the screen's, left the black behind them
 //   showing in a sliver up to 2 of the window's pixels wide at the left edge in the frames between, in some of its
-//   wraps (n64hub/mario-party-recomp#377 again). It counts for that one draw.
+//   wraps (n64hub/mario-party-recomp#377 again). It counts for that one draw. The game draws neither a sprite it
+//   places wholly off the screen nor so its trail, so the patch keeps both copies' whole pixels a pixel inside the
+//   screen, its nudge's quarters (up to 8) making up the rest: at most 4, the copy leaving the left edge, placed at
+//   -320, went undrawn with its trail, and the left edge was bare in the frames between, at 3 of a race's 15 wraps.
 // - recomp_hud_sprite_lower, from a game's patch that places a sprite at a float y the sprite manager takes only whole
 //   pixels of, with the sprite and how many quarter pixels below its whole pixel y it is (0 to 4): the next time it is
 //   drawn, mp_hud_sprite_end moves the top and bottom edges of each of its texture rectangles that much down, so the
@@ -2682,7 +2685,7 @@ extern "C" void recomp_hud_cursor_at(uint8_t* rdram, recomp_context* ctx) {
 }
 
 // recomp_hud_sprite_nudge(sprite, quarters, jumped), a native the patches call: the sprite at sprite has its texels
-// drawn quarters (0 to 4) quarter pixels right of where the game puts it, and jumped since the last frame (jumped, not
+// drawn quarters (0 to 8) quarter pixels right of where the game puts it, and jumped since the last frame (jumped, not
 // 0) or not: see the header. It holds until it is called again; a sprite of 0
 // forgets every sprite's.
 extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
@@ -2692,7 +2695,7 @@ extern "C" void recomp_hud_sprite_nudge(uint8_t* rdram, recomp_context* ctx) {
         return;
     }
     Nudge& nudge = nudges[sprite];
-    nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 4);
+    nudge.quarters = std::clamp((int32_t)ctx->r5, 0, 8);
     nudge.fresh = nudge.fresh || ((int32_t)ctx->r6 != 0);
 }
 
