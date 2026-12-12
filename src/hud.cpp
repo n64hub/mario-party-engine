@@ -3463,8 +3463,11 @@ namespace {
     // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom, a picture's
     // until the screen's width reaches the window's (see the header): its edges as far from the centre as zoom times as
     // far, its texture stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that
-    // met still meet. The whole under a scissor out to the window's sides and the screen's top and bottom. Whether there
-    // was one.
+    // met still meet. The whole under a scissor out to the window's sides and the screen's top and bottom, its rectangles
+    // kept to their own shape (G_EX_ASPECT_ADJUST): RT64 by itself stretches a rectangle that covers the scissor's whole
+    // width, and a picture drawn in strips as wide as the screen, zoomed, covers it with each, so it was stretched over
+    // the window on top of its zoom (Mario Party 2's Looney Lumberjacks' river bank, zoomed 1.42 times in a 17:9 window,
+    // drawn 2 times as wide, its tree and the cabin's left wall past the window's sides). Whether there was one.
     bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
@@ -3476,12 +3479,13 @@ namespace {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
         }
         std::vector<Command> out;
-        GfxCommand open[4];
+        GfxCommand open[5];
         gEXEnable(&open[0]);
         gEXPushScissor(&open[1]);
         gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, -FRONT_WIDE - HALF, 0,
                       FRONT_WIDE + HALF, SCREEN_H);
-        add(out, open, 4);
+        gEXSetRectAspect(&open[4], G_EX_ASPECT_ADJUST);
+        add(out, open, 5);
         bool zoomed_any = false;
         for (int i = 0; i < count; i++) {
             if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
@@ -3526,9 +3530,10 @@ namespace {
         if (!zoomed_any) {
             return false;
         }
-        GfxCommand close[1];
+        GfxCommand close[2];
         gEXPopScissor(&close[0]);
-        add(out, close, 1);
+        gEXSetRectAspect(&close[1], G_EX_ASPECT_AUTO);
+        add(out, close, 2);
         for (size_t i = 0; i < out.size(); i++) {
             MEM_W((int32_t)(i * 8), start) = (int32_t)out[i].w0;
             MEM_W((int32_t)(i * 8 + 4), start) = (int32_t)out[i].w1;
