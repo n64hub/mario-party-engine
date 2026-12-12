@@ -462,14 +462,18 @@
 //   left and top edges went unpaired, so the scene was kept unpaired whole (mp_hud_rescaled_start) and stepped at the
 //   game's frame rate. Uncut, each rectangle pairs with itself and grows smoothly with the rest in the frames between.
 //   A rectangle the game moved both edges of to 0 shows nothing, and is left as it is. A tile size the game sets just
-//   after loading its texels (gDPSetTileSize after gDPLoadTile) reaches down to the farthest row the game set the same
-//   to in any of these scenes in the last 120 calls that drew (some 2 seconds), as far as the texels loaded reach: Vine
-//   With Me draws its winner's banner and its row of tiles in strips loaded the same way in each game frame of the
-//   zoom, and sets a strip's lower edge a row higher in some than in others, and RT64 hashes a tile's texels to its
-//   lower edge and pairs a rectangle only with one of the same, so those strips went unpaired and stepped at the game's
-//   frame rate. A size the game sets a single row farther than that is held where it was: the row of tiles is sized a
-//   row farther in a few game frames of the zoom, rows it loaded but drew in no frame before, and that strip went
-//   unpaired in the first of them. The start sends a gEXEnable before the scene.
+//   after loading its texels (gDPSetTileSize after gDPLoadTile) reaches out to the farthest column and down to the
+//   farthest row the game set the same (its texture, tile and upper left corner) to in any of these scenes in the last
+//   120 calls that drew (some 2 seconds), as far as the texels loaded reach: Vine With Me draws its winner's banner,
+//   its row of tiles and the platform under the winner in strips loaded the same way in each game frame of the zoom,
+//   and sets a strip's lower edge a row higher in some than in others, and the platform's right edge at column 62 in
+//   some and 63 in others (of 0 to 64 it loads, as far as the strip reaches at that scale), and RT64 hashes a tile's
+//   texels to its edges and pairs a rectangle only with one of the same, so those strips went unpaired and stepped at
+//   the game's frame rate: the platform stood where the next game frame has it while the scene around it was drawn
+//   between the two (n64hub/mario-party-3-recomp#287). A size the game sets a single column or row farther than that
+//   is held where it was: the row of tiles is sized a row farther in a few game frames of the zoom, rows it loaded but
+//   drew in no frame before, and that strip went unpaired in the first of them. The right edge is held only where the
+//   tile has the texel size the texels were loaded in. The start sends a gEXEnable before the scene.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -4294,15 +4298,16 @@ namespace {
         std::vector<UncutRect> before;
     };
 
-    // The farthest row (10.2) the game set a tile size (gDPSetTileSize) to just after loading its texels
+    // The farthest column and row (10.2) the game set a tile size (gDPSetTileSize) to just after loading its texels
     // (gDPLoadTile), and the call of mp_hud_uncut_end that drew (uncut_calls) it was last set in.
     struct UncutSize {
+        uint32_t lrs;
         uint32_t lrt;
         uint32_t seen;
     };
 
-    // By the texture the texels were loaded from, the tile, and its other corners (uls, ult, lrs), in any scene.
-    std::map<std::array<uint32_t, 5>, UncutSize> uncut_sizes;
+    // By the texture the texels were loaded from, the tile, and its upper left corner (uls, ult), in any scene.
+    std::map<std::array<uint32_t, 4>, UncutSize> uncut_sizes;
 
     // The calls of mp_hud_uncut_end that drew.
     uint32_t uncut_calls = 0;
@@ -4311,8 +4316,8 @@ namespace {
     // 30 frames a second.
     constexpr uint32_t UNCUT_SIZE_CALLS = 120;
 
-    // A texel row in a tile size's coordinates (10.2).
-    constexpr uint32_t SIZE_ROW = 4;
+    // A texel's column or row in a tile size's coordinates (10.2).
+    constexpr uint32_t SIZE_TEXEL = 4;
 
     // By the caller's key.
     std::unordered_map<uint32_t, Uncut> uncut;
@@ -4332,11 +4337,23 @@ namespace {
         return -(int32_t)std::lround((double)(cut - begins) * 128.0 / uncut_step(step));
     }
 
-    // Moves the lower edge of each tile size of a scene's commands the game set just after loading its texels down to
-    // the farthest row the game set it to in the last UNCUT_SIZE_CALLS (the same texture, tile and other corners, in
-    // any scene), as far as the texels loaded reach: rows the game draws those texels with itself. One the game moves
-    // a single row farther than that is held where it was, so a strip it first sizes a row farther in a frame of the
-    // zoom pairs with the frame before's (a row it then leaves out); farther still is taken as the game's new size.
+    // A tile size's right or lower edge (edge, 10.2) as steady_sizes sets it, from the farthest it was set to before
+    // (held: the edge it last set, 0 for none) and the farthest the texels loaded reach (loaded), and held as it is.
+    uint32_t steady_edge(uint32_t& held, uint32_t edge, uint32_t loaded) {
+        if ((held != 0) && (held <= loaded) && ((edge < held) || (edge == held + SIZE_TEXEL))) {
+            return held;
+        }
+        held = edge;
+        return edge;
+    }
+
+    // Moves the right and lower edges of each tile size of a scene's commands the game set just after loading its
+    // texels out to the farthest column and row the game set them to in the last UNCUT_SIZE_CALLS (the same texture,
+    // tile and upper left corner, in any scene), as far as the texels loaded reach: columns and rows the game draws
+    // those texels with itself. One the game moves a single texel farther than that is held where it was, so a strip it
+    // first sizes a texel farther in a frame of the zoom pairs with the frame before's (a texel it then leaves out);
+    // farther still is taken as the game's new size. The right edge only where the tile has the texel size the texels
+    // were loaded in, so its columns are the load's.
     void steady_sizes(uint8_t* rdram, gpr start, int count) {
         uncut_calls++;
         for (auto it = uncut_sizes.begin(); it != uncut_sizes.end();) {
@@ -4344,7 +4361,8 @@ namespace {
         }
         uint32_t image = 0;
         bool loaded = false;
-        uint32_t load_ult = 0, load_lrt = 0;
+        uint32_t siz[8] = {};
+        uint32_t load_siz = 0, load_uls = 0, load_ult = 0, load_lrs = 0, load_lrt = 0;
         for (int i = 0; i < count; i++) {
             uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
             uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
@@ -4352,24 +4370,28 @@ namespace {
             if (op == 0xFD) {
                 image = w1;
                 loaded = false;
+            } else if (op == 0xF5) {
+                siz[(w1 >> 24) & 7] = (w0 >> 19) & 3;
             } else if (op == 0xF4) {
                 loaded = true;
+                load_siz = siz[(w1 >> 24) & 7];
+                load_uls = (w0 >> 12) & 0xFFF;
                 load_ult = w0 & 0xFFF;
+                load_lrs = (w1 >> 12) & 0xFFF;
                 load_lrt = w1 & 0xFFF;
             } else if ((op == 0xF2) && loaded) {
                 loaded = false;
-                uint32_t ult = w0 & 0xFFF, lrt = w1 & 0xFFF;
+                uint32_t tile = (w1 >> 24) & 7;
+                uint32_t uls = (w0 >> 12) & 0xFFF, ult = w0 & 0xFFF, lrs = (w1 >> 12) & 0xFFF, lrt = w1 & 0xFFF;
                 if (ult != load_ult) {
                     continue;
                 }
-                UncutSize& size = uncut_sizes[{image, (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, ult, (w1 >> 12) & 0xFFF}];
-                bool held = (size.seen != 0) && (size.lrt <= load_lrt) &&
-                    ((lrt < size.lrt) || (lrt == size.lrt + SIZE_ROW));
-                if (held) {
-                    MEM_W(i * 8 + 4, start) = (int32_t)((w1 & ~0xFFFu) | size.lrt);
-                } else {
-                    size.lrt = lrt;
+                UncutSize& size = uncut_sizes[{image, tile, uls, ult}];
+                if ((uls == load_uls) && (siz[tile] == load_siz)) {
+                    lrs = steady_edge(size.lrs, lrs, load_lrs);
                 }
+                lrt = steady_edge(size.lrt, lrt, load_lrt);
+                MEM_W(i * 8 + 4, start) = (int32_t)((w1 & 0xFF000000u) | (lrs << 12) | lrt);
                 size.seen = uncut_calls;
             }
         }
