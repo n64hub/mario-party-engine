@@ -576,6 +576,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -2132,6 +2134,17 @@ namespace {
         for (size_t k = 0; k + 1 < strips.size(); k++) {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
+        }
+        if (overlapped && std::getenv("MP_HUD_LOG")) {
+            long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+            std::fprintf(stderr, "HUDLOG strips %lld n%zu", ms, strips.size());
+            for (size_t k = 0; k < strips.size(); k++) {
+                std::fprintf(stderr, " [%d,%d %d-%d t%d dt%d j%d]", strips[k].xl, strips[k].xh, strips[k].yl,
+                             strips[k].yh, strips[k].t, strips[k].dtdy, joins[k]);
+            }
+            std::fprintf(stderr, "\n");
         }
         if (!lined && (key != 0) && (strips.size() > 1)) {
             // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
@@ -3888,6 +3901,15 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
     int32_t moved_right = (int32_t)std::ceil(std::fmax(0.0f, -left));
     int32_t moved_down = (int32_t)std::ceil(std::fmax(0.0f, -top));
+    if (std::getenv("MP_HUD_LOG")) {
+        long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::system_clock::now().time_since_epoch())
+                           .count();
+        std::fprintf(stderr, "HUDLOG view %lld vp %.2f %.2f %.2f %.2f pic %.2f %.2f %.2f %.2f mv %d %d\n", ms,
+                     word_float((uint32_t)MEM_W(0, viewport)), word_float((uint32_t)MEM_W(4, viewport)),
+                     word_float((uint32_t)MEM_W(8, viewport)), word_float((uint32_t)MEM_W(12, viewport)), left, top,
+                     right, bottom, moved_right, moved_down);
+    }
     if ((moved_right == 0) && (moved_down == 0)) {
         return;
     }
