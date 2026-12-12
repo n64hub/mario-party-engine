@@ -1748,6 +1748,11 @@ namespace {
         spun = false;
         Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f } };
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
+        static const char* dbg_env = std::getenv("MP_MODEL_LOG");
+        if ((dbg_env != nullptr) && (dbg_env[0] == '2')) {
+            std::fprintf(stderr, "MPLOG part f=%d cam=%u id=%08x o=(%.0f,%.0f,%.0f)\n", frame, camera_of(id), id,
+                         origin[0], origin[1], origin[2]);
+        }
         bool far = false;
         bool blinked = false;
         bool passed = false;
