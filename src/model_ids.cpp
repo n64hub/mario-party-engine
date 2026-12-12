@@ -346,6 +346,16 @@
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
 // part that leapt is still interpolated outright, as a turn moves far parts as far.
+// A swap can also trade two blocks' places as they slide at different speeds, the one's step going on along its way
+// as much as across it, so that RT64's rule finds no jump. In each tower's opening pan (four players, 16:9, 640x360,
+// 60 Hz), the game put one purple block 204 units up and across onto its partner's place, 3.5 times its step before,
+// and its partner 156 units onto its place: the partner leapt, and the block was drawn halfway, over the partner, for
+// a frame (n64hub/mario-party-3-recomp#352). So two parts of a camera that traded places leapt, each that moved a
+// hundredth of its distance from the eye or more, whether RT64 found a jump or not; this is found as the second is
+// drawn, and the first is drawn again. A step onto a new part's place is not a trade (the slot hops at the tower's
+// foot are put back), nor is a pan's steady slide. In the 427x240 frames of a 112 s play, the pair was one
+// purple patch of 383 pixels in the frame between in all four towers, and two of 201 to 215 each in its neighbours;
+// after, two in every frame. The trade was found in that frame alone, once in each tower.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
@@ -1372,6 +1382,17 @@ namespace {
         return best;
     }
 
+    // Whether a part's step from was to origin is a hundredth of its distance from the eye or more (TAKING).
+    bool took_far(const float was[3], const float origin[3]) {
+        float d = 0.0f;
+        float reach = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            d += (origin[c] - was[c]) * (origin[c] - was[c]);
+            reach += origin[c] * origin[c];
+        }
+        return d >= (TAKING * TAKING * reach);
+    }
+
     // Whether a part, at origin in this frame, stands where another part of its camera stood in the frame before
     // (one place, as same_place says): the game swapped the two, or moved it onto the other's place.
     bool took_place(uint32_t id, const float origin[3], int32_t frame) {
@@ -2080,6 +2101,14 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
     c.walked++;
 }
 
+// Whether part a traded places with part b in the frame and leapt: each stands where the other stood in the frame
+// before, and a moved a hundredth of its distance from the eye or more, not found to have leapt or been put back
+// already. The header says why.
+static bool traded(const Placed& a, const Placed& b) {
+    return a.stepped && b.stepped && (a.jumped != LEAPT) && (a.jumped != PUT_BACK) && same_place(a.was, b.origin) &&
+           same_place(b.was, a.origin) && took_far(a.was, a.origin);
+}
+
 // A part's place in its group: put at its new place where it jumped further than its camera turned or moved (where
 // its camera only moved, where it leapt; where its camera neither turned nor moved, where it jumped: the header says
 // why), interpolated otherwise, and SKIP where it is drawn at its own matrix.
@@ -2650,6 +2679,21 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.jumped = by.jumped;
             here.jumped_before = by.jumped_before;
             break;
+        }
+    }
+    // A part of its camera drawn before it that traded places with it leapt, and so did this one, each that moved a
+    // hundredth of its distance from the eye or more (the header says why).
+    for (size_t i = 0; i < others; i++) {
+        Placed& other = placed[i];
+        if (other.course || (camera_of(other.id) != camera)) {
+            continue;
+        }
+        if (other.keep && traded(other, here)) {
+            other.jumped = LEAPT;
+            regroup(rdram, other, drawn_kept(other, camera), turning_camera[camera]);
+        }
+        if (keep && paired && traded(here, other)) {
+            here.jumped = LEAPT;
         }
     }
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part, is drawn at
