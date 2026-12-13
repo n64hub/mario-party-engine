@@ -193,8 +193,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   abort prints a `Crash:` line to stderr with the signal, the address and the thread, then the native stack's frames
   (module and offset, for `addr2line` on the same build's binary), and dies of the same signal. It installs itself
   as the program starts; a game only compiles it. Nothing happens on Windows or in a browser.
-- `src/crash_report.cpp`: a crash's report in a Windows build. A fault, an abort, an uncaught C++ exception or a bad
-  argument to the C runtime writes `crash-<time>.txt` (the game and version, Windows's build, the exception, the
+- `src/crash_report.cpp`: a crash's report in a Windows build. A fault, an abort, an uncaught C++ exception, a bad
+  argument to the C runtime, or an error the program finds and ends on (`mp_crash_report::fail(message)`, the message
+  in the report and the box, and no destructors run; outside Windows it goes to stderr and the program aborts) writes `crash-<time>.txt` (the game and version, Windows's build, the exception, the
   faulting module and offset, the thread, and its native stack as module+offset) and `crash-<time>.dmp` (a minidump
   for WinDbg or Visual Studio with the release's .pdb) into the folder the game names, shows a box naming both files,
   and ends the game. Without it a Windows build froze for a few seconds and closed with no word. A game calls

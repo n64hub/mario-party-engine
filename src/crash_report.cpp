@@ -1,6 +1,7 @@
 // A report of a crash in a Windows build. A fault (an access violation, an illegal instruction, a stack overflow...),
-// an abort, a C++ exception no one catches, or a bad argument to the C runtime writes two files into the folder the
-// game gave install (its config folder), each named for the time it crashed:
+// an abort, a C++ exception no one catches, a bad argument to the C runtime, or an error the game found itself and
+// ended on (mp_crash_report::fail, its message in the report and the box) writes two files into the folder the game
+// gave install (its config folder), each named for the time it crashed:
 // - crash-<time>.txt: the game and its version, Windows's, the exception, the address it faulted at and the module
 //   and offset there, the thread it hit (its id and name), and that thread's native stack, each frame as module+offset.
 // - crash-<time>.dmp: a minidump (the threads' stacks and registers, the modules loaded and what they point at, and
@@ -53,6 +54,8 @@ using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
 constexpr DWORD abort_code = 0xE0414254; // 'ABT'
 constexpr DWORD invalid_parameter_code = 0xE0495056; // 'IPV'
 constexpr DWORD cpp_exception_code = 0xE06D7363; // MSVC's throw
+// mp_crash_report::fail's, its message in failure.
+constexpr DWORD fail_code = 0xE0455252; // 'ERR'
 
 wchar_t folder[MAX_PATH];
 char program[256];
@@ -68,6 +71,9 @@ EXCEPTION_POINTERS* pending = nullptr;
 DWORD pending_thread = 0;
 wchar_t text_path[MAX_PATH + 64];
 wchar_t dump_path[MAX_PATH + 64];
+// The first message given mp_crash_report::fail, shown when the exception reported is fail_code.
+char failure[1024];
+volatile LONG failing = 0;
 
 // The text file, written as it is formatted.
 HANDLE text = INVALID_HANDLE_VALUE;
@@ -113,6 +119,7 @@ const char* exception_name(DWORD code) {
         case abort_code: return "abort";
         case invalid_parameter_code: return "invalid parameter to the C runtime";
         case cpp_exception_code: return "C++ exception not caught";
+        case fail_code: return "error the game found";
         default: return "exception";
     }
 }
@@ -155,6 +162,9 @@ void write_header(EXCEPTION_POINTERS* ep, DWORD thread_id) {
         ULONG_PTR kind = rec->ExceptionInformation[0];
         put("It %s address 0x%llx.\r\n", kind == 0 ? "read" : kind == 1 ? "wrote" : kind == 8 ? "ran code at" : "used",
             static_cast<unsigned long long>(rec->ExceptionInformation[1]));
+    }
+    if (rec->ExceptionCode == fail_code) {
+        put("Error: %s\r\n", failure);
     }
 
     char thread_name[256] = "";
@@ -224,6 +234,10 @@ void write_game_state() {
         static_cast<unsigned long>(mp_crash_report::game.process.load(std::memory_order_relaxed)),
         static_cast<unsigned long>(mp_crash_report::game.process_entry.load(std::memory_order_relaxed)));
     uint32_t scene = mp_crash_report::game.scene.load(std::memory_order_relaxed);
+    const char* name = mp_crash_report::game.name.load(std::memory_order_relaxed);
+    if (name != nullptr) {
+        put("Running: %s\r\n", name);
+    }
     if (in_game_ram(scene, 4)) {
         put("Scene (overlay): 0x%02lx\r\n", static_cast<unsigned long>(game_word(rdram, scene)));
     }
@@ -311,11 +325,17 @@ DWORD WINAPI reporter(void*) {
     if (MultiByteToWideChar(CP_UTF8, 0, program, -1, wprogram, 256) == 0) {
         wcscpy_s(wprogram, L"The game");
     }
-    wchar_t message[2 * MAX_PATH + 640];
+    // An error the game found is said in the box too.
+    wchar_t wfailure[1024 + 2] = L"";
+    if (ep->ExceptionRecord->ExceptionCode == fail_code &&
+        MultiByteToWideChar(CP_UTF8, 0, failure, -1, wfailure, 1024) != 0) {
+        wcscat_s(wfailure, L"\n\n");
+    }
+    wchar_t message[2 * MAX_PATH + 1664];
     _snwprintf_s(message, _TRUNCATE,
-        L"%s crashed, and it has to close.\n\nA report of the crash was written to:\n%s\n%s\n\n"
+        L"%s crashed, and it has to close.\n\n%sA report of the crash was written to:\n%s\n%s\n\n"
         L"Please send both files with a description of what happened just before.",
-        wprogram, text_path, dump_path);
+        wprogram, wfailure, text_path, dump_path);
     MessageBoxW(nullptr, message, wprogram, MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
     TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);
     return 0;
@@ -349,6 +369,21 @@ void on_invalid_parameter(const wchar_t*, const wchar_t*, const wchar_t*, unsign
 }
 
 } // namespace
+
+void mp_crash_report::fail(const char* message) {
+    fprintf(stderr, "%s\n", message);
+    fflush(stderr);
+    if (InterlockedExchange(&failing, 1) == 0) {
+        strncpy_s(failure, message, _TRUNCATE);
+    }
+    // To the report's filter, as a fault goes: the stack it shows is this call's.
+    RaiseException(fail_code, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    // Not reached: with no report installed Windows ends the game, as it does once a debugger lets it go.
+    TerminateProcess(GetCurrentProcess(), fail_code);
+    for (;;) {
+        Sleep(INFINITE);
+    }
+}
 
 void mp_crash_report::install(const std::filesystem::path& dir, std::string_view name) {
     if (request != nullptr) {
@@ -388,6 +423,15 @@ void mp_crash_report::install(const std::filesystem::path& dir, std::string_view
 
 #else
 
+#include <cstdio>
+#include <cstdlib>
+
 void mp_crash_report::install(const std::filesystem::path&, std::string_view) {}
+
+void mp_crash_report::fail(const char* message) {
+    fprintf(stderr, "%s\n", message);
+    fflush(stderr);
+    std::abort();
+}
 
 #endif
