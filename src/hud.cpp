@@ -3620,10 +3620,17 @@ namespace {
         gEXSetRectAspect(&open[4], G_EX_ASPECT_ADJUST);
         add(out, open, 5);
         bool zoomed_any = false;
+        // A scissor of the game's own between them, or one in a list it calls, keeps the scissor out to the window's
+        // sides after it: Mario Party 2's Give Me a Brake! calls one that sets the 4:3 screen's (D_80108800), which cut
+        // its zoomed desert back to 4:3's width.
+        constexpr uint32_t G_DL = 0xDE;
         for (int i = 0; i < count; i++) {
             if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
                 ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
                 out.push_back(commands[i]);
+                if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
+                    add(out, &open[2], 1);
+                }
                 continue;
             }
             const Command* rect = &commands[i];
