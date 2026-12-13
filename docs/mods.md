@@ -21,6 +21,31 @@ saves in:
 With a `portable.txt` in the folder the game is started from, the game keeps them in that folder instead. Turn a mod
 on in the Mods list: the mods turned on load when the game starts.
 
+## Texture packs
+
+The desktop builds load texture packs too: RT64 packs, the kind the other N64 recompilations' HD texture packs come
+as. A pack is an `.rtz`, a zip holding an `rt64.json` (the textures it replaces, by the hash RT64 gives each) and the
+new images, PNG or DDS. Install one as a mod above: Install Mods, drop it onto the window, or put it in the `mods`
+folder. It shows in the Mods list by its file name; turn it on there. When two packs replace the same texture, the one
+higher in the list wins. With the inspector on (step 1 below), F4 turns every pack's textures off and on again, to
+compare.
+
+A pack made for an emulator doesn't load as it is. GLideN64's `.hts` and `.htc` files and a folder of Rice-named PNGs
+(`<game>#<checksum>#<format>#<size>_all.png`) name each texture by the emulator's own checksum, not RT64's. A
+Rice-named pack can be ported with RT64's tools ([rt64](https://github.com/rt64/rt64), `src/tools`):
+
+1. Turn on the inspector: in the game's settings folder (the `mods` folder's parent), set `"developer_mode": true` in
+   `graphics.json`. F1 in the game then opens it.
+2. In its Textures tab, Start dumping textures (the last button at the bottom; widen the inspector if it is cut off),
+   pick an empty folder, and play through everything the pack covers: RT64 writes each texture it meets there, with the
+   files `texture_hasher` needs to match it to a Rice name.
+3. Put the pack's PNGs in that folder and run `texture_hasher <folder> --rice`: it writes an `rt64.json` that finds
+   each texture's image by its Rice name.
+4. Run `texture_packer <folder> --create-pack`: it packs the folder into `<folder>.rtz`, in the folder.
+
+Only textures the dump met are matched, so a texture seen only somewhere you didn't play stays as it was. A GLideN64
+`.hts` or `.htc` has to be unpacked to Rice-named PNGs first, with a tool made for those files.
+
 ## Making a mod
 
 A mod is C compiled for the N64's MIPS, linked into an ELF, and packed with its manifest by N64Recomp's
