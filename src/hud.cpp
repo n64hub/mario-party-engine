@@ -243,7 +243,10 @@
 //   as a sprite's picture does (picture_to_bottom, picture_to_sides) and is stretched over the window
 //   (G_EX_ASPECT_STRETCH): RT64 by itself stretches only a rectangle reaching the scissor's right edge, and Mario Party
 //   2's Honeycomb Havoc draws its sky, tree and ground with it from x 0 to 319 and 2.5 lines short of the bottom, so
-//   they stayed in the 4:3 middle with black beside and under them.
+//   they stayed in the 4:3 middle with black beside and under them. In a scene zoomed whole (recomp_hud_scene_zoom) it
+//   is zoomed as much as the scene instead, as mp_hud_zoomed_picture_end zooms one: stretched, Mario Party 2's Speed
+//   Hockey's rink, the ice and its lines (its walls and players kept to the scene's zoom), had its lines as far
+//   apart as the window is wide and its centre circle a wide ellipse.
 //   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
@@ -431,6 +434,23 @@
 //   as does a call with a sprite of 0. Mario Party's party ending on Wario's Battle Canyon draws the stage as five
 //   opaque sprites over its map, which is zoomed to the window's sides (patches/background.c in that game): unzoomed,
 //   they stood as a stepped 4:3 box of the same sky and canyon at a smaller size, with hard seams around it.
+// - recomp_hud_scene_zoom, from a game's patch as a scene starts whose 4:3 picture and 3D it zooms together about the
+//   screen's centre until they reach the window's sides, up to an aspect (its widest; 0 for none): every sprite the
+//   scene draws as a picture as wide as the screen, and every one a game's hook says is drawn behind its 3D
+//   (mp_hud_sprite_behind), is zoomed as recomp_hud_sprite_zoom zooms one, by the window's aspect over 4:3 up to that
+//   widest, without a call for each; one drawn over the 3D (a score, a timer) is left where it is, the HUD. Mario Party
+//   2's minigames whose backdrop is one painted picture the size of the screen, the players standing on it in 3D
+//   (Bumper Balloon Cars' sand, Balloon Burst's platforms), were drawn at 4:3 with black at the sides, and some of them
+//   draw it in pieces narrower than the screen (Toad in the Box's stage), which stood at 4:3's places, smaller, inside
+//   the zoomed rest. A piece of the picture drawn over the 3D is the game's to name: a sprite by its hook
+//   (mp_hud_sprite_behind; Speed Hockey's walls inside its rink), one sprite by its patch (recomp_hud_sprite_zoom), and
+//   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
+//   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
+//   desert, Archer-ival's wall).
+// - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
+//   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
+//   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
+//   only.
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -553,7 +573,7 @@
 //   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
 //   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
 //   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
-//   views). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   views); in a scene zoomed whole (recomp_hud_scene_zoom) they zoom it as much as the scene, whatever its sides. Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
 //   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
 //   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
 //   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
@@ -786,6 +806,10 @@ namespace {
     bool sprite_placed = false;
     // A sprite a game's patch zooms with the picture behind it, from recomp_hud_sprite_zoom: its zoom, by its address.
     std::unordered_map<gpr, float> zooms;
+    // The widest a scene zoomed whole is zoomed out to (recomp_hud_scene_zoom), 0 for none.
+    float scene_widest = 0.0f;
+    // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
+    bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
@@ -2826,6 +2850,27 @@ extern "C" void recomp_hud_sprite_zoom(uint8_t* rdram, recomp_context* ctx) {
 }
 
 namespace {
+    // How much a scene zoomed whole (recomp_hud_scene_zoom) is zoomed now: the window's aspect over 4:3, up to its
+    // widest, 0 for none.
+    float scene_zoom() {
+        if (scene_widest <= 4.0f / 3.0f) {
+            return 0.0f;
+        }
+        float zoom = std::min(picture_aspect(), scene_widest) / (4.0f / 3.0f);
+        return (zoom > 1.0f) ? zoom : 0.0f;
+    }
+}
+
+// recomp_hud_scene_zoom(widest), a native the patches call, its float in f12: see the header.
+extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
+    scene_widest = ctx->f12.fl;
+}
+
+extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
+    sprite_behind = behind != 0;
+}
+
+namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
     gpr sprite_open_gfx = 0;
@@ -2978,6 +3023,13 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // One zoomed with the picture behind it (recomp_hud_sprite_zoom) is zoomed at its end, and nothing else.
     auto zoom = zooms.find(sprite);
     sprite_zoom = (zoom != zooms.end()) ? zoom->second : 0.0f;
+    // One as wide as the screen, or drawn behind the 3D, in a scene zoomed whole (recomp_hud_scene_zoom) is zoomed with
+    // it.
+    bool behind = sprite_behind;
+    sprite_behind = false;
+    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind)) {
+        sprite_zoom = scene_zoom();
+    }
     if (sprite_zoom > 1.0f) {
         sprite_picture = false;
         return;
@@ -3571,10 +3623,17 @@ namespace {
         gEXSetRectAspect(&open[4], G_EX_ASPECT_ADJUST);
         add(out, open, 5);
         bool zoomed_any = false;
+        // A scissor of the game's own between them, or one in a list it calls, keeps the scissor out to the window's
+        // sides after it: Mario Party 2's Give Me a Brake! calls one that sets the 4:3 screen's (D_80108800), which cut
+        // its zoomed desert back to 4:3's width.
+        constexpr uint32_t G_DL = 0xDE;
         for (int i = 0; i < count; i++) {
             if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
                 ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
                 out.push_back(commands[i]);
+                if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
+                    add(out, &open[2], 2);
+                }
                 continue;
             }
             const Command* rect = &commands[i];
@@ -3729,15 +3788,18 @@ namespace {
 }
 
 // A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
-// picture's sides are the scene's own (recomp_hud_picture_sides 2; see the header).
+// picture's sides are the scene's own (recomp_hud_picture_sides 2), or as much as a scene zoomed whole is
+// (recomp_hud_scene_zoom; see the header).
 extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
-    zoomed_start = (picture_4x3 && (picture_sides == SIDES_FILLED)) ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+    bool zoomed = (scene_zoom() > 1.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    zoomed_start = zoomed ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
 }
 
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
-    zoom_to_sides(rdram, gfx, start, picture_aspect() * 0.75f);
+    float scene = scene_zoom();
+    zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f));
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -3762,6 +3824,11 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
 namespace {
     // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
     gpr own_start = 0;
+    // Whether the picture mp_hud_picture_start started is zoomed with a scene zoomed whole (recomp_hud_scene_zoom), as
+    // mp_hud_zoomed_picture_end zooms one: Mario Party 2's Speed Hockey draws its rink, the ice and its lines, as one
+    // picture in its own code (func_8007A7FC_7B3FC), and a backdrop's stretch (below) drew its lines as far apart as the
+    // window is wide, past the scene's widest, and its centre circle a wide ellipse in a 32:9 window.
+    bool own_zoomed = false;
 
     // Whether the texture rectangles from start to end reach together from the screen's left edge to its right.
     bool spans_screen(uint8_t* rdram, gpr start, gpr end) {
@@ -3778,7 +3845,8 @@ namespace {
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
-    own_picture = picture_4x3;
+    own_zoomed = scene_zoom() > 1.0f;
+    own_picture = picture_4x3 && !own_zoomed;
     if (own_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -3798,6 +3866,12 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
         if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
             join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
             break;
+        }
+    }
+    if (own_zoomed) {
+        own_zoomed = false;
+        if (zoom_to_sides(rdram, gfx, start, scene_zoom())) {
+            return;
         }
     }
     // In a picture wider than 4:3, a backdrop (the picture's rectangles reaching across the screen) goes on to the
