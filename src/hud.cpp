@@ -173,7 +173,10 @@
 //   width, as the card's strips do at its overshoot (-3 to 322), so it was stretched all the same: Chilly Waters' at
 //   4096x2160, 562 to 584 pixels wide in the dump for that game frame where its own size makes it about 417, between
 //   frames of 388 and 408; it now peaks at 396, drawn between. A game whose hook doesn't say has every sprite judged
-//   by its width.
+//   by its width. One whose picture is as wide as the screen before its scale is a picture of the whole screen zoomed
+//   in, and stays one, stretched over the window as it was before it grew: Mario Party 3's End of the Line shows its
+//   winner's shot as a picture 320 wide, then zooms it to 355 under "WON!", and was kept to 4:3 for that, the shot
+//   dropping into the window's middle 0.78 of it with black at its sides.
 //   In a 4:3 picture its scale changes nothing: one as wide as the screen is kept to 4:3 as any other, since RT64
 //   would stretch it by itself (Mario Party 3's title logo, which zooms in from twice its size). One up to two pixels
 //   short of the screen is kept so there too, its rectangles rounding out to the scissor's whole width.
@@ -2996,10 +2999,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
     sprite_width = 0.0f;
-    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone. A 4:3
-    // picture keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
-    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f);
+    // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone, unless
+    // its picture is as wide as the screen before it is scaled (a picture of the whole screen zoomed in). A 4:3 picture
+    // keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
     float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
+    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f);
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
