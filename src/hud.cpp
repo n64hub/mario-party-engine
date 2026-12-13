@@ -243,7 +243,10 @@
 //   as a sprite's picture does (picture_to_bottom, picture_to_sides) and is stretched over the window
 //   (G_EX_ASPECT_STRETCH): RT64 by itself stretches only a rectangle reaching the scissor's right edge, and Mario Party
 //   2's Honeycomb Havoc draws its sky, tree and ground with it from x 0 to 319 and 2.5 lines short of the bottom, so
-//   they stayed in the 4:3 middle with black beside and under them.
+//   they stayed in the 4:3 middle with black beside and under them. In a scene zoomed whole (recomp_hud_scene_zoom) it
+//   is zoomed as much as the scene instead, as mp_hud_zoomed_picture_end zooms one: stretched, Mario Party 2's Speed
+//   Hockey's rink, the ice and its lines (its walls and players kept to the scene's zoom), had its lines as far
+//   apart as the window is wide and its centre circle a wide ellipse.
 //   mp_hud_view_picture_start and mp_hud_view_picture_end, from a game's hooks around a function that draws a picture
 //   from a viewport (its four floats' address: left, top, right and bottom) and cuts its strips off at the screen's
 //   left and top edges in its own code, with the picture's corners as the function will put them and how far into
@@ -3821,6 +3824,11 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
 namespace {
     // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
     gpr own_start = 0;
+    // Whether the picture mp_hud_picture_start started is zoomed with a scene zoomed whole (recomp_hud_scene_zoom), as
+    // mp_hud_zoomed_picture_end zooms one: Mario Party 2's Speed Hockey draws its rink, the ice and its lines, as one
+    // picture in its own code (func_8007A7FC_7B3FC), and a backdrop's stretch (below) drew its lines as far apart as the
+    // window is wide, past the scene's widest, and its centre circle a wide ellipse in a 32:9 window.
+    bool own_zoomed = false;
 
     // Whether the texture rectangles from start to end reach together from the screen's left edge to its right.
     bool spans_screen(uint8_t* rdram, gpr start, gpr end) {
@@ -3837,7 +3845,8 @@ namespace {
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
-    own_picture = picture_4x3;
+    own_zoomed = scene_zoom() > 1.0f;
+    own_picture = picture_4x3 && !own_zoomed;
     if (own_picture) {
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
@@ -3857,6 +3866,12 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
         if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
             join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
             break;
+        }
+    }
+    if (own_zoomed) {
+        own_zoomed = false;
+        if (zoom_to_sides(rdram, gfx, start, scene_zoom())) {
+            return;
         }
     }
     // In a picture wider than 4:3, a backdrop (the picture's rectangles reaching across the screen) goes on to the
