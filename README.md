@@ -177,6 +177,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Original (as on the console, the default) or Fast: their names, values and wording, the same in every game, and what
   a game's hooks ask of them. Fast board movement walks from space to space in half the time, Fast map scrolling moves
   the map's view twice as fast.
+- `src/character_models.cpp`: Character Models on the General tab, High Detail (the default) or Original: its name,
+  values, wording and key, the same in every game that draws the high detail models, and `mp_character_models::high()`
+  for the game's own code that swaps a scene's character models for the high detail ones. Mario Party 3 does
+  (`src/game/character_models.cpp` there).
 - `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
   display's next refresh after RT64 has drawn it: the graphics thread takes the frame's display lists as soon as the
   game sends them and swaps the frame in as soon as it is drawn (a game's us.toml hooks the tests of its loop's two
@@ -210,11 +214,12 @@ Anything else the games share comes here when a change needs it in more than one
 
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
+  `src/character_models.cpp` (a game that draws the high detail models),
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
   `src/crash_trace.cpp` and `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
-  General tab (`mp_board_options::add`), makes Nearest its Graphics tab's Texture Filtering default
+  General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), makes Nearest its Graphics tab's Texture Filtering default
   (`mp_texture_filter::default_nearest`) and adds Input Lag to that tab (`mp_input_lag::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
