@@ -3632,7 +3632,7 @@ namespace {
                 ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
                 out.push_back(commands[i]);
                 if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
-                    add(out, &open[2], 1);
+                    add(out, &open[2], 2);
                 }
                 continue;
             }
