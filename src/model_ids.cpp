@@ -383,6 +383,13 @@
 // frames between put it at the new height at 0.9, 0.8 and 0.7 of its size, the rope 1.5, 1.33 and 1.17 times as big,
 // the divider out past the window's sides for the game's frame (n64hub/mario-party-2-recomp#267). Its turn stays
 // RT64's (or its own, above), as a part the game moves fast while it turns reads as a jump too, and turns on evenly.
+// But where its camera turned, its turn is the new frame's too: the turn there is the camera's, and drawn partway while
+// its place is new, the part swings round its origin, as far as that lies from what it draws. Mario Party 2's
+// Skateboard Scamper opens with its camera easing into a turn, and in the frame where that turn passes a quarter of a
+// degree, four of its parts drawn first, 6,000 to 18,000 units from the eye, moved 120 to 310 units after steps of 10
+// to 41 and were put at their new place (as put back, below), their turn drawn partway: the frame between showed a
+// black strip down the left of the picture, 2.4 s into the intro (n64hub/mario-party-2-recomp#171). In 6 plays of the
+// intro, 3 drew it; since, none of 18.
 //
 // A part the game puts back along its way, again and again, is drawn partway from a stand-in. Mario Party 2's Cake
 // Factory runs its two conveyor belts as four parts, each stepping about 4 units a frame along its belt and put back 44
@@ -2120,12 +2127,14 @@ static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
 }
 
 // The group's two commands at the address: the part interpolated (its components AUTO, its place as given, its turn
-// at its own where it turned far on its way, and its scale and skew the new frame's where its place is: the header
-// says why) or drawn at its own matrix.
-static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position, bool spun = false) {
+// at its own where it turned far on its way, its scale and skew the new frame's where its place is, and its turn too
+// where its camera turned: the header says why) or drawn at its own matrix.
+static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t position, bool spun = false,
+                  uint8_t turned = STILL) {
     uint8_t component = keep ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     uint8_t size = (keep && (position != G_EX_COMPONENT_SKIP)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
-    uint8_t rotation = (keep && !spun) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
+    const bool new_turn = spun || ((position == G_EX_COMPONENT_SKIP) && (turned == CAMERA_TURNED));
+    uint8_t rotation = (keep && !new_turn) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     uint8_t texcoords = (keep && (scroll_of(id) != nullptr)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
@@ -2146,11 +2155,11 @@ static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
         group(rdram, p.group, p.wrap_id, keep, position_of(keep, STILL, STILL));
     }
     else {
-        group(rdram, p.group, p.id, keep, position, p.spun);
+        group(rdram, p.group, p.id, keep, position, p.spun, turned);
     }
     for (int i = 0; i < p.agains; i++) {
         group(rdram, p.again[i], p.id | AGAIN_ID, keep, (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position,
-              (p.wrap_id == 0) && p.spun);
+              (p.wrap_id == 0) && p.spun, (p.wrap_id == 0) ? turned : STILL);
     }
 }
 
@@ -2208,7 +2217,8 @@ static gpr load_unloaded(uint8_t* rdram, gpr at, int32_t frame, gpr list, int32_
             p.course = true;
             p.wrapped = -1;
         }
-        group(rdram, at, u.id, u.keep, position_of(u.keep, turning_camera[u.camera], u.jumped));
+        group(rdram, at, u.id, u.keep, position_of(u.keep, turning_camera[u.camera], u.jumped), false,
+              turning_camera[u.camera]);
         at += 16;
         GfxCommand pop;
         gEXPopMatrixGroup(&pop, MODELVIEW);
@@ -2788,7 +2798,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         group(rdram, at, here.wrap_id, kept, position_of(kept, STILL, STILL));
     }
     else {
-        group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun);
+        group(rdram, at, id, kept, position_of(kept, turning_camera[camera], here.jumped), here.spun,
+              turning_camera[camera]);
     }
     at += 16;
     if (placed_count < PLACED) {
@@ -3346,7 +3357,7 @@ namespace {
             const bool kept = drawn_kept(p, camera_of(p.id));
             group(rdram, at, id, kept,
                   (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position_of(kept, turning_camera[camera_of(p.id)], p.jumped),
-                  (p.wrap_id == 0) && p.spun);
+                  (p.wrap_id == 0) && p.spun, (p.wrap_id == 0) ? turning_camera[camera_of(p.id)] : STILL);
             at += 16;
             again_pushed = true;
             return at;
