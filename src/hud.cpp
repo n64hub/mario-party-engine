@@ -431,6 +431,13 @@
 //   as does a call with a sprite of 0. Mario Party's party ending on Wario's Battle Canyon draws the stage as five
 //   opaque sprites over its map, which is zoomed to the window's sides (patches/background.c in that game): unzoomed,
 //   they stood as a stepped 4:3 box of the same sky and canyon at a smaller size, with hard seams around it.
+// - recomp_hud_scene_zoom, from a game's patch as a scene starts whose 4:3 picture and 3D it zooms together about the
+//   screen's centre until they reach the window's sides, up to an aspect (its widest; 0 for none): every sprite the
+//   scene draws as a picture as wide as the screen is zoomed as recomp_hud_sprite_zoom zooms one, by the window's
+//   aspect over 4:3 up to that widest, without a call for each. Mario Party 2's minigames whose backdrop is one
+//   painted picture the size of the screen, the players standing on it in 3D (Bumper Balloon Cars' sand, Balloon
+//   Burst's platforms), were drawn at 4:3 with black at the sides. A sprite drawn on such a picture but narrower
+//   (a score on a painted scoreboard) is still the patch's to zoom, by recomp_hud_sprite_zoom.
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -786,6 +793,8 @@ namespace {
     bool sprite_placed = false;
     // A sprite a game's patch zooms with the picture behind it, from recomp_hud_sprite_zoom: its zoom, by its address.
     std::unordered_map<gpr, float> zooms;
+    // The widest a scene zoomed whole is zoomed out to (recomp_hud_scene_zoom), 0 for none.
+    float scene_widest = 0.0f;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
@@ -2826,6 +2835,23 @@ extern "C" void recomp_hud_sprite_zoom(uint8_t* rdram, recomp_context* ctx) {
 }
 
 namespace {
+    // How much a scene zoomed whole (recomp_hud_scene_zoom) is zoomed now: the window's aspect over 4:3, up to its
+    // widest, 0 for none.
+    float scene_zoom() {
+        if (scene_widest <= 4.0f / 3.0f) {
+            return 0.0f;
+        }
+        float zoom = std::min(picture_aspect(), scene_widest) / (4.0f / 3.0f);
+        return (zoom > 1.0f) ? zoom : 0.0f;
+    }
+}
+
+// recomp_hud_scene_zoom(widest), a native the patches call, its float in f12: see the header.
+extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
+    scene_widest = ctx->f12.fl;
+}
+
+namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
     gpr sprite_open_gfx = 0;
@@ -2978,6 +3004,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // One zoomed with the picture behind it (recomp_hud_sprite_zoom) is zoomed at its end, and nothing else.
     auto zoom = zooms.find(sprite);
     sprite_zoom = (zoom != zooms.end()) ? zoom->second : 0.0f;
+    // One as wide as the screen in a scene zoomed whole (recomp_hud_scene_zoom) is zoomed with it.
+    if ((sprite_zoom <= 1.0f) && sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) {
+        sprite_zoom = scene_zoom();
+    }
     if (sprite_zoom > 1.0f) {
         sprite_picture = false;
         return;
