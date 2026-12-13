@@ -498,6 +498,18 @@
 //   is held where it was: the row of tiles is sized a row farther in a few game frames of the zoom, rows it loaded but
 //   drew in no frame before, and that strip went unpaired in the first of them. The right edge is held only where the
 //   tile has the texel size the texels were loaded in. The start sends a gEXEnable before the scene.
+// - mp_hud_uncut_split, from the same hook as mp_hud_uncut_start, with its key and the first row of a split screen's
+//   lower piece, for a scene that draws both pieces: each rectangle whose top is on that row or under it is drawn with
+//   its tile's mirror bit flipped where the tile has no mask for that axis (flip_mirror, which draws the same), so RT64
+//   pairs the rectangles of each piece only with that piece's. The game's last setting of the tile, flipped, goes before
+//   the first of them, and its own is put back before the next rectangle of the upper piece and at the scene's end; to
+//   make room the scene's syncs are dropped, and one that would still not fit is left as it was. RT64 pairs look-alikes
+//   that moved together by the move most of them share, and failing that, by a farther move they share: Vine With Me
+//   draws each piece's canopy, olive layer and far trees as rows of strips 150 pixels wide, the same few textures in both
+//   pieces, and as a player fell in a piranha plant's pit the lower piece scrolled 2 pixels a game frame while the upper
+//   one held. Each piece's move took half of the look-alikes, not most, and the move of about a strip's width that lays
+//   each strip on its neighbour in both pieces won, so in the frames between whole columns of the canopy slid most of
+//   their width, the dark behind them showing in their place (n64hub/mario-party-3-recomp#287).
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -4382,6 +4394,8 @@ namespace {
     struct Uncut {
         gpr start;
         std::vector<UncutRect> before;
+        // The first row (quarter pixels) of a split screen's lower piece, 0 for a scene not split (mp_hud_uncut_split).
+        int32_t lower = 0;
     };
 
     // The farthest column and row (10.2) the game set a tile size (gDPSetTileSize) to just after loading its texels
@@ -4484,6 +4498,76 @@ namespace {
     }
 }
 
+namespace {
+    // A rectangle of a scene's commands: where its first command is, its tile, and whether it lies in the lower piece
+    // of a split screen.
+    struct SplitRect {
+        int at;
+        uint32_t tile;
+        bool lower;
+    };
+
+    // Draws the rectangles of a scene's commands (start, count) that lie in a split screen's lower piece with their
+    // tile's mirror bit flipped (flip_mirror), a copy of the game's last tile setting of that tile, flipped, before the
+    // first of them, and the game's own setting put back before the next of the upper piece and at the end. To make room,
+    // the scene's syncs are dropped (RT64 has no use for them); a scene that would still not fit in its own place is left
+    // as it was. rects are its rectangles in order.
+    void split_pieces(uint8_t* rdram, gpr gfx, gpr start, int count, const std::vector<SplitRect>& rects) {
+        std::vector<Command> out;
+        out.reserve(count);
+        Command set[8] = {};
+        bool known[8] = {};
+        bool flipped[8] = {};
+        size_t next = 0;
+        for (int i = 0; i < count; i++) {
+            Command command = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+            uint32_t op = command.w0 >> 24;
+            if ((op == 0xE6) || (op == 0xE7) || (op == 0xE8)) {
+                continue;
+            }
+            if (op == 0xF5) {
+                uint32_t tile = (command.w1 >> 24) & 7;
+                set[tile] = command;
+                known[tile] = true;
+                flipped[tile] = false;
+            }
+            if ((next < rects.size()) && (rects[next].at == i)) {
+                const SplitRect& rect = rects[next++];
+                if (known[rect.tile] && (rect.lower != flipped[rect.tile])) {
+                    Command setting = set[rect.tile];
+                    if (!rect.lower || flip_mirror(setting.w1)) {
+                        out.push_back(setting);
+                        flipped[rect.tile] = rect.lower;
+                    }
+                }
+                for (int c = 0; c < 3; c++) {
+                    out.push_back({(uint32_t)MEM_W((i + c) * 8, start), (uint32_t)MEM_W((i + c) * 8 + 4, start)});
+                }
+                i += 2;
+                continue;
+            }
+            out.push_back(command);
+        }
+        for (uint32_t tile = 0; tile < 8; tile++) {
+            if (flipped[tile]) {
+                out.push_back(set[tile]);
+            }
+        }
+        if ((int)out.size() > count) {
+            return;
+        }
+        for (size_t i = 0; i < out.size(); i++) {
+            MEM_W(i * 8, start) = (int32_t)out[i].w0;
+            MEM_W(i * 8 + 4, start) = (int32_t)out[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)out.size() * 8);
+    }
+}
+
+extern "C" void mp_hud_uncut_split(uint8_t* rdram, uint32_t key, int32_t lower) {
+    uncut[key].lower = lower * 4;
+}
+
 extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     GfxCommand command;
     gEXEnable(&command);
@@ -4522,6 +4606,10 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
     }
     std::vector<UncutRect> drawn;
     drawn.reserve(rects.size());
+    std::vector<SplitRect> pieces;
+    if (scene.lower > 0) {
+        pieces.reserve(rects.size());
+    }
     for (const auto& [i, image] : rects) {
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
@@ -4532,6 +4620,9 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF), lry = (int32_t)(w0 & 0xFFF);
         int32_t s = (int16_t)(st >> 16), t = (int16_t)(st & 0xFFFF);
         int32_t dsdx = (int16_t)(steps >> 16), dtdy = (int16_t)(steps & 0xFFFF);
+        if (scene.lower > 0) {
+            pieces.push_back({i, tile, uly >= scene.lower});
+        }
         // One that shows nothing (the game puts both its edges at 0) is left as it is.
         if ((lrx <= ulx) || (lry <= uly)) {
             continue;
@@ -4587,6 +4678,9 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         }
     }
     scene.before = std::move(drawn);
+    if (scene.lower > 0) {
+        split_pieces(rdram, gfx, start, count, pieces);
+    }
 }
 
 namespace {
