@@ -438,12 +438,16 @@
 //   widest, without a call for each; one drawn over the 3D (a score, a timer) is left where it is, the HUD. Mario Party
 //   2's minigames whose backdrop is one painted picture the size of the screen, the players standing on it in 3D
 //   (Bumper Balloon Cars' sand, Balloon Burst's platforms), were drawn at 4:3 with black at the sides, and some of them
-//   draw it in pieces narrower than the screen (Archer-ival's wall, Toad in the Box's stage), which stood at 4:3's
-//   places, smaller, inside the zoomed rest. A sprite drawn over the 3D that belongs to the picture (an item in a
-//   painted frame) is still the patch's to zoom, by recomp_hud_sprite_zoom.
+//   draw it in pieces narrower than the screen (Toad in the Box's stage), which stood at 4:3's places, smaller, inside
+//   the zoomed rest. A piece of the picture drawn over the 3D is the game's to name: a sprite by its hook
+//   (mp_hud_sprite_behind; Speed Hockey's walls inside its rink), one sprite by its patch (recomp_hud_sprite_zoom), and
+//   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
+//   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
+//   desert, Archer-ival's wall).
 // - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
-//   SprLayerHook draws before the models); it holds for that sprite only.
+//   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
+//   only.
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -566,7 +570,7 @@
 //   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
 //   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
 //   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
-//   views). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   views); in a scene zoomed whole (recomp_hud_scene_zoom) they zoom it as much as the scene, whatever its sides. Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
 //   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
 //   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
 //   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
@@ -3774,15 +3778,18 @@ namespace {
 }
 
 // A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
-// picture's sides are the scene's own (recomp_hud_picture_sides 2; see the header).
+// picture's sides are the scene's own (recomp_hud_picture_sides 2), or as much as a scene zoomed whole is
+// (recomp_hud_scene_zoom; see the header).
 extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
-    zoomed_start = (picture_4x3 && (picture_sides == SIDES_FILLED)) ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+    bool zoomed = (scene_zoom() > 1.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    zoomed_start = zoomed ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
 }
 
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
-    zoom_to_sides(rdram, gfx, start, picture_aspect() * 0.75f);
+    float scene = scene_zoom();
+    zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f));
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
