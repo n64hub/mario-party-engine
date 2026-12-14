@@ -286,7 +286,10 @@
 //   paired some of its strips and joins with the frame before's and not others (a strip whose height changed pairs with
 //   nothing). mp_hud_wide_strips_picture_start does the same for a picture that fills the screen, and stretches it over
 //   the window in a picture wider than 4:3 until mp_hud_view_picture_end: Mario Party 2's Bowl Over draws its backdrop
-//   in strips short of the scissor's right edge, which RT64 by itself left 4:3 (func_80105EE4_140274_BowlOver).
+//   in strips short of the scissor's right edge, which RT64 by itself left 4:3 (func_80105EE4_140274_BowlOver). Its
+//   strips go on to the screen's right edge as a backdrop's do (picture_to_sides), and its scissor with them
+//   (scissor_to_side): stretched, the column they stopped short of was a black line down the window's right edge, 4
+//   pixels wide at 1280x720, beside the sky.
 //   mp_hud_view_picture_tiled, from a game's hook just before mp_hud_view_picture_start, has the picture it starts, in
 //   a picture wider than 4:3, kept its own shape (G_EX_ASPECT_ADJUST) and repeated out to the window's sides: once
 //   its strips are joined, each of its texture rectangles is drawn again as far left and right as the picture is
@@ -2419,6 +2422,36 @@ namespace {
         }
     }
 
+    // A scissor from the screen's left side that stops up to 8 pixels short of its right, in the commands from start to
+    // end, goes on to it, so a picture's strips carried on to the screen's right edge (picture_to_sides) aren't cut
+    // there: Mario Party 2's Bowl Over draws its backdrop under a scissor to x 319, its last column a black line down a
+    // wide window's right edge, 4 pixels wide at 1280x720, with its strips widened. Whether the last scissor in them was
+    // widened, its own words in put_back, for the caller to write it again after them, as the game left it for what it
+    // draws next.
+    bool scissor_to_side(uint8_t* rdram, gpr start, gpr end, uint32_t put_back[2]) {
+        constexpr uint32_t RIGHT = SCREEN_W * 4;
+        constexpr uint32_t SHORT = 8 * 4;
+        bool widened = false;
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
+            return false;
+        }
+        for (gpr at = start; at < end; at += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, at);
+            uint32_t word1 = (uint32_t)MEM_W(4, at);
+            if ((word0 >> 24) != G_SETSCISSOR) {
+                continue;
+            }
+            uint32_t right = (word1 >> 12) & 0xFFF;
+            widened = (((word0 >> 12) & 0xFFF) == 0) && (right < RIGHT) && (RIGHT - right <= SHORT);
+            if (widened) {
+                put_back[0] = word0;
+                put_back[1] = word1;
+                MEM_W(4, at) = (int32_t)((word1 & ~(0xFFFu << 12)) | (RIGHT << 12));
+            }
+        }
+        return widened;
+    }
+
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
     // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles take
@@ -3940,6 +3973,9 @@ namespace {
     // Whether mp_hud_wide_strips_picture_start or mp_hud_view_picture_start set the rectangles' aspect, for
     // mp_hud_view_picture_end to put back.
     bool strips_wide = false;
+    // Whether mp_hud_wide_strips_picture_start's picture is stretched over the window (a picture wider than 4:3), for
+    // mp_hud_view_picture_end to carry its strips on to the screen's side (picture_to_sides).
+    bool strips_stretched = false;
     // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
     // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
@@ -4036,7 +4072,9 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
 // the window in a picture wider than 4:3 (kept to 4:3 in a 4:3 one) until mp_hud_view_picture_end. RT64 by itself
 // stretches only a rectangle reaching the pass's scissor's right edge, and Mario Party 2's Bowl Over draws its
 // backdrop, 320 by 240, in rectangles ending at x 318 under a scissor to 319 (func_80105EE4_140274_BowlOver): with its
-// views widened, it stayed in the 4:3 middle, black beside it.
+// views widened, it stayed in the 4:3 middle, black beside it. Stretched, mp_hud_view_picture_end has its strips and
+// the scissor go on to the screen's right edge (picture_to_sides, scissor_to_side), or the column short of it is a
+// black line down the window's edge, and puts the game's scissor back after them.
 extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     GfxCommand commands[2];
     gEXEnable(&commands[0]);
@@ -4044,10 +4082,23 @@ extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32
     emit(rdram, gfx, commands, 2);
     mp_hud_strips_picture_start(rdram, gfx, key);
     strips_wide = true;
+    strips_stretched = !picture_4x3;
 }
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, view_strips, strips_key, true, false, view_backdrop);
+    if (strips_stretched) {
+        strips_stretched = false;
+        gpr end = (int32_t)MEM_W(0, gfx);
+        picture_to_sides(rdram, view_strips, end);
+        uint32_t put_back[2];
+        if (scissor_to_side(rdram, view_strips, end, put_back)) {
+            GfxCommand scissor;
+            scissor.values.word0 = put_back[0];
+            scissor.values.word1 = put_back[1];
+            emit(rdram, gfx, &scissor, 1);
+        }
+    }
     if (view_tiled && (view_strips != 0)) {
         // From the top to the bottom of the scissor the picture's code wrote just before its strips (its bottom as far
         // up as the viewport was moved down), or the screen's.
