@@ -369,6 +369,15 @@
 // plan (2340x1234, MSAA 2X, 60 Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a
 // dark line of 40 pixels or more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge
 // where a block meets the bridge. A minigame's effects (below) keep RT64's AUTO.
+// But a part that moved under a hundredth of its distance from the eye didn't jump, whatever its step before: drawn
+// partway where it did jump, it is off by half a step that small, a line or two of the console's 240, for one frame
+// between, where put at its new place a part that only rattles or sets off holds still for the whole frame. Mario Party
+// 2's Bowser Slots shakes its coffins on a still camera, parts 4,500 to 4,900 units from the eye stepping 5 to 10 units
+// a frame, back and forth or from rest, a tenth to a fifth of a hundredth of that distance: by RT64's rule each such
+// step jumped, and the frames between held them, a still frame amid the motion each time; so too as they set off to be
+// shuffled, 30 units from rest. A part the game puts back is put at its new place as before, however little it moved
+// (below). On a 231 s play (16:9, dumped at 569x320), 28 frames between were held amid motion, 17 of them over
+// Bowser Slots' 11 s, and 138 held a part of the picture, 14 of them there; after, 11 and none there, and 118 and 8.
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
@@ -759,6 +768,9 @@ namespace {
         bool eased;
         float eased_at[3];
         bool set_off;
+        // Whether it jumped by RT64's rule but moved under a hundredth of its distance from the eye, so that it didn't,
+        // unless it was put back (the header says how).
+        bool hopped;
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -853,6 +865,9 @@ namespace {
         uint8_t jumped;
         // How far it jumped before it was found put back (wrap_tag), for where its model's copy turns out to have swung.
         uint8_t jumped_before;
+        // Whether it jumped by RT64's rule but moved too little to have jumped (Seen), so that it is put at its new
+        // place only where it was put back (wrap_tag).
+        bool hopped;
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
@@ -900,6 +915,9 @@ namespace {
     // How far a part moved in a frame, at least, to have leapt onto another's place (the header says how): a
     // hundredth of its distance from the eye.
     constexpr float TAKING = 0.01f;
+    // How far a part moved in a frame, at least, to have jumped at all (the header says how): a hundredth of its
+    // distance from the eye.
+    constexpr float HOPPING = 0.01f;
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
@@ -1807,7 +1825,8 @@ namespace {
                 }
                 float cosine = std::fmax(along / (std::fmax(before, 1e-6f) * step), 1e-6f);
                 float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
-                bool jump = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
+                bool far_enough = step >= (HOPPING * reach);
+                bool jump = ((step / cosine) >= (JUMPING * std::fmax(before, 1e-6f))) && far_enough;
                 bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
                              (step >= (LEAPING * reach));
                 leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
@@ -1824,6 +1843,8 @@ namespace {
                     next.set_off = (past > 0.0f) && (back >= (MOVING * MOVING));
                 }
                 jumped = jump ? (leapt ? LEAPT : (next.set_off ? STILL : JUMPED)) : STILL;
+                next.hopped = !far_enough && !next.set_off &&
+                              ((step / cosine) >= (JUMPING * std::fmax(before, 1e-6f)));
             }
             // Where it eased to a stop and turned back: its step and its step of the frame before under 5 units, the
             // one against the other. Kept while it steps under 5 units a frame.
@@ -2374,7 +2395,7 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     }
     // Put back and not drawn from its stand-in: put at its new place however its camera turned or moved, unless its
     // model's copy swung (the header says why).
-    if (put_back && kept && (here.jumped != STILL) && !with_model && !wraps[index].with_model) {
+    if (put_back && kept && ((here.jumped != STILL) || here.hopped) && !with_model && !wraps[index].with_model) {
         here.jumped = PUT_BACK;
     }
     if ((index < 0) || !room) {
@@ -2668,6 +2689,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.doubt = false;
     here.jumped = jumped;
     here.jumped_before = jumped;
+    here.hopped = seen[id].hopped;
     here.wrap_id = 0;
     here.wrapped = -1;
     here.own = (now.sign != 0) && (!keep || !paired);
@@ -2685,9 +2707,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     for (size_t i = 0; keep && paired && here.stepped && (i < others); i++) {
         const Placed& by = placed[i];
         if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
-            (by.jumped != here.jumped) && carried(by, here)) {
+            ((by.jumped != here.jumped) || (by.hopped != here.hopped)) && carried(by, here)) {
             here.jumped = by.jumped;
             here.jumped_before = by.jumped_before;
+            here.hopped = by.hopped;
             break;
         }
     }
