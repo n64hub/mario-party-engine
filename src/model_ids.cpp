@@ -369,6 +369,13 @@
 // plan (2340x1234, MSAA 2X, 60 Hz), Mario's quarter at full size over 65 s of play had 35 of 1385 frames between with a
 // dark line of 40 pixels or more across the bridge, 7 of them 80 or more; after, 3 of 1539 and none, each a faint edge
 // where a block meets the bridge. A minigame's effects (below) keep RT64's AUTO.
+// But a part that moved under a hundredth of its distance from the eye didn't jump, whatever its step before: drawn
+// partway where it did jump, it is off by half a step that small, a line or two of the console's 240, for one frame
+// between, where put at its new place a part that only rattles or sets off holds still for the whole frame. Mario Party
+// 2's Bowser Slots shakes its coffins on a still camera, parts 4,500 to 4,900 units from the eye stepping 5 to 10 units
+// a frame, back and forth or from rest, a tenth to a fifth of a hundredth of that distance: by RT64's rule each such
+// step jumped, and the frames between held them, a still frame amid the motion each time; so too as they set off to be
+// shuffled, 30 units from rest. A part the game puts back that little is drawn partway too (below).
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
@@ -900,6 +907,9 @@ namespace {
     // How far a part moved in a frame, at least, to have leapt onto another's place (the header says how): a
     // hundredth of its distance from the eye.
     constexpr float TAKING = 0.01f;
+    // How far a part moved in a frame, at least, to have jumped at all (the header says how): a hundredth of its
+    // distance from the eye.
+    constexpr float HOPPING = 0.01f;
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
@@ -1807,7 +1817,7 @@ namespace {
                 }
                 float cosine = std::fmax(along / (std::fmax(before, 1e-6f) * step), 1e-6f);
                 float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
-                bool jump = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f));
+                bool jump = (step / cosine) >= (JUMPING * std::fmax(before, 1e-6f)) && (step >= (HOPPING * reach));
                 bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
                              (step >= (LEAPING * reach));
                 leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
