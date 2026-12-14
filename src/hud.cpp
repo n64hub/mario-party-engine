@@ -176,7 +176,9 @@
 //   by its width. One whose picture is as wide as the screen before its scale is a picture of the whole screen zoomed
 //   in, and stays one, stretched over the window as it was before it grew: Mario Party 3's End of the Line shows its
 //   winner's shot as a picture 320 wide, then zooms it to 355 under "WON!", and was kept to 4:3 for that, the shot
-//   dropping into the window's middle 0.78 of it with black at its sides.
+//   dropping into the window's middle 0.78 of it with black at its sides. One blown up to cover the whole screen both
+//   ways is a backdrop, stretched over the window (Mario Party 3's board pause dim, Water Whirled's bubbles): the title
+//   card is 120 rows, under the screen's height at its overshoot.
 //   In a 4:3 picture its scale changes nothing: one as wide as the screen is kept to 4:3 as any other, since RT64
 //   would stretch it by itself (Mario Party 3's title logo, which zooms in from twice its size). One up to two pixels
 //   short of the screen is kept so there too, its rectangles rounding out to the scissor's whole width.
@@ -645,9 +647,6 @@ namespace {
     constexpr uint16_t GROUP_MOST = 256;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
-    // The widest picture, in texels, a sprite blown up over the whole screen can be and be a fill of it (one colour or
-    // near it at that size: a picture's detail starts well past this), not a picture of something that grew to it.
-    constexpr float FILL_TEXELS = 16.0f;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
     // letter is less than 320 wide.
     constexpr int32_t REACH_MOST = SCREEN_W;
@@ -3053,12 +3052,13 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
     float height = sprite_height;
     sprite_height = 0.0f;
-    // A picture a few texels across blown up over the whole screen, both ways, is a fill of the screen and no picture
-    // of anything (Mario Party 3's board pause screen dims the board with an 8 by 8 picture at 40 by 30 times its size),
-    // stretched over the window as one as wide as the screen is: kept to 4:3 as an enlarged one, it dimmed only the 4:3
-    // middle, the board bright at the window's sides (Trinity #96).
-    bool fill = (sprite_scale > 1.0f) && (width / sprite_scale <= FILL_TEXELS) && (width >= screen_wide) &&
-                (height >= SCREEN_H);
+    // A picture blown up over the whole screen, both ways, is a backdrop behind the scene, stretched over the window as
+    // one as wide as the screen is: Mario Party 3's board pause screen dims the board with an 8 by 8 picture at 40 by 30
+    // times its size, and Water Whirled's underwater bubbles are a small picture blown up behind the pool. Kept to 4:3
+    // as enlarged ones, the dim covered only the 4:3 middle, the board bright at the window's sides (Trinity #96), and
+    // the bubbles stopped at 4:3's edges, black past them (MP3 #380). A sprite that grows past the screen as it comes
+    // in stays short of its height: the board title card, 120 rows, is 192 at its 1.6 overshoot.
+    bool fill = (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
     bool enlarged = !picture_4x3 && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
     sprite_scale = 0.0f;
     bool at = sprite_at;
