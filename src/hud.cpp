@@ -645,6 +645,9 @@ namespace {
     constexpr uint16_t GROUP_MOST = 256;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
+    // The widest picture, in texels, a sprite blown up over the whole screen can be and be a fill of it (one colour or
+    // near it at that size: a picture's detail starts well past this), not a picture of something that grew to it.
+    constexpr float FILL_TEXELS = 16.0f;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
     // letter is less than 320 wide.
     constexpr int32_t REACH_MOST = SCREEN_W;
@@ -3048,12 +3051,18 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // its picture is as wide as the screen before it is scaled (a picture of the whole screen zoomed in). A 4:3 picture
     // keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
     float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
-    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f);
+    float height = sprite_height;
+    sprite_height = 0.0f;
+    // A picture a few texels across blown up over the whole screen, both ways, is a fill of the screen and no picture
+    // of anything (Mario Party 3's board pause screen dims the board with an 8 by 8 picture at 40 by 30 times its size),
+    // stretched over the window as one as wide as the screen is: kept to 4:3 as an enlarged one, it dimmed only the 4:3
+    // middle, the board bright at the window's sides (Trinity #96).
+    bool fill = (sprite_scale > 1.0f) && (width / sprite_scale <= FILL_TEXELS) && (width >= screen_wide) &&
+                (height >= SCREEN_H);
+    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
-    float height = sprite_height;
-    sprite_height = 0.0f;
     // A sprite drawn in a box: one on the screen that reaches its side (or past it: Desert Dash's right sky's box ends
     // at 321, its zoom's sky's is -240 to 560) is a picture, and any other's reach is from its box. One half the screen
     // wide and as tall as it is a half's picture too, wherever it is (a menu's half-page sliding with it).
