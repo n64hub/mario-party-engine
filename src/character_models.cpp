@@ -1,10 +1,10 @@
 // Character Models on the General tab, the same in every game: its name, values, wording, key and default are here,
 // so they can't drift apart. Each character has a high detail model and one or two with less detail (Mario Party's
 // two, Mario Party 2's and 3's three), all on the same skeleton and motions, and each scene of a game loads the one it
-// picks, many of them (a board's player pieces in Mario Party 3, about thirty minigames in Mario Party) a less detailed
+// picks, many of them (a board's player pieces in Mario Party 3, nearly forty minigames in Mario Party) a less detailed
 // one. High Detail, the default, draws the high detail one everywhere; Original draws the one each scene picks, as on
-// the console. Each game swaps the models in its own code and asks high() whether to (Mario Party 3's
-// src/game/character_models.cpp), from when a scene loads its models, since a scene's models and their faces must
+// the console. Each game swaps the models in its own code and asks high() whether to (src/game/character_models.cpp
+// in Mario Party 3 and Mario Party), from when a scene loads its models, since a scene's models and their faces must
 // agree.
 //
 // Its key is character_detail. Mario Party 3 had the option first, as character_models with Original its default; a
