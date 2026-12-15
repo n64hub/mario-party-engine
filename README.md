@@ -179,8 +179,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   the map's view twice as fast.
 - `src/character_models.cpp`: Character Models on the General tab, High Detail (the default) or Original: its name,
   values, wording and key, the same in every game that draws the high detail models, and `mp_character_models::high()`
-  for the game's own code that swaps a scene's character models for the high detail ones. Mario Party 3 does
-  (`src/game/character_models.cpp` there).
+  for the game's own code that swaps a scene's character models for the high detail ones. Mario Party 3 and Mario
+  Party do (`src/game/character_models.cpp` in each).
 - `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
   display's next refresh after RT64 has drawn it: the graphics thread takes the frame's display lists as soon as the
   game sends them and swaps the frame in as soon as it is drawn (a game's us.toml hooks the tests of its loop's two
