@@ -142,11 +142,12 @@
 //   frame after a block is hit, every strip 4.75 or 5 lines tall in another order each time, and the same lines opened
 //   across the window in the frames between. Each edge between its strips is first moved down onto a line's top, as a
 //   view picture's is (mp_hud_view_picture_end below), and a join whose next strip then starts part way into its first
-//   row loads the row under its four too, where its coordinates end: its strips, five rows each loading six, are edged
-//   three quarters of the way down a line (at 4.75 lines and every 5 under it), so none was joined, and each strip's
-//   rows were drawn from the line its top was in, a line ahead, its last line past the last row it loaded: one row
-//   stretched over that line and a step under it, with the texture filter on a smeared band across the window at
-//   every strip (every 45 pixels at 2160 lines, #272).
+//   row loads the row under its four too, where its coordinates end (every join of a strip that loaded five rows does,
+//   so a join's tile is the same in every game frame and RT64 pairs it: see join_strips): its strips, five rows each
+//   loading six, are edged three quarters of the way down a line (at 4.75 lines and every 5 under it), so none was
+//   joined, and each strip's rows were drawn from the line its top was in, a line ahead, its last line past the last
+//   row it loaded: one row stretched over that line and a step under it, with the texture filter on a smeared band
+//   across the window at every strip (every 45 pixels at 2160 lines, #272).
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
