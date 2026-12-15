@@ -193,6 +193,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   from a build that saved every option, Original among them, is read as Nearest until its next save.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
+- `src/launcher_rom.cpp`: a ROM given on the command line (`--rom=<path>`), taken as the launcher menu's Select ROM
+  takes one (checked, put in order and stored), so a launcher that keeps the player's ROM (a game's
+  `recomplauncher.json`, which passes `--rom={input:game}`) starts the game with it and the menu offers Start Game.
+  A wrong file is refused with its reason on stderr. A game calls `mp_launcher_rom::import(argc, argv, game_id)` in
+  its main once it has registered its games.
 - `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
   abort prints a `Crash:` line to stderr with the signal, the address and the thread, then the native stack's frames
   (module and offset, for `addr2line` on the same build's binary), and dies of the same signal. It installs itself
@@ -216,7 +221,8 @@ Anything else the games share comes here when a change needs it in more than one
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
   `src/character_models.cpp` (a game that draws the high detail models),
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
-  `src/crash_trace.cpp` and `src/crash_report.cpp` into
+  `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
+  `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), makes Nearest its Graphics tab's Texture Filtering default
