@@ -2252,13 +2252,17 @@ namespace {
             }
             if (below != 0) {
                 const Strip& under = strips[next + 1];
-                // The next strip's coordinates part way into its first row (moved onto a line's top), the join's go
-                // as far into the row under its four, so a LoadTile's takes that row too when the strip loaded five
-                // rows or more itself, so TMEM holds them.
+                // The next strip's coordinates may start part way into its first row (moved onto a line's top), and
+                // the join's then go as far into the row under its four, so a LoadTile's takes that row too when the
+                // strip loaded five rows or more itself, so TMEM holds them. It takes it at every join of such a
+                // strip, the next one's coordinates part way into a row or not: a join's tile one row shorter where
+                // they weren't was another tile setting, which RT64 pairs with nothing, so as a picture moved or grew
+                // and its edges went on and off whole texels, the joins that changed size were drawn where the game
+                // frame has them while the strips beside them slid from the frame before's, and a black line opened
+                // between them across the window in the frames between (Bounce 'n' Trounce's tent, #382).
                 int32_t row = under.t / TEXEL;
                 int32_t last = row + 1;
-                if ((under.t % TEXEL != 0) && ((strip.load.w0 >> 24) == 0xF4) &&
-                    (last_row(strip.load) - first_row(strip.load) >= 4)) {
+                if (((strip.load.w0 >> 24) == 0xF4) && (last_row(strip.load) - first_row(strip.load) >= 4)) {
                     last = row + 2;
                 }
                 out.push_back(join_load(strip, row, last));
