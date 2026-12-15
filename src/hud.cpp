@@ -443,8 +443,8 @@
 //   right and bottom ones stepped by whole pixels all the same. An edge the game cut at the screen's is left as it is.
 //   Mario Party 3's M.P.I.Q. breathes the cloud around its quiz board, a sprite in strips, at 1.02 times its size
 //   give or take 0.02 on a sine 72 game frames long (func_80107168_mpiq): each of its edges moved about 2 lines each
-//   way, held still for some 10 game frames and then jumped a whole line, a stepped pulse at 120 Hz beside the board's
-//   smooth 3D (#386 in that game).
+//   way, held still for some 10 game frames and then jumped a whole line, a stepped pulse at 120 Hz while Toad bobbed
+//   smoothly beside it (#386 in that game).
 // - recomp_hud_sprite_zoom, from a game's patch that zooms the picture behind a scene about the screen's centre until
 //   it reaches the window's sides, with a sprite drawn over that picture and the same zoom (1 or less for none): each
 //   time it is drawn, its texture rectangles are zoomed as zoom_to_sides zooms a picture's (below), under a scissor out
