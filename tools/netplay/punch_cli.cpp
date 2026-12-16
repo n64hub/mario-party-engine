@@ -10,8 +10,8 @@
 // every datagram came.
 //
 // Build (a C++17 compiler, from the engine's root):
-//   c++ -std=c++17 -O1 -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp src/netplay/punch.cpp \
-//       tools/netplay/punch_cli.cpp -o punch_cli          (Windows: add -lws2_32 with MinGW)
+//   c++ -std=c++17 -O1 -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp src/netplay/punch.cpp
+//       tools/netplay/punch_cli.cpp -o punch_cli          (on one line; Windows: add -lws2_32 with MinGW)
 
 #include "punch.h"
 #include "stun.h"

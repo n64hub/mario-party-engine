@@ -9,7 +9,9 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
+#endif
 using sock_t = SOCKET;
 static const intptr_t kNoSocket = (intptr_t)INVALID_SOCKET;
 static void close_native(intptr_t fd) { closesocket((SOCKET)fd); }
