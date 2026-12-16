@@ -50,12 +50,18 @@ def _pct(values, p):
 
 
 def measure(logs, fps=60.0, upto=None):
-    """logs: load() of every copy. upto: only frames below it (the run's own, not the lingering after)."""
+    """logs: load() of every copy. upto: only frames below it (the run's own, not the lingering after). fps None:
+    the game's own rate, from the host's frames."""
     copies = [{t: v for t, v in log['frames'].items() if upto is None or t < upto} for log in logs]
     out = {'copies': len(copies), 'restarts': max((log['restarts'] for log in logs), default=0)}
     if not copies or not all(copies):
         out['error'] = 'a copy logged no frames'
         return out
+    if fps is None:
+        ts = sorted(copies[0])
+        span = (copies[0][ts[-1]][1] - copies[0][ts[0]][1]) / 1e6
+        fps = (len(ts) - 1) / span if span > 0 else 60.0
+    out['fps'] = round(fps, 1)
     delays = [v[2] for c in copies for v in c.values()]
     out['delay_frames'] = max(delays)
     worst_rate, longest, stalled = 0.0, 0.0, 0

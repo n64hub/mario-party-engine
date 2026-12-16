@@ -49,8 +49,9 @@ input, with no network.
 
 ## The core: lockstep, the desync checker, repair and restart
 
-`src/netplay/` (`netplay.h`, `session.cpp`, `digest.*`, `game_set.*`, `sha256.*`, `udp.*`) is the engine's netplay
-core. It is drwienerful's netplay for Mario Party 3 (`native/mp3_netplay`, GPL-3.0), written again as engine C++ for
+`src/netplay/` (`netplay.h`, `session.cpp`, `digest.*`, `game_set.*`, `sha256.*`, `udp.*`, and `pads.*` for the
+harness's emulated pads) is the engine's netplay core. A game whose build lists the engine's sources one by one lists
+`src/netplay/pads.cpp` with the others. It is drwienerful's netplay for Mario Party 3 (`native/mp3_netplay`, GPL-3.0), written again as engine C++ for
 Windows and Linux and for every game the engine runs. The design, the facts bits, the noise list, repair, the dead-stack
 zeroing and the test tools are his; the credit lines in each file say which part came from where.
 
@@ -154,6 +155,8 @@ For a test, set these before the game starts:
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
 | `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
+| `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
+| `MPNET_LAG=<file>` | test: a line per frame, `<frame> <asked_us> <played_us> <delay>`, for the harness's lag numbers |
 
 ### Hooking a game in
 
@@ -186,4 +189,71 @@ cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay noise
 ```
 
-Testing a real game, two copies side by side, is the job of the harness and the tools in `tools/netplay/`.
+## The harness: emulated players
+
+Online play is tested by emulating players, automatically. Two layers share the network emulator, the pads and the
+lag numbers:
+
+1. **No game, no GPU, in engine CI on every pull request.** `tools/netplay/emu.py` starts 2 to 4 `netplay_emu`
+   processes (`src/netplay/test/emu_player.cpp`: the core and a made-up game, paced at 60 frames a second and set up
+   by `MPNET_*` as a game is) and puts `tools/netplay/relay.py`, the network emulator, between every guest and the
+   host. Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
+
+   | Run | Players | Network |
+   | --- | --- | --- |
+   | 2p clean | 2 | none added |
+   | 2p, 3p, 4p bad | 2, 3, 4 | 90 ms each way, 40 ms jitter, 3% loss, 1% duplicated, 2% reordered |
+   | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
+   | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
+   | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
+
+   A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings
+   are the same frame for frame, and the lag is within `tools/netplay/lag_limits.json` for its network (a run with a
+   drop is held to sync only: its stall is the drop). A failure names the first differing frame and the 32 KB buckets
+   each guest's memory differs from the host's in, from the copies' RDRAM at that frame, and keeps the run's folder
+   (CI uploads it). By hand:
+
+   ```sh
+   cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release && cmake --build build/netplay
+   python -I tools/netplay/emu.py --emu build/netplay --suite ci
+   python -I tools/netplay/emu.py --emu build/netplay --seats 4 --profile bad --seed 7 --frames 3600        --outage 2:20-25 --nat 3:5 --pads 1:script:my-pads.txt
+   ```
+
+2. **The game itself, through gpu-queue.** `tools/netplay/np_test.py` starts a copy of a real game per player on one
+   machine. `--profile bad --seed 7` puts the same network emulator between them (`--outage`, `--nat` as above),
+   `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` gives copies different window
+   shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
+   rdiff.py's account of the memory, and the lag. Several copies of a game on one GPU are heavy: bots run it as a
+   gpu-queue job at their card's priority.
+
+**Bots run both on every netplay card**: `emu.py --suite ci` before landing anything under `src/netplay` or
+`tools/netplay` (CI runs it again on the pull request), and a game's np_test.py run over `--profile bad` with emulated
+pads when the change touches a game's hook or noise list, and before each game's release card.
+
+### Emulated pads (`MPNET_PADS`)
+
+A copy with `MPNET_PADS` set plays controller 1 from the source instead of its own controller (`src/netplay/pads.h`):
+
+- `random:SEED[:HOLD]`: seeded random buttons and stick, each held `HOLD` frames (default 6), never Start.
+- `script:FILE`: lines `<frame> <buttons> [<stick x> <stick y>]`, each held until the next line's frame. Buttons are
+  `-`, names joined by `+` (`A B Z START DU DD DL DR L R CU CD CL CR`) or a hex number. `#` starts a comment.
+- `record:FILE[@PORT]`: game port `PORT`'s pads (default: the seat's number) from an `MPNET_RECORD` recording. Played
+  with the delay it was made with, a seat gives back exactly the pads it had.
+
+The source is asked for the frame a report is for (the frame number plus the delay), so the same source gives the same
+agreed pads on every run.
+
+### The lag numbers (`MPNET_LAG`, `tools/netplay/lag.py`)
+
+Each copy logs, per frame, when the game's flush handed the core its pads and when the core gave back the frame to
+play, on the machine's steady clock (one clock for every process on the PC). From those logs:
+
+| Number | What it is |
+| --- | --- |
+| input delay | frames from a pad being reported to the frame it is played in |
+| stall ms per minute | the worst copy's time in the core beyond 4 ms a frame (waiting for the others), per minute of play |
+| longest stall | the longest single frame's wait, any copy |
+| input to screen | from a copy handing over its pad to the last copy playing the frame that carries it: p50, p95, max, in ms and in frames. Add the game's own drawing for what a player sees |
+
+`emu.py` reports them for every run and fails a run past its profile's limits; `np_test.py` reports them for a game.
+The limits are set from measured runs with room for a busy CI runner; the lag card (A7) tightens them as it cuts lag.

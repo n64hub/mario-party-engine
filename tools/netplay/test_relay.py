@@ -1,8 +1,12 @@
-"""Tests of relay.py over real sockets on 127.0.0.1. Run: py -3 -I -m unittest discover -s tools/netplay -p "test_*.py"
+"""Tests of relay.py over real sockets on 127.0.0.1. Run: python -I tools/netplay/test_relay.py
 """
+import os
 import socket
+import sys
 import time
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves this folder off the path
 
 from relay import Conditions, Link, Relay
 

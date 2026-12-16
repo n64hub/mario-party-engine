@@ -7,6 +7,8 @@ python -I np_test.py [SECONDS=200] --exe GAME.exe [--game-id ID] [--config-dir D
                   [--give-up SECS] [--join-port P] [--drop SEAT:S] [--rejoin SEAT:S] [--mods a,b]
                   [--seat-mods SEAT:+a,-b] [--seat-option SEAT:key=value] [--seat-config SEAT:modid]
                   [--seat-save SEAT:new|FILE] [--seat-rm SEAT:file] [--aspect Original|Expand]
+                  [--seat-aspect SEAT:Original|Expand] [--profile NAME] [--seed S] [--outage SEAT:A-B]
+                  [--nat SEAT:SECS] [--pads SEAT:SPEC]
                   [--keep-copies] [--fresh-copies] [--replay FILE]
 
 --exe GAME.exe: the game's program. Its folder is copied into the test copies (COPIES\\A, B, ...), never run.
@@ -47,7 +49,16 @@ changed is put back afterwards.
 afterwards. Every copy's own save is checked before and after: it must be unchanged (every copy, the host too, plays
 on the host's save, in saves/ID/online.bin), and the online saves must end the same.
 --seat-rm SEAT:file: delete that file from the copy's mods folder for the run (a missing mod); put back afterwards.
---aspect Original|Expand: every copy's Aspect Ratio setting (graphics.json).
+--aspect Original|Expand: every copy's Aspect Ratio setting (graphics.json). --seat-aspect SEAT:Original|Expand:
+that copy's alone (copies with different window shapes in one match).
+--profile NAME: play over the network emulator (relay.py, in this process): every guest reaches the host through a
+link of its own with that profile's conditions both ways (clean, lan, good, bad, awful), seeded by --seed (default 1).
+--outage SEAT:A-B: that guest's link carries nothing from A to B seconds after the relay starts (the player drops
+and comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds.
+--pads SEAT:SPEC: that copy's controller 1 is an emulated player (MPNET_PADS: random:SEED[:HOLD], script:FILE or
+record:FILE[@PORT]), every copy's own controllers left as they are.
+Every copy logs its frames' timing (MPNET_LAG, seatN\\lag.txt); the report gives the lag (lag.py): input delay,
+stalls, and the time from a pad to the last copy playing its frame.
 --keep-copies: don't refresh the copies from the game first. --fresh-copies: make them again from nothing.
 --replay FILE: no match; one copy (A) plays FILE back (MPNET_REPLAY) for SECONDS, into OUT\\replay, and the core
 checks every frame's fingerprint against the recording's.
@@ -87,7 +98,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import lag  # noqa: E402
 import np_record  # noqa: E402
+import relay  # noqa: E402
 
 MARKER = 'np_test-copy.txt'  # in every copy this tool made: only those are ever deleted (--fresh-copies)
 
@@ -258,6 +271,11 @@ def main():
             g = json.load(open(gp)) if os.path.exists(gp) else {}
             g['ar_option'] = opt(args, '--aspect')
             json.dump(g, open(gp, 'w'), indent=4)
+    for s, aspect in per_seat(args, '--seat-aspect'):
+        gp = os.path.join(copies[s], 'graphics.json')
+        g = json.load(open(gp)) if os.path.exists(gp) else {}
+        g['ar_option'] = aspect
+        json.dump(g, open(gp, 'w'), indent=4)
     copy_exe = [os.path.join(c, os.path.basename(exe)) for c in copies]
     base_env = {k: v for k, v in os.environ.items() if not k.startswith('MPNET_')}
     base_env['SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS'] = '0'
@@ -346,6 +364,19 @@ def main():
 
     port = 27000 + os.getpid() % 1000
     join_port = int(opt(args, '--join-port', port))
+    net = None
+    if '--profile' in args:  # the network emulator: a link per guest, its conditions both ways
+        outages = {s: tuple(float(x) for x in v.split('-', 1)) for s, v in per_seat(args, '--outage')}
+        nats = {s: float(v) for s, v in per_seat(args, '--nat')}
+        net = relay.Relay([relay.Link(name='seat%d' % s, target=('127.0.0.1', port),
+                                      to_target=relay.PROFILES[opt(args, '--profile')],
+                                      outages=[outages[s]] if s in outages else [], nat_timeout=nats.get(s))
+                           for s in range(1, seats)], seed=int(opt(args, '--seed', '1'))).start()
+        say('network: %s (seed %s) on every guest's link%s%s' % (
+            opt(args, '--profile'), opt(args, '--seed', '1'),
+            ''.join('; seat %d out %g-%g s' % (s, a, b) for s, (a, b) in sorted(outages.items())),
+            ''.join('; seat %d behind a router (%g s)' % (s, t) for s, t in sorted(nats.items()))))
+    pads = dict(per_seat(args, '--pads'))
     key = '0x%016x' % random.getrandbits(64)
     envs, procs = [], []
     drops = dict((s, float(v)) for s, v in per_seat(args, '--drop'))
@@ -354,11 +385,14 @@ def main():
         d = os.path.join(out, 'seat%d' % s)
         os.makedirs(d, exist_ok=True)
         env = dict(base_env, MPNET_SEAT=str(s), MPNET_SEATS=str(seats), MPNET_KEY=key, MPNET_LOG=d,
-                   MPNET_RECORD=os.path.join(d, 'inputs.rec'), MPNET_SNAPS=opt(args, '--snaps', '48'))
+                   MPNET_RECORD=os.path.join(d, 'inputs.rec'), MPNET_SNAPS=opt(args, '--snaps', '48'),
+                   MPNET_LAG=os.path.join(d, 'lag.txt'))
         if s == 0:
             env['MPNET_HOST'] = str(port)
         else:
-            env['MPNET_JOIN'] = '127.0.0.1:%d' % join_port
+            env['MPNET_JOIN'] = '127.0.0.1:%d' % (net.port('seat%d' % s) if net else join_port)
+        if s in pads:
+            env['MPNET_PADS'] = pads[s]
         if opt(args, '--delay', 'auto') != 'auto':
             env['MPNET_DELAY'] = opt(args, '--delay')
         for flag, name in (('--give-up', 'MPNET_GIVE_UP'), ('--ports', 'MPNET_PORTS'), ('--dump-at', 'MPNET_DUMP_AT')):
@@ -405,6 +439,9 @@ def main():
         time.sleep(0.2)
     for p in procs + list(second.values()):
         close_game(p)
+    if net:
+        say('network: %s' % json.dumps(net.stats()))
+        net.stop()
     for s in second:  # the second game's folder becomes the copy's (the first: seatNfirst)
         os.rename(os.path.join(out, 'seat%d' % s), os.path.join(out, 'seat%dfirst' % s))
         os.rename(os.path.join(out, 'seat%dr' % s), os.path.join(out, 'seat%d' % s))
@@ -453,6 +490,15 @@ def main():
             recs.append(None)
     frames = [np_record.frames(r) if r else 0 for r in recs]
     say('frames recorded per copy: %s' % frames)
+    try:
+        lags = lag.measure([lag.load(os.path.join(out, 'seat%d' % s, 'lag.txt')) for s in range(seats)], fps=None)
+        its = lags.get('input_to_screen_ms', {})
+        say('lag: input delay %s frames at %s frames/s; stalls %s ms a minute, the longest %s ms; a pad to the last '
+            'copy playing it: p50 %s, p95 %s, max %s ms' % (
+                lags.get('delay_frames'), lags.get('fps'), lags.get('stall_ms_per_min'), lags.get('longest_stall_ms'),
+                its.get('p50'), its.get('p95'), its.get('max')))
+    except OSError as e:
+        say('lag: no timing logs (%s)' % e)
     if not all(frames):
         say('FAIL: a copy recorded nothing (did the match start? see seatN.log and seatN\\netplay-seatN.txt)')
         return
