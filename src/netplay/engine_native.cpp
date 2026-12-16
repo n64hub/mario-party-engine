@@ -30,6 +30,7 @@
 #include "ultramodern/ultramodern.hpp"
 
 #include "menu.h"
+#include "pads.h"
 #include "sha256.h"
 
 namespace mp_netplay {
@@ -44,6 +45,7 @@ std::mutex pending_mutex;
 std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for the first flush
 bool new_save = false;                           // the room's: the match plays on a new save
 uint32_t repairs_seen = 0;
+netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
 
 std::filesystem::path own_program() {
 #ifdef _WIN32
@@ -232,6 +234,12 @@ bool start() {
         current.reset();
         return false;
     }
+    if (const char* spec = std::getenv("MPNET_PADS"); spec && *spec) {
+        std::string why;
+        if (!pads.open(spec, current->seat(), why)) {
+            std::fprintf(stderr, "[netplay] %s\n", why.c_str());
+        }
+    }
     return true;
 }
 
@@ -274,6 +282,10 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
             local.pads[p][r] = uint32_t(MEM_W((1 + p * netplay::READS + r) * 4, io));
         }
         local.err[p] = uint32_t(MEM_W((1 + netplay::PORTS * netplay::READS + p) * 4, io));
+    }
+    if (pads.active()) {
+        local.pads[0][0] = local.pads[0][1] = pads.pad(current->frame_number() + uint32_t(current->delay()));
+        local.err[0] = 0;
     }
     netplay::Result result = current->frame(rdram, local, agreed);
     if (result == netplay::Result::Ended) {

@@ -7,7 +7,17 @@ its log lines, its recordings and its dumps. Each file says what came from him a
 
 **np_test.py** starts one copy of a game per seat on this computer, joins them in one match, lets them play for
 some seconds, then says whether they stayed the same: the log lines, the recordings compared, the saves checked,
-and the first difference taken apart by rdiff.py. `python -I np_test.py 200 --exe PATH\TO\Game.exe --seats 2`
+and the first difference taken apart by rdiff.py. `python -I np_test.py 200 --exe PATH\TO\Game.exe --seats 2`. With `--profile bad` the copies play
+over relay.py, with `--pads SEAT:SOURCE` a seat is an emulated player, and the report gives the lag.
+
+**emu.py** (written for the engine) runs emulated players with no game: 2 to 4 `netplay_emu` copies of the core over
+the network emulator, judged on sync and lag; engine CI runs its `ci` suite. `python -I emu.py --emu build/netplay --suite ci`
+
+**relay.py** (written for the engine) is the network emulator: delay, jitter, loss, duplicates, reordering, a player
+dropping out, a player behind a router. `python -I relay.py --link host=7101:127.0.0.1:7100 --profile bad`
+
+**lag.py** (written for the engine) turns the copies' `MPNET_LAG` logs into the lag numbers (docs/netplay.md).
+`python -I lag.py seat0/lag.txt seat1/lag.txt`
 
 **np_record.py** prints and compares the recordings MPNET_RECORD writes (the inputs and the fingerprint of every
 frame). `python -I np_record.py compare seat0.rec seat1.rec`

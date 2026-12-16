@@ -61,5 +61,7 @@ uint32_t local_ip_toward(Addr toward);
 
 // Milliseconds on a steady clock.
 int64_t now_ms();
+// The same steady clock in microseconds: one clock for every process on the machine (the harness compares copies').
+int64_t now_us();
 
 } // namespace netplay
