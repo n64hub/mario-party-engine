@@ -127,12 +127,16 @@ void test_room() {
         return g.stage == LobbyStage::InRoom && g.players.size() == 3 && me && me->you && me->ready;
     }),
           "Ann sees the room, herself ready");
-    // ping is measured
+    // ping is measured, as the round trip alone: on this machine a few ms, not the host's 100 ms between its sends
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
     CHECK(wait_for([&] {
         auto h = host->view();
         return h.players.size() == 3;
     }),
           "room still whole");
+    for (auto& p : host->view().players) {
+        CHECK(p.ping_ms < 30, "%s's ping on this machine is %u ms", p.name.c_str(), p.ping_ms);
+    }
     host->set_port(3, "2.1");
     host->set_port(1, "-");
     CHECK(!host->view().can_start, "Ann has no port: %s", host->view().not_yet.c_str());

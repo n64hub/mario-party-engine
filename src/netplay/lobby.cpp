@@ -126,7 +126,8 @@ struct Lobby::State {
         uint64_t id = 0;
         Addr addr;
         int64_t heard = 0;
-        uint32_t clock = 0;       // its last HI's clock, sent back
+        uint32_t clock = 0;       // its last HI's clock, sent back moved on by how long it was held here
+        int64_t clock_at = 0;     // when that HI came
         std::string name = "Player";
         uint32_t ping = 0;
         bool ready = false;
@@ -276,6 +277,7 @@ struct Lobby::State {
             uint32_t set_size = r.u32();
             if (r.bad) return;
             g.clock = clock;
+            g.clock_at = now;
             g.name = name;
             g.ping = ping;
             g.ready = ready_;
@@ -309,7 +311,8 @@ struct Lobby::State {
         Guest& g = guests[s];
         Writer w;
         head(w, ROOM);
-        w.u32(g.clock);
+        // moved on by the time it sat here, which is not the network's: the guest's ping is the round trip alone
+        w.u32(g.clock + uint32_t(now_ms() - g.clock_at));
         w.u8(uint8_t(s));
         w.u32(g.have);
         w.u8(uint8_t(v.players.size()));

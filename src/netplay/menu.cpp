@@ -566,8 +566,8 @@ void tick() {
 
 void build_page() {
     Page& p = page();
+    ContextId prev = try_close_current_context();  // create_context opens the new one itself
     p.ctx = create_context();
-    ContextId prev = try_close_current_context();
     p.ctx.open();
     Element* doc = p.ctx.get_root_element();
     p.root = p.ctx.create_element<Container>(doc, FlexDirection::Column, JustifyContent::Center);
@@ -657,8 +657,8 @@ void overlay_show() {
     Overlay& o = overlay();
     std::lock_guard<std::mutex> v(o.vis);
     if (o.ctx == ContextId::null()) {
+        ContextId prev = try_close_current_context();  // create_context opens the new one itself
         ContextId ctx = create_context();
-        ContextId prev = try_close_current_context();
         ctx.open();
         ctx.set_captures_input(false);
         ctx.set_captures_mouse(false);

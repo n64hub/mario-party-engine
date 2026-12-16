@@ -175,18 +175,62 @@ then zeroes the stack below its stack pointer. The bytes left there from deeper 
 different path to the same state leaves different garbage) and would read as a difference; zeroed, they cannot. It is
 0 by default, so a game not in a match is unchanged.
 
+### The Online menu
+
+`src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
+outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
+
+- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; with
+  room codes set (`set_room_codes`, the mailbox's), Host with a room code and Join by one too. The name, port and last
+  address are kept in `online.txt` in the game's config folder. Text fields need a keyboard (recompui has no
+  on-screen one).
+- **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
+  is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
+  out; it can remove a player, pick who plays which controller port, the input delay (Auto, from the slowest ping, or
+  1-10 frames) and the save (the host's, which every player plays a copy of, or a new one). Start is open only when
+  every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
+  above), and the page says the router must send the port to the PC.
+- **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
+  restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
+
+The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, SET for
+its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
+anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out.
+
+A game shows it by registering, in its launcher setup, every program that does (Trinity included):
+
+```cpp
+mp_netplay::register_game();
+menu->add_start_game_or_load_rom_option();
+mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
+```
+
+and listing `src/netplay/{digest,game_set,lobby,pads,punch,session,sha256,stun,udp,engine_native,menu}.cpp` in its
+CMake (with `ws2_32` on Windows). A program that doesn't register shows no Online. The match starts from the room's
+Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
+first `mp_netplay_flush` plays it.
+
+The harness joins a game's room as a player does: `netplay_emu --join-room HOST:PORT --room-game <game_id>` (its
+header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
+with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
+Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
+ports, starting a match on the room's socket, leaving and a full room.
+
 ### Testing the core
 
 `src/netplay/CMakeLists.txt` builds the core alone and `netplay_loopback`: two copies on one PC over `127.0.0.1` with a
 fake RDRAM, no game. It checks that pads arrive by port, that the delay is set from ping, that a match survives 20%
 packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
-that a recording replays with no difference from the match's save, and that a noise list reads its reasons. Engine CI builds and runs it on Linux and Windows.
+that a recording replays with no difference from the match's save, and that a noise list reads its reasons. `netplay_lobby` tests
+the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
+a started match playing frames, leaving, a full room). Engine CI builds and runs both on Linux and Windows (`ctest`).
 
 ```sh
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay noise
+build/netplay/netplay_lobby             # or: room differs match leave full
 ```
 
 ## The harness: emulated players
