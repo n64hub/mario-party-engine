@@ -4105,10 +4105,10 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
     // Joined first, not laid, as a picture mp_hud_picture_end zooms is: zoom_to_sides zooms the joins with the strips, so they
-    // still meet. Unjoined, with Texture Filtering at Original, each strip's edge row was filtered without the row
-    // past it: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips, zoomed
-    // to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before them,
-    // changing as each target was hit (#318 in that game).
+    // still meet. Unjoined, with Texture Filtering at Original, each strip's edge row was filtered with a row past
+    // what it loaded: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips,
+    // zoomed to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before
+    // them, changing as each target was hit (#318 in that game; loaded_sizes says how its strips are joined).
     join_own_picture(rdram, gfx, start, false);
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
