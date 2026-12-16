@@ -3857,9 +3857,11 @@ namespace {
             // under a TV's edge. Mario Party 2's Balloon Burst draws its platforms and pumps so (func_8007A7FC_7B3FC),
             // and the shards of the burst balloon, which stop behind the picture, stood in a strip a zoomed pixel wide
             // at the scene's right edge, zoomed 1.34 times in a 17:9 window, till the winners' banner
-            // (n64hub/mario-party-2-recomp#317). A pattern's copies go on from where it ends instead (below).
+            // (n64hub/mario-party-2-recomp#317). It reaches on to the next whole pixel: the black is a fill rectangle,
+            // which starts on one (374 there, the zoomed edge at 373.5), and the shards still stood in the half pixel
+            // between. A pattern's copies go on from where it ends instead (below).
             if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4)) {
-                right = zoomed(SCREEN_W * 4, HALF * 4, zoom);
+                right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
             int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
             // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
