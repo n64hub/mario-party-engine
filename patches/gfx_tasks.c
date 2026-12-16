@@ -1,6 +1,7 @@
 #include "patches.h"
 #include "rt64_extended_gbi.h"
 #include "engine_names.h"
+#include "camera_view.h"
 
 // A game's frame goes to the RSP as a series of tasks, one for each message the game sends its swap-chain thread
 // (GFX_TASK_SEND), and the model walk ends a task and sends it each time the next model is drawn with another
@@ -23,6 +24,9 @@
 // as it does on a console inside a task, which is every model but a task's first: each model sets what it draws with.
 // Any other task sends what is held first, so the RSP runs the game's tasks in the game's order, and the frame's
 // last task always goes out.
+//
+// The frame's last task, before anything goes out for it, ends the frame for camera_view.c (camera_view_frame_end),
+// which may rewrite its last split screen's piece's scissor, in a list not sent yet (camera_view_list_sent).
 
 #ifdef GFX_TASK_SEND
 
@@ -55,6 +59,7 @@ static u8 gfx_task_post(const GfxTaskMesg* task) {
     mesg->flags = task->flags;
     mesg->ran = task->ran;
     mesg->ran_mesg = task->ran_mesg;
+    camera_view_list_sent();
     osSendMesg(&GFX_TASK_QUEUE, (OSMesg)mesg, OS_MESG_BLOCK);
     return TRUE;
 }
@@ -68,6 +73,9 @@ RECOMP_PATCH u8 GFX_TASK_SEND(Gfx* list, u16 ucode, s32 flags, OSMesgQueue* ran,
     task.ran = ran;
     task.ran_mesg = ran_mesg;
 
+    if (flags & 1) {
+        camera_view_frame_end();
+    }
     if (holding) {
         Gfx* end = list - 2;
 

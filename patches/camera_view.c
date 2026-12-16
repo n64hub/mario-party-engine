@@ -177,6 +177,13 @@ static s32 span_edges[2];
 // Whether the last camera's scissor is a widened camera's, whose 3D RT64 may draw only past 4:3
 // (camera_view_span_after).
 static s32 marking;
+// The frame's latest piece of a split screen whose shape alone does not fit its pass (camera_view_split_scissor): its
+// scissor command in the display list, NULL once a pass starts after it or the list it is in is sent; the command's
+// words as written; and the piece's edges and how much wider than 4:3 it is drawn.
+static Gfx* split_last;
+static u32 split_last_words[4];
+static s32 split_last_edges[4];
+static f32 split_last_times;
 // The triangle of no area under a sideways wipe's open border: its one corner in front of the camera, on the identity.
 static Mtx identity = { { { 0x00010000, 0, 0x00000001, 0 }, { 0, 0x00010000, 0, 0x00000001 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } } };
 static Vtx in_front = { { { 0, 0, -1 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
@@ -328,6 +335,7 @@ static void split_whole(Gfx** gfx) {
 // The pass RT64 draws in ended, and a new one started at the next thing drawn: RT64 starts one where the depth image
 // changes, as it does where the game clears the depth buffer. The depth image, set away and back, is the same.
 static void new_pass(Gfx** gfx) {
+    split_last = NULL;
     gDPPipeSync((*gfx)++);
     gDPSetDepthImage((*gfx)++, 0);
     gDPSetDepthImage((*gfx)++, DEPTH_IMAGE);
@@ -540,22 +548,14 @@ static s32 split_inner_off_middle(s32 x) {
     return (x > 0) && (x < SCREEN_W) && ((x < SCREEN_W / 2 - 1) || (x > SCREEN_W / 2 + 1));
 }
 
-void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
-    f32 times;
-    u16 left_origin, right_origin;
+// A split screen's piece's scissor, as gEXSetScissor takes it, for a pass RT64 fits to 4:3 or one it does not, kept
+// for board_back.c (keep_wipe) where keep is set.
+static void split_set_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom, f32 times, s32 fitted, s32 keep) {
+    u16 left_origin = split_edge(left, times);
+    u16 right_origin = split_edge(right, times);
     s32 left_x = 0;
     s32 right_x = 0;
-    s32 fitted;
 
-    bottom = bottom_edge(bottom);
-    if (!camera_view_split(left, right)) {
-        camera_view_scissor(gfx, left, top, right, bottom);
-        return;
-    }
-    times = split_times();
-    fitted = split_fitted_pass(left, top, right, bottom);
-    left_origin = split_edge(left, times);
-    right_origin = split_edge(right, times);
     // An edge inside the screen keeps its origin, which a fitted pass draws only a fraction of a pixel nearer the centre
     // there, and which RT64 snaps away from the centre where one from the centre is snapped toward the left: a quarter's
     // edge a pixel right of the middle, from the centre, started the right quarters 5 pixels further left at 2340x1234,
@@ -581,6 +581,24 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
     }
+    gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, top, right_x, bottom);
+    if (keep) {
+        keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
+    }
+}
+
+void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
+    f32 times;
+    s32 fitted;
+    Gfx* at;
+
+    bottom = bottom_edge(bottom);
+    if (!camera_view_split(left, right)) {
+        camera_view_scissor(gfx, left, top, right, bottom);
+        return;
+    }
+    times = split_times();
+    fitted = split_fitted_pass(left, top, right, bottom);
     spanning = FALSE;
     marking = FALSE;
     new_pass(gfx);
@@ -588,8 +606,42 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
-    gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, top, right_x, bottom);
-    keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
+    at = *gfx;
+    split_set_scissor(gfx, left, top, right, bottom, times, fitted, TRUE);
+    // A piece whose shape does not fit its pass is fitted after all where it is the frame's last, with the HUD the game
+    // draws after it in its pass, the whole screen's width (split_fitted_pass): kept, so that camera_view_frame_end can
+    // set its scissor as a fitted piece's. Mario Party 3's Aces High grows the winner's quarter to the whole screen, the
+    // others shrinking to strips beside and under it, and at 32:9 under the HUD placement 16:9 the bottom right one, 28
+    // to 320 by 206 to 240 and drawn last, had its edges as origins, at the HUD's: its cloud floor ran from x 160 to 427
+    // of 569, the clear colour past it to the window's side.
+    split_last = (fitted || (*gfx - at != 2)) ? NULL : at;
+    if (split_last != NULL) {
+        split_last_words[0] = at[0].words.w0;
+        split_last_words[1] = at[0].words.w1;
+        split_last_words[2] = at[1].words.w0;
+        split_last_words[3] = at[1].words.w1;
+        split_last_edges[0] = left;
+        split_last_edges[1] = top;
+        split_last_edges[2] = right;
+        split_last_edges[3] = bottom;
+        split_last_times = times;
+    }
+}
+
+void camera_view_frame_end(void) {
+    Gfx* at = split_last;
+
+    split_last = NULL;
+    // Rewritten only where it still holds the command as written: the list it is in not sent, nor its memory reused.
+    if ((at != NULL) && (at[0].words.w0 == split_last_words[0]) && (at[0].words.w1 == split_last_words[1]) &&
+        (at[1].words.w0 == split_last_words[2]) && (at[1].words.w1 == split_last_words[3])) {
+        split_set_scissor(&at, split_last_edges[0], split_last_edges[1], split_last_edges[2], split_last_edges[3],
+                          split_last_times, TRUE, FALSE);
+    }
+}
+
+void camera_view_list_sent(void) {
+    split_last = NULL;
 }
 
 // The game's picture (list) drawn with its x moved by x pixels, from the window's centre (camera_view_split_picture,

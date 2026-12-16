@@ -43,6 +43,12 @@ s32 camera_view_split(s32 left, s32 right);
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
+// The frame's display list is whole: its last split screen's piece, if its shape alone did not fit its pass, has its
+// scissor set as a fitted piece's, the HUD the game draws after it fitting the pass (camera_view.c). Called as the
+// frame's last task is sent, before any of what it sends goes to the RSP (gfx_tasks.c).
+void camera_view_frame_end(void);
+// A display list was sent to the RSP: what is in it is not rewritten (camera_view_frame_end).
+void camera_view_list_sent(void);
 // The picture of the screen's size a split screen's pieces are drawn over: what the game drew from start to *gfx,
 // rectangles in the screen's 320x240, is taken into a list of its own after them, the game's own skipped. In a picture
 // wider than 4:3 its left half is moved out as far as the middles of the pieces at the screen's left move (as
