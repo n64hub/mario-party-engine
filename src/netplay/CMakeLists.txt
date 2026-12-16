@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(netplay_core STATIC
     digest.cpp
     game_set.cpp
+    lobby.cpp
     pads.cpp
     session.cpp
     sha256.cpp
@@ -42,3 +43,7 @@ endif()
 
 enable_testing()
 add_test(NAME netplay_loopback COMMAND netplay_loopback)
+
+add_executable(netplay_lobby test/lobby.cpp)
+target_link_libraries(netplay_lobby PRIVATE netplay_core)
+add_test(NAME netplay_lobby COMMAND netplay_lobby)

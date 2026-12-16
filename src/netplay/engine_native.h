@@ -16,12 +16,17 @@
 //
 //   It returns 1 for a frame of the match and 2 for the first frame after a restart (hooks().restart has run).
 //   Once the match ends it returns 0 again and the game plays on alone.
+//
+// and, once its hooks are filled, it calls register_game(): the start menu then shows Online (menu.h), whose room hands
+// the match to the native with play_match(). Without a match from the menu, the native takes one from the
+// environment (MPNET_*, the test harness's way); with neither it returns 0 and does nothing.
 #pragma once
 
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "lobby.h"
 #include "netplay.h"
 
 namespace mp_netplay {
@@ -50,5 +55,17 @@ Hooks& hooks();
 
 // The match's session (null when netplay is off): the seat, the stats, error() once it ended, for a menu.
 netplay::Session* session();
+
+// The game takes part in online play: its start menu shows Online (menu.h). After hooks() is filled.
+void register_game();
+bool registered();
+
+// The game check before the game has started (in the start menu's room): the program, the mods that are on for
+// mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the
+// match checks it again at connect).
+netplay::GameSet identity_before_start(const std::string& mod_game_id);
+
+// The match the room started: the game's first flush connects it (Session::use_socket, connect).
+void play_match(netplay::Lobby::Match match);
 
 }  // namespace mp_netplay

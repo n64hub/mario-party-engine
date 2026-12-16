@@ -1,7 +1,7 @@
 // The engine's netplay native, mp_netplay_flush (engine_native.h says how a game calls it), and the engine's part of
 // netplay::Game: the game check's program, ROM and mods, and the save every copy plays on (saves/<game>/online.bin,
-// the host's save). The match's settings come from the environment (MPNET_*, docs/netplay.md); without them the
-// native returns 0 and does nothing.
+// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), or else from the
+// environment (MPNET_*, docs/netplay.md: the test harness's way); without either the native returns 0 and does nothing.
 //
 // From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c and gameset.c), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later.
@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <span>
 
 #ifdef _WIN32
@@ -28,6 +29,7 @@
 #include "librecomp/mods.hpp"
 #include "ultramodern/ultramodern.hpp"
 
+#include "menu.h"
 #include "pads.h"
 #include "sha256.h"
 
@@ -38,6 +40,11 @@ namespace {
 enum class Phase { Unset, Off, On };
 Phase phase = Phase::Unset;
 std::unique_ptr<netplay::Session> current;
+bool is_registered = false;
+std::mutex pending_mutex;
+std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for the first flush
+bool new_save = false;                           // the room's: the match plays on a new save
+uint32_t repairs_seen = 0;
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
 
 std::filesystem::path own_program() {
@@ -67,7 +74,7 @@ std::vector<uint8_t> read_file(const std::filesystem::path& path) {
 
 // What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
 // and the host's play options.
-netplay::GameSet identity() {
+netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
     netplay::GameSet set;
     netplay::GameItem program;
     program.kind = netplay::ItemKind::Program;
@@ -78,13 +85,15 @@ netplay::GameSet identity() {
     }
     set.push_back(program);
 
-    netplay::GameItem rom;
-    rom.kind = netplay::ItemKind::Rom;
-    std::span<const uint8_t> bytes = recomp::get_rom();
-    rom.code = first16(netplay::sha256(bytes.data(), bytes.size()));
-    set.push_back(rom);
+    if (with_rom) {
+        netplay::GameItem rom;
+        rom.kind = netplay::ItemKind::Rom;
+        std::span<const uint8_t> bytes = recomp::get_rom();
+        rom.code = first16(netplay::sha256(bytes.data(), bytes.size()));
+        set.push_back(rom);
+    }
 
-    std::vector<recomp::mods::ModDetails> mods = recomp::mods::get_all_mod_details(recomp::current_mod_game_id());
+    std::vector<recomp::mods::ModDetails> mods = recomp::mods::get_all_mod_details(mod_game_id);
     std::vector<std::pair<size_t, const recomp::mods::ModDetails*>> on;
     for (const auto& m : mods) {
         if (recomp::mods::is_mod_enabled(m.mod_id)) {
@@ -129,11 +138,33 @@ netplay::GameSet identity() {
     return set;
 }
 
+netplay::GameSet identity() { return identity_of(recomp::current_mod_game_id(), true); }
+
+// The save's size for the game's save type (librecomp's pi.cpp get_save_size, which it doesn't export).
+size_t save_size() {
+    switch (recomp::get_save_type()) {
+        case recomp::SaveType::AllowAll:
+        case recomp::SaveType::Flashram: return 0x20000;
+        case recomp::SaveType::Sram: return 0x8000;
+        case recomp::SaveType::Eep16k: return 0x800;
+        case recomp::SaveType::Eep4k: return 0x200;
+        default: return 0;
+    }
+}
+
 // Every copy, the host too, plays the match on saves/<game>/online.bin, which starts as the host's save: the
 // players' own saves are untouched by it.
-std::vector<uint8_t> own_save() { return read_file(ultramodern::get_save_file_path()); }
+// A new save is all zeroes, as librecomp starts one. A save shorter than the game's (none yet) is filled out with zeroes
+// too: librecomp reads a save file over what it holds, so a short one would leave each copy's own save behind it.
+std::vector<uint8_t> own_save() {
+    std::vector<uint8_t> bytes = new_save ? std::vector<uint8_t>() : read_file(ultramodern::get_save_file_path());
+    if (bytes.size() < save_size()) bytes.resize(save_size(), 0);
+    return bytes;
+}
 
-void play_on_save(const std::vector<uint8_t>& bytes) {
+void play_on_save(const std::vector<uint8_t>& given) {
+    std::vector<uint8_t> bytes = given;
+    if (bytes.size() < save_size()) bytes.resize(save_size(), 0);
     std::u8string id = recomp::current_game_id();
     std::filesystem::path dir = recomp::get_config_path() / "saves" / id;
     std::error_code ec;
@@ -165,21 +196,39 @@ netplay::Game make_game() {
     g.use_save = play_on_save;
     g.turn_save = h.turn_save;
     g.restart = h.restart;
-    g.hold_screen = h.hold_screen;
-    g.show_message = h.show_message;
+    // the menu's boxes over the game (menu.h), and the game's own if it has them
+    g.hold_screen = [hold = h.hold_screen](bool waiting) {
+        mp_netplay_menu::hold(waiting);
+        if (hold) hold(waiting);
+    };
+    g.show_message = [show = h.show_message](const std::string& title, const std::string& text) {
+        mp_netplay_menu::message(title, text);
+        if (show) show(title, text);
+    };
     return g;
 }
 
 bool start() {
-    std::string error;
-    netplay::Config cfg = netplay::config_from_env(error);
-    if (!error.empty()) {
-        std::fprintf(stderr, "[netplay] %s\n", error.c_str());
+    std::unique_ptr<netplay::Lobby::Match> match;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex);
+        match = std::move(pending);
     }
-    if (cfg.role == netplay::Role::Off) {
-        return false;
+    if (match) {
+        new_save = match->new_save;
+        current = std::make_unique<netplay::Session>(make_game(), match->config);
+        current->use_socket(std::move(match->socket), std::move(match->drop));
+    } else {
+        std::string error;
+        netplay::Config cfg = netplay::config_from_env(error);
+        if (!error.empty()) {
+            std::fprintf(stderr, "[netplay] %s\n", error.c_str());
+        }
+        if (cfg.role == netplay::Role::Off) {
+            return false;
+        }
+        current = std::make_unique<netplay::Session>(make_game(), cfg);
     }
-    current = std::make_unique<netplay::Session>(make_game(), cfg);
     if (!current->connect()) {
         std::fprintf(stderr, "[netplay] %s\n", current->error().c_str());
         current.reset();
@@ -202,6 +251,16 @@ Hooks& hooks() {
 }
 
 netplay::Session* session() { return current.get(); }
+
+void register_game() { is_registered = true; }
+bool registered() { return is_registered; }
+
+netplay::GameSet identity_before_start(const std::string& mod_game_id) { return identity_of(mod_game_id, false); }
+
+void play_match(netplay::Lobby::Match match) {
+    std::lock_guard<std::mutex> lock(pending_mutex);
+    pending = std::make_unique<netplay::Lobby::Match>(std::move(match));
+}
 
 }  // namespace mp_netplay
 
@@ -233,6 +292,14 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         phase = Phase::Off;  // the game plays on alone
         _return<uint32_t>(ctx, 0);
         return;
+    }
+    if (result == netplay::Result::Restarted) {
+        mp_netplay_menu::note("The games differed, so the match went back to the start of the turn.");
+    }
+    uint32_t repairs = current->stats().repairs_ok;
+    if (repairs != repairs_seen) {
+        repairs_seen = repairs;
+        mp_netplay_menu::note("The games differed for a moment, and were mended.");
     }
     MEM_W(0, io) = int32_t(agreed.facts);
     for (int p = 0; p < netplay::PORTS; p++) {
