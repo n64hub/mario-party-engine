@@ -774,9 +774,10 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     // drew the piece's scene where its viewport was in the game frame after the frames between it and the one before,
     // and the matrices between: as a piece slid or grew across the screen, its scene jumped all the way in the first
     // frame between the game's and stood still in the other three, against the piece's edges, its divider and the HUD
-    // on it, which slide. Mario Party 3's Thwomp Pull, Picking Panic and Vine With Me grow the winners' piece over the
-    // screen at their ends (n64hub/mario-party-3-recomp#387): the winners and their ground moved 8 or 9 of a 640x360
-    // window's pixels at once in Thwomp Pull, nearly half of all the picture's motion in that one frame of the four. A
+    // on it, which slide. Mario Party 3's Thwomp Pull slides the winners' piece over the screen at its end
+    // (n64hub/mario-party-3-recomp#387): a still tree in it moved 8 or 9 of a 1280x720 window's pixels in the first
+    // frame of the four and none in the other three; now about 1 in each. (The zoom that follows, the piece's camera
+    // moving, still steps: not this.) A
     // viewport as wide as the screen (each half of a screen split across) is moved in y alone, its aspect left to RT64
     // (G_EX_ASPECT_AUTO) as before, which adjusts a projection's x for a viewport and scissor as wide as the screen:
     // that is still so. One narrower, which it didn't adjust, is drawn at the aspect its projection has
