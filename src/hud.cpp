@@ -617,9 +617,10 @@
 //   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
 //   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
 //   views); in a scene zoomed whole (recomp_hud_scene_zoom) they zoom it as much as the scene, whatever its sides. Its
-//   strips are joined first, as mp_hud_picture_end joins its picture's, and the joins zoomed with them: unjoined, with
-//   Texture Filtering at Original, Mario Party 2's Archer-ival's brick wall and bushes had a line at every join, dark
-//   or in the colours of the targets drawn before them (#318 in that game). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   strips are joined first, as mp_hud_picture_end joins its picture's, each tile sized at the rows its load filled
+//   (loaded_sizes), and the joins zoomed with them: with Texture Filtering at Original, Mario Party 2's Archer-ival's
+//   brick wall and bushes, each strip drawn from a tile a row taller than its load filled, had a line at every join,
+//   dark or in the colours of the targets drawn before them (#318 in that game). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
 //   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
 //   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
 //   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
@@ -3992,11 +3993,97 @@ namespace {
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
 
-    // A picture a game draws in its own code from start to *gfx, joined (join_strips, edged; laid unless it is zoomed,
-    // mp_hud_picture_end says why) and unpaired from the frame before where its strips lie otherwise against each
-    // other, as a sprite's picture behind the scene is, by its first texture image.
+    // A picture a game draws in its own code from start to end with each tile sized at row 0 whatever rows the
+    // LoadTile before it loaded, or a row or a column past the rows and columns that load filled, sized at those rows
+    // and columns, and the t of each texture rectangle drawn from it as many rows on, so each draws the same texels (a
+    // tile samples t less its top row). Mario Party 2's Archer-ival draws its brick wall and bushes, a colour-indexed
+    // picture 192 by 40 (func_80102BC0_1817E0_Archerival), as 5 strips of 8 rows, each loaded into TMEM's first rows
+    // and drawn from t 0 of a tile sized from row 0 to row 8 and column 0 to 192: with Texture Filtering at Original,
+    // RT64 filtered each strip's last row with a 9th that no load filled, which held what the targets drawn before it
+    // had loaded there, a line at every join, dark or in the targets' colours, changing as each was hit (#318 in that
+    // game); and join_strips joined none of it, each strip's rows not reading as going on from the last's (next_rows).
+    // Sized at the rows each load filled, its strips go on from each other in the picture and are joined. Left as drawn
+    // where a rectangle drawn from a moved tile is anything but a texture rectangle or its t would not fit, and a tile
+    // that wraps, mirrors or samples other TMEM than its load filled is not moved.
+    void loaded_sizes(uint8_t* rdram, gpr start, gpr end) {
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
+            return;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        Command tiles[8]{}, load{};
+        // How many rows on each tile's size was moved, so its rectangles' t go as far.
+        int32_t moved[8]{};
+        bool changed = false;
+        for (int i = 0; i < count; i++) {
+            Command& c = commands[i];
+            uint32_t op = c.w0 >> 24;
+            if ((op == 0xF4) || (op == 0xF3) || (op == 0xF0)) {
+                load = (op == 0xF4) ? c : Command{};
+            } else if (op == 0xF5) {
+                tiles[(c.w1 >> 24) & 7] = c;
+            } else if (op == 0xF2) {
+                int tile = (c.w1 >> 24) & 7;
+                moved[tile] = 0;
+                const Command& loaded = tiles[(load.w1 >> 24) & 7];
+                const Command& drawn = tiles[tile];
+                int32_t first = first_row(c), last = last_row(c), from = first_row(load), to = last_row(load);
+                uint32_t left = (c.w0 >> 12) & 0xFFF, right = (c.w1 >> 12) & 0xFFF;
+                uint32_t load_left = (load.w0 >> 12) & 0xFFF, load_right = (load.w1 >> 12) & 0xFFF;
+                if ((load.w0 == 0) || (first < 0) || (last < 0) || (from < 0) || (to < from) ||
+                    ((first != 0) && (first != from)) || (last - first < to - from) || (last - first > to - from + 1) ||
+                    (left != load_left) || (right < load_right) || (right > load_right + 4) || (drawn.w0 == 0) ||
+                    (texel_bits(drawn) != texel_bits(loaded)) || (row_bytes(drawn) != row_bytes(loaded)) ||
+                    ((drawn.w0 & 0x1FF) != (loaded.w0 & 0x1FF)) || ((drawn.w1 & (MASK_S | MASK_T)) != 0)) {
+                    continue;
+                }
+                Command sized = with_rows(c, from, to);
+                sized.w1 = (sized.w1 & ~0xFFF000u) | (load_right << 12);
+                changed = changed || !same(sized, c);
+                c = sized;
+                moved[tile] = from - first;
+            } else if ((op == 0xE4) || (op == 0xE5)) {
+                int32_t rows = moved[(c.w1 >> 24) & 7];
+                if (rows == 0) {
+                    continue;
+                }
+                if ((op == 0xE5) || (i + 1 >= count) || ((commands[i + 1].w0 >> 24) != 0xE1)) {
+                    return;
+                }
+                int32_t t = (int16_t)(commands[i + 1].w1 & 0xFFFF) + rows * TEXEL;
+                if (t > INT16_MAX) {
+                    return;
+                }
+                commands[i + 1].w1 = (commands[i + 1].w1 & 0xFFFF0000u) | (uint16_t)t;
+                i++;
+            } else if ((op >= 0x01) && (op <= 0x07)) {
+                // Triangles (F3DEX2's G_VTX to G_TRI2), whose texture coordinates aren't moved, drawn from a moved tile.
+                for (int32_t rows : moved) {
+                    if (rows != 0) {
+                        return;
+                    }
+                }
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            MEM_W(i * 8, start) = (int32_t)commands[i].w0;
+            MEM_W(i * 8 + 4, start) = (int32_t)commands[i].w1;
+        }
+    }
+
+    // A picture a game draws in its own code from start to *gfx, each tile sized at the rows its load filled
+    // (loaded_sizes), joined (join_strips, edged; laid unless it is zoomed, mp_hud_picture_end says why) and unpaired
+    // from the frame before where its strips lie otherwise against each other, as a sprite's picture behind the scene
+    // is, by its first texture image.
     void join_own_picture(uint8_t* rdram, gpr gfx, gpr start, bool laid) {
         gpr end = (int32_t)MEM_W(0, gfx);
+        loaded_sizes(rdram, start, end);
         for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
             if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
                 join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, laid, false, true);
