@@ -467,6 +467,14 @@
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
 //   desert, Archer-ival's wall).
+// - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
+//   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
+//   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
+//   right edge is drawn again beyond it as many times as reach the window's side, each copy that much of its edge,
+//   zoomed with it (zoom_to_sides, below), so the pattern goes on to the window's sides where the window is wider than
+//   the scene's widest, and the game's patch draws no black there. Mario Party 2's Speed Hockey's stadium walls, two
+//   columns of bricks (14 pixels) at each side of the rink, were black past 1.55, where the lights along the rink's top
+//   wall are still in view. A copy is three commands more in the game's display list for each rectangle, each side.
 // - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
@@ -844,6 +852,9 @@ namespace {
     std::unordered_map<gpr, float> zooms;
     // The widest a scene zoomed whole is zoomed out to (recomp_hud_scene_zoom), 0 for none.
     float scene_widest = 0.0f;
+    // How wide the pattern is that repeats across the sides of the picture of a scene zoomed whole, in quarter pixels
+    // of the 4:3 screen (recomp_hud_scene_pattern), 0 for none.
+    int32_t scene_pattern = 0;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
@@ -2996,6 +3007,12 @@ extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
     scene_widest = ctx->f12.fl;
 }
 
+// recomp_hud_scene_pattern(width), a native the patches call, its int in a0, the pattern's width in pixels of the 4:3
+// screen: see the header.
+extern "C" void recomp_hud_scene_pattern(uint8_t* rdram, recomp_context* ctx) {
+    scene_pattern = std::clamp((int32_t)ctx->r4, 0, SCREEN_W / 2) * 4;
+}
+
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
@@ -3731,6 +3748,10 @@ namespace {
         return true;
     }
 
+    // The most copies of a pattern zoom_to_sides draws beside a rectangle on each side: Mario Party 2's Speed Hockey's
+    // 14 pixels of bricks, zoomed 1.16 times, reach a 32:9 window's side in 15.
+    constexpr int32_t PATTERN_MOST = 32;
+
     // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
     int32_t zoomed(int32_t at, int32_t centre, float zoom) {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
@@ -3743,8 +3764,13 @@ namespace {
     // kept to their own shape (G_EX_ASPECT_ADJUST): RT64 by itself stretches a rectangle that covers the scissor's whole
     // width, and a picture drawn in strips as wide as the screen, zoomed, covers it with each, so it was stretched over
     // the window on top of its zoom (Mario Party 2's Looney Lumberjacks' river bank, zoomed 1.42 times in a 17:9 window,
-    // drawn 2 times as wide, its tree and the cabin's left wall past the window's sides). Whether there was one.
-    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom) {
+    // drawn 2 times as wide, its tree and the cabin's left wall past the window's sides). pattern, in quarter pixels of
+    // the 4:3 screen (0 for none), is how wide a pattern repeats across the picture's sides (recomp_hud_scene_pattern):
+    // each rectangle from the screen's left edge is drawn again as far left as the window reaches, as many times as
+    // reach it, each copy its first pattern's width zoomed, and one reaching the screen's right edge likewise with its
+    // last, so the pattern goes on past the zoomed picture's sides where the window is wider than its widest. Whether
+    // there was one.
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
             return false;
@@ -3809,6 +3835,40 @@ namespace {
                                 new_t, new_dsdx, new_dtdy);
             add(out, zoomed_rect, 3);
             zoomed_any = true;
+            if (pattern <= 0) {
+                continue;
+            }
+            // The copies of the pattern at its sides, each pattern zoom times wide, out to the window's sides: those
+            // left of the rectangle all its texels at its left edge on, those right of it from its last pattern's
+            // start, in the game's rectangle (at the screen's right edge, pattern back from its lower right). A
+            // rectangle may end a pixel short of the screen's right edge, its last pixel left out in 1-cycle mode, as
+            // Speed Hockey's rink's do (x 0 to 319): the copies go on from where it ends, the pattern unbroken.
+            float half = SCREEN_H * 2.0f * picture_aspect();
+            float across = pattern * zoom;
+            int32_t s_last = (int32_t)std::lround(s + (float)(lrx + past - pattern - ulx) * step / 128.0f);
+            int32_t on_left = (ulx <= 0) ? std::clamp((int32_t)std::ceil((left - (HALF * 4 - half)) / across), 0,
+                                                      PATTERN_MOST)
+                                         : 0;
+            int32_t on_right = (lrx + past >= (SCREEN_W - 1) * 4)
+                                   ? std::clamp((int32_t)std::ceil((HALF * 4 + half - (right + past)) / across), 0,
+                                                PATTERN_MOST)
+                                   : 0;
+            for (int32_t k = 1; k <= on_left; k++) {
+                GfxCommand copy_rect[3];
+                gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE,
+                                    left - (int32_t)std::lround(k * across),
+                                    top, left - (int32_t)std::lround((k - 1) * across) - past, bottom, tile, new_s,
+                                    new_t, new_dsdx, new_dtdy);
+                add(out, copy_rect, 3);
+            }
+            for (int32_t k = 1; k <= on_right; k++) {
+                GfxCommand copy_rect[3];
+                gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE,
+                                    right + past + (int32_t)std::lround((k - 1) * across), top,
+                                    right + (int32_t)std::lround(k * across), bottom, tile, s_last, new_t, new_dsdx,
+                                    new_dtdy);
+                add(out, copy_rect, 3);
+            }
         }
         if (!zoomed_any) {
             return false;
@@ -3939,7 +3999,8 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
     float scene = scene_zoom();
-    zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f));
+    zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
+                  (scene > 1.0f) ? scene_pattern : 0);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -4010,7 +4071,7 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
     }
     if (own_zoomed) {
         own_zoomed = false;
-        if (zoom_to_sides(rdram, gfx, start, scene_zoom())) {
+        if (zoom_to_sides(rdram, gfx, start, scene_zoom(), scene_pattern)) {
             return;
         }
     }
@@ -4302,7 +4363,7 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_zoom > 1.0f) {
-        zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom);
+        zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
         sprite_zoom = 0.0f;
         sprite_open_gfx = 0;
         sprite_start = 0;
