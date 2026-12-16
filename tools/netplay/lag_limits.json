@@ -1,0 +1,10 @@
+{
+  "about": "Lag limits per network profile for emu.py (tools/netplay): a run over one fails. delay_frames: the input delay; stall_ms_per_min: the worst copy's waits beyond 4 ms a frame, per minute; longest_stall_ms: one frame's longest wait; input_to_screen_p95_ms: a pad handed to the core to the last copy playing its frame, 95th percentile. Set from measured runs with room for a busy CI runner; A7 (lag) tightens them as it cuts lag.",
+  "profiles": {
+    "clean": {"delay_frames": 4, "stall_ms_per_min": 2000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 120},
+    "lan": {"delay_frames": 4, "stall_ms_per_min": 2000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 120},
+    "good": {"delay_frames": 6, "stall_ms_per_min": 4000, "longest_stall_ms": 300, "input_to_screen_p95_ms": 200},
+    "bad": {"delay_frames": 14, "stall_ms_per_min": 15000, "longest_stall_ms": 600, "input_to_screen_p95_ms": 450},
+    "awful": {"delay_frames": 20, "stall_ms_per_min": 30000, "longest_stall_ms": 1200, "input_to_screen_p95_ms": 900}
+  }
+}

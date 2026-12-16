@@ -343,6 +343,7 @@ struct Session::State {
     std::vector<uint8_t> match_save;  // the save the match started from (the host's), for the recording
     FILE* play = nullptr;
     bool replay_diff = false;
+    FILE* lag = nullptr;  // MPNET_LAG: a line a frame, "frame asked_us played_us delay"
 
     ~State() {
         for (auto& line : early) {
@@ -351,6 +352,7 @@ struct Session::State {
         if (log) std::fclose(log);
         if (rec) std::fclose(rec);
         if (play) std::fclose(play);
+        if (lag) std::fclose(lag);
     }
 
     // ---- logging and files ----
@@ -729,6 +731,13 @@ struct Session::State {
     void begin_match() {
         started = true;
         reset_lockstep();
+        if (!cfg.lag_log.empty() && !lag) {
+            lag = std::fopen(cfg.lag_log.c_str(), "w");
+            if (lag) {
+                std::fprintf(lag, "# netplay lag: seat %d of %d; frame, asked and played (steady clock, us), delay\n",
+                             seat, seats);
+            }
+        }
         if (!cfg.record.empty() && !rec) {
             rec = std::fopen(cfg.record.c_str(), "wb");
             if (rec) {
@@ -1738,6 +1747,7 @@ struct Session::State {
         match_gen = host ? match_gen + 1 : restart_in.gen;
         stats.restarts++;
         say("restart %u: from the turn save (%zu bytes)", match_gen, restart_save.size());
+        if (lag) std::fprintf(lag, "restart\n");
         if (rec) {
             Writer w;
             w.u32(NO_FRAME);  // a restart: a replay stops here
@@ -1778,6 +1788,7 @@ struct Session::State {
         }
         rdram = mem;
         uint32_t t = played;
+        int64_t asked = now_us();
         if (cfg.role == Role::Replay) {
             return replay_frame(mem, local, out);
         }
@@ -1848,6 +1859,9 @@ struct Session::State {
             write_inputs(w, out);
             w.u64(digest.sum);
             std::fwrite(w.buf, 1, w.n, rec);
+        }
+        if (lag) {
+            std::fprintf(lag, "%u %lld %lld %u\n", t, (long long)asked, (long long)now_us(), delay);
         }
         played = t + 1;
         return Result::Playing;
@@ -2059,6 +2073,7 @@ Config config_from_env(std::string& error) {
     c.port_map = env("MPNET_PORTS");
     c.log_dir = env("MPNET_LOG");
     c.record = env("MPNET_RECORD");
+    c.lag_log = env("MPNET_LAG");
     return c;
 }
 

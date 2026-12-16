@@ -1,0 +1,302 @@
+"""Emulated players over an emulated bad network, against the engine's netplay core, with no game and no GPU: the
+harness's part that runs in engine CI on every pull request. Each player is a netplay_emu process (the core and a
+made-up game, src/netplay/test/emu_player.cpp, set up by MPNET_* as a game is), fed pads from a script, a recording
+or seeded random input; every guest reaches the host through its own link of relay.py, the network emulator. A run
+ends PASS or FAIL: it fails when a copy did not play every frame, the copies went out of step (the host found a
+difference, a copy restarted, or the recordings differ), or lag went past the limits (lag_limits.json). A failure
+names the first differing frame and the 32 KB buckets that differ, from the copies' memory at that frame.
+
+python -I emu.py --emu PATH [--seats 2] [--profile bad] [--seed 1] [--frames 900] [--fps 60] [--delay D]
+                 [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--break-at F] [--limits FILE]
+                 [--no-limits] [--out DIR] [--keep]
+python -I emu.py --emu PATH --suite ci [--out DIR] [--keep]
+
+--emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
+--seats N: players, 2 to 4; seat 0 hosts. --profile: relay.py's conditions on every guest's link, both ways
+(clean, lan, good, bad, awful). --seed: the network's random draws, so a failed run's network can be played again.
+--frames N: frames every copy must play, at --fps. --delay D: a fixed input delay (default: the core's, from ping).
+--pads SEAT:SPEC: that seat's pads (MPNET_PADS: random:SEED[:HOLD], script:FILE, record:FILE[@PORT]; default
+random:<1000 + seat>). --outage SEAT:A-B: that guest's link carries nothing from A to B seconds (the player drops and
+comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds (with an
+outage longer than it, the player comes back from a new port). --break-at F: seat 1 changes a byte at frame F (the
+checker's own test: the run must FAIL there).
+--limits FILE: lag limits per profile (default lag_limits.json beside this file); --no-limits: report lag only.
+A run with an outage is held to the sync checks only: its stall is the outage.
+--suite ci: the set engine CI runs (SUITES below), a table of every run; exit 1 when any fails.
+--out DIR: where each run's folder goes (default: a new one in the system's temp folder, deleted after a pass
+unless --keep). Per seat: the core's log, the recording, the lag log, the copy's results, and any RDRAM dumps.
+
+Written for the engine (no part of it is from another project).
+"""
+import json
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import lag  # noqa: E402
+import np_record  # noqa: E402
+import relay  # noqa: E402
+
+BUCKET = 32 * 1024
+NOISE = (0x8000, 0x8400)  # netplay_emu's own noise range
+
+# The CI set: every player count, the bad network the done-when names, a drop and a router, and the worst profile.
+SUITES = {
+    'ci': [
+        dict(name='2p clean', seats=2, profile='clean'),
+        dict(name='2p bad', seats=2, profile='bad'),
+        dict(name='3p bad', seats=3, profile='bad'),
+        dict(name='4p bad', seats=4, profile='bad'),
+        dict(name='4p bad, drop and router', seats=4, profile='bad', outage={2: (9.0, 12.0), 3: (14.0, 17.0)},
+             nat={3: 2.0}),
+        dict(name='2p awful', seats=2, profile='awful'),
+        dict(name='2p checker', seats=2, profile='good', break_at=300, expect_fail=True),
+    ],
+}
+
+
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+
+
+def per_seat(args, flag):
+    return [(int(args[i + 1].split(':', 1)[0]), args[i + 1].split(':', 1)[1]) for i in range(len(args) - 1)
+            if args[i] == flag and ':' in args[i + 1]]
+
+
+def find_emu(path):
+    if os.path.isfile(path):
+        return os.path.abspath(path)
+    for sub in ('', 'Release', 'RelWithDebInfo', 'Debug'):
+        for name in ('netplay_emu.exe', 'netplay_emu'):
+            p = os.path.join(path, sub, name)
+            if os.path.isfile(p):
+                return os.path.abspath(p)
+    raise SystemExit('emu.py: no netplay_emu in %s (build it: cmake -S src/netplay -B build/netplay)' % path)
+
+
+def free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def differing_buckets(a, b):
+    """The 32 KB buckets two RDRAM dumps differ in, outside netplay_emu's noise range."""
+    out = []
+    for i in range(0, min(len(a), len(b)), BUCKET):
+        x, y = bytearray(a[i:i + BUCKET]), bytearray(b[i:i + BUCKET])
+        lo, hi = max(NOISE[0], i) - i, min(NOISE[1], i + BUCKET) - i
+        if lo < hi:
+            x[lo:hi] = y[lo:hi] = bytes(hi - lo)
+        if x != y:
+            out.append(i // BUCKET)
+    return out
+
+
+def first_difference(run_dir, seats, frames):
+    """The first frame the copies' recordings differ in (inputs or fingerprint), or None."""
+    recs = []
+    for s in range(seats):
+        try:
+            recs.append(np_record.load(os.path.join(run_dir, 'seat%d' % s, 'inputs.rec'))['matches'][0])
+        except (OSError, ValueError, IndexError):
+            return 0
+    for f in range(frames):
+        rows = [r[f] if f < len(r) else None for r in recs]
+        if any(r is None for r in rows):
+            return f if any(r is not None for r in rows) else None
+        if any(r != rows[0] for r in rows[1:]):
+            return f
+    return None
+
+
+def autopsy(run_dir, seats):
+    """Lines naming the first dumps' frame and the buckets each guest's memory differs from the host's in."""
+    lines = []
+    dumps = {}
+    for s in range(seats):
+        d = os.path.join(run_dir, 'seat%d' % s)
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if name.startswith('autopsy-f') and name.endswith('.bin'):
+                frame = int(name[len('autopsy-f'):].split('-')[0])
+                dumps.setdefault(frame, {})[s] = os.path.join(d, name)
+    if not dumps:
+        return ['no RDRAM dumps were written']
+    frame = min(dumps)
+    host = dumps[frame].get(0)
+    for s, path in sorted(dumps[frame].items()):
+        if s == 0 or not host:
+            continue
+        b = differing_buckets(open(host, 'rb').read(), open(path, 'rb').read())
+        lines.append('frame %d: seat %d differs from the host in bucket%s %s (32 KB each; %s)' % (
+            frame, s, '' if len(b) == 1 else 's', ', '.join('%d (0x%06X)' % (x, x * BUCKET) for x in b[:12]) or
+            'none outside the noise', os.path.relpath(path, run_dir)))
+    return lines
+
+
+def host_log_lines(run_dir, words=('DIFFERENT', 'repair', 'restart', 'ended', 'gave up')):
+    p = os.path.join(run_dir, 'seat0', 'netplay-seat0.txt')
+    if not os.path.exists(p):
+        return []
+    return [line.rstrip() for line in open(p, errors='replace') if any(w in line for w in words)][:12]
+
+
+def check_limits(lags, limits, profile, held):
+    """The limits this run's lag went past, as lines."""
+    lim = limits.get(profile, {}) if held else {}
+    bad = []
+    its = lags.get('input_to_screen_ms', {})
+    for key, value in (('delay_frames', lags.get('delay_frames')),
+                       ('stall_ms_per_min', lags.get('stall_ms_per_min')),
+                       ('longest_stall_ms', lags.get('longest_stall_ms')),
+                       ('input_to_screen_p95_ms', its.get('p95'))):
+        if key in lim and value is not None and value > lim[key]:
+            bad.append('lag: %s %s is over the %s limit of %s' % (key, value, profile, lim[key]))
+    return bad
+
+
+def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, delay=None, pads=None, outage=None,
+        nat=None, break_at=None, limits=None, name=None, expect_fail=False, **_):
+    pads, outage, nat = pads or {}, outage or {}, nat or {}
+    name = name or '%dp %s' % (seats, profile)
+    run_dir = tempfile.mkdtemp(prefix='emu-%dp-%s-' % (seats, profile), dir=out_root)
+    cond = relay.PROFILES[profile]
+    host_port = free_udp_port()
+    links = [relay.Link(name='seat%d' % s, target=('127.0.0.1', host_port), to_target=cond,
+                        outages=[outage[s]] if s in outage else [], nat_timeout=nat.get(s)) for s in range(1, seats)]
+    key = str(random.getrandbits(48))
+    procs = []
+    result = {'name': name, 'seats': seats, 'profile': profile, 'seed': seed, 'frames': frames, 'dir': run_dir}
+    with relay.Relay(links, seed=seed) as net:
+        for s in range(seats):
+            d = os.path.join(run_dir, 'seat%d' % s)
+            os.makedirs(d)
+            env = dict(os.environ, MPNET_KEY=key, MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'),
+                       MPNET_LAG=os.path.join(d, 'lag.txt'), MPNET_SNAPS='8', MPNET_GIVE_UP='30')
+            for k in ('MPNET_HOST', 'MPNET_JOIN', 'MPNET_REPLAY', 'MPNET_PADS', 'MPNET_DELAY', 'MPNET_BREAK_AT'):
+                env.pop(k, None)
+            if s == 0:
+                env.update(MPNET_HOST=str(host_port), MPNET_SEATS=str(seats))
+            else:
+                env.update(MPNET_JOIN='127.0.0.1:%d' % net.port('seat%d' % s), MPNET_SEAT=str(s))
+            if delay is not None:
+                env['MPNET_DELAY'] = str(delay)
+            if s in pads:
+                env['MPNET_PADS'] = pads[s]
+            if break_at is not None and s == 1:
+                env['MPNET_BREAK_AT'] = str(break_at)
+            procs.append(subprocess.Popen([emu, '--frames', str(frames), '--fps', str(fps)], env=env,
+                                          stdout=subprocess.PIPE, stderr=open(os.path.join(d, 'stderr.txt'), 'w'),
+                                          text=True))
+        timeout = frames / fps * 3 + 90 + sum(b - a for a, b in outage.values())
+        copies = []
+        for s, p in enumerate(procs):
+            try:
+                text, _ = p.communicate(timeout=max(5, timeout - (time.monotonic() - net._start)))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                text, _ = p.communicate()
+            line = (text or '').strip().splitlines()[-1:] or ['{}']
+            try:
+                copies.append(json.loads(line[0]))
+            except ValueError:
+                copies.append({})
+            copies[-1]['exit'] = p.returncode
+        result['network'] = net.stats()
+    fails = []
+    for s, c in enumerate(copies):
+        if c.get('played') != frames:
+            fails.append('seat %d played %s of %d frames%s' % (s, c.get('played', 0), frames,
+                                                               ': ' + c['ended'] if c.get('ended') else ''))
+        if c.get('restarts'):
+            fails.append('seat %d restarted %d times' % (s, c['restarts']))
+    host = copies[0] if copies else {}
+    if host.get('mismatches'):
+        fails.append('the host found %d differing frames, the first %s (%d repairs, %d held)' % (
+            host['mismatches'], host.get('first_difference'), host.get('repairs', 0), host.get('repairs_ok', 0)))
+    first = first_difference(run_dir, seats, frames)
+    if first is not None:
+        fails.append('the recordings differ from frame %d' % first)
+    if fails and (host.get('mismatches') or first is not None):
+        fails += autopsy(run_dir, seats) + ['host log: ' + line for line in host_log_lines(run_dir)]
+    try:
+        lags = lag.measure([lag.load(os.path.join(run_dir, 'seat%d' % s, 'lag.txt')) for s in range(seats)], fps,
+                           upto=frames)
+    except OSError as e:
+        lags = {'error': str(e)}
+    result['lag'] = lags
+    result['copies'] = copies
+    if limits is not None and not expect_fail:
+        fails += check_limits(lags, limits, profile, held=not outage)
+    result['problems'] = fails
+    if expect_fail:  # the checker's own test: it must find the planted byte at its very frame
+        result['pass'] = host.get('first_difference') == break_at
+        if not result['pass']:
+            fails.append('the planted difference at frame %s was not found there (the host: %s)' % (
+                break_at, host.get('first_difference')))
+    else:
+        result['pass'] = not fails
+    json.dump(result, open(os.path.join(run_dir, 'result.json'), 'w'), indent=2)
+    return result
+
+
+def summary_line(r):
+    lg = r.get('lag', {})
+    its = lg.get('input_to_screen_ms', {})
+    return '%-4s %-26s delay %-3s stall %7s ms/min, longest %6s ms, input->screen p50 %5s p95 %5s ms' % (
+        'PASS' if r['pass'] else 'FAIL', r['name'], lg.get('delay_frames', '-'), lg.get('stall_ms_per_min', '-'),
+        lg.get('longest_stall_ms', '-'), its.get('p50', '-'), its.get('p95', '-'))
+
+
+def main(args):
+    if '--emu' not in args:
+        print(__doc__)
+        return 2
+    emu = find_emu(opt(args, '--emu'))
+    limits = None
+    if '--no-limits' not in args:
+        limits = json.load(open(opt(args, '--limits', os.path.join(HERE, 'lag_limits.json'))))['profiles']
+    out = opt(args, '--out') or tempfile.mkdtemp(prefix='emu-runs-')
+    os.makedirs(out, exist_ok=True)
+    keep = '--keep' in args or bool(opt(args, '--out'))
+    if '--suite' in args:
+        plan = SUITES[opt(args, '--suite')]
+    else:
+        def ranges(flag):
+            return {s: tuple(float(x) for x in v.split('-', 1)) for s, v in per_seat(args, flag)}
+        plan = [dict(seats=int(opt(args, '--seats', '2')), profile=opt(args, '--profile', 'clean'),
+                     seed=int(opt(args, '--seed', '1')), frames=int(opt(args, '--frames', '900')),
+                     fps=float(opt(args, '--fps', '60')),
+                     delay=int(opt(args, '--delay')) if opt(args, '--delay') else None,
+                     pads=dict(per_seat(args, '--pads')), outage=ranges('--outage'),
+                     nat={s: float(v) for s, v in per_seat(args, '--nat')},
+                     break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None)]
+    results = []
+    for p in plan:
+        r = run(emu, out, limits=limits, **p)
+        results.append(r)
+        print(summary_line(r), flush=True)
+        for line in r['problems']:
+            print('     ' + line, flush=True)
+        if r['pass'] and not keep:
+            shutil.rmtree(r['dir'], ignore_errors=True)
+        elif not r['pass']:
+            print('     run folder: %s' % r['dir'], flush=True)
+    json.dump(results, open(os.path.join(out, 'report.json'), 'w'), indent=2)
+    failed = sum(not r['pass'] for r in results)
+    print('%d of %d runs passed; report: %s' % (len(results) - failed, len(results), os.path.join(out, 'report.json')))
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

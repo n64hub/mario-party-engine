@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(netplay_core STATIC
     digest.cpp
     game_set.cpp
+    pads.cpp
     session.cpp
     sha256.cpp
     udp.cpp
@@ -30,6 +31,14 @@ endif()
 
 add_executable(netplay_loopback test/loopback.cpp)
 target_link_libraries(netplay_loopback PRIVATE netplay_core)
+
+# One emulated player: the core and a made-up game, paced like a game, fed pads (MPNET_PADS). tools/netplay/emu.py
+# starts several over its network emulator and reports sync and lag.
+add_executable(netplay_emu test/emu_player.cpp)
+target_link_libraries(netplay_emu PRIVATE netplay_core)
+if (WIN32)
+    target_link_libraries(netplay_emu PRIVATE winmm)
+endif()
 
 enable_testing()
 add_test(NAME netplay_loopback COMMAND netplay_loopback)

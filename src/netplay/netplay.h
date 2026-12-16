@@ -98,6 +98,7 @@ struct Config {
     std::string log_dir;     // logs and RDRAM dumps ("": no files)
     std::string record;      // record every agreed frame and sum here
     std::string replay;      // Role::Replay: play this recording back
+    std::string lag_log;     // a test tool: when each frame was asked for and played, a line a frame (docs/netplay.md)
     uint32_t dump_at = 0xFFFFFFFFu;   // also save RDRAM at this frame
     uint32_t break_at = 0xFFFFFFFFu;  // test: change a word of RDRAM at this frame (a planted difference)
     uint32_t break_offset = 0x00100000u;
