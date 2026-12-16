@@ -59,6 +59,10 @@ SUITES = {
         dict(name='2p awful', seats=2, profile='awful'),
         dict(name='2p checker', seats=2, profile='good', break_at=300, expect_fail=True),
     ],
+    # The lag table (docs/netplay.md): every profile at 2, 3 and 4 players, 30 s each. --table prints it.
+    'lag': [dict(seats=n, profile=p, frames=1800) for p in ('lan', 'rtt30', 'rtt60', 'rtt120', 'rtt200', 'jitter5',
+                                                             'jitter20', 'jitter50', 'loss1', 'loss5', 'bad', 'awful')
+            for n in (2, 3, 4)],
 }
 
 
@@ -283,10 +287,28 @@ def main(args):
                      pads=dict(per_seat(args, '--pads')), outage=ranges('--outage'),
                      nat={s: float(v) for s, v in per_seat(args, '--nat')},
                      break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None)]
-    results = []
-    for p in plan:
-        r = run(emu, out, limits=limits, **p)
-        results.append(r)
+    jobs = int(opt(args, '--jobs', '1'))
+    if jobs > 1:  # runs side by side, each in a process of its own (the relay's threads would share one interpreter)
+        import multiprocessing
+        with multiprocessing.Pool(jobs) as pool:
+            results = list(_report(pool.imap(_run_one, [(emu, out, limits, p) for p in plan]), keep))
+    else:
+        results = list(_report((run(emu, out, limits=limits, **p) for p in plan), keep))
+    json.dump(results, open(os.path.join(out, 'report.json'), 'w'), indent=2)
+    if '--table' in args:
+        print(table(results))
+    failed = sum(not r['pass'] for r in results)
+    print('%d of %d runs passed; report: %s' % (len(results) - failed, len(results), os.path.join(out, 'report.json')))
+    return 1 if failed else 0
+
+
+def _run_one(job):
+    emu, out, limits, p = job
+    return run(emu, out, limits=limits, **p)
+
+
+def _report(results, keep):
+    for r in results:
         print(summary_line(r), flush=True)
         for line in r['problems']:
             print('     ' + line, flush=True)
@@ -294,10 +316,22 @@ def main(args):
             shutil.rmtree(r['dir'], ignore_errors=True)
         elif not r['pass']:
             print('     run folder: %s' % r['dir'], flush=True)
-    json.dump(results, open(os.path.join(out, 'report.json'), 'w'), indent=2)
-    failed = sum(not r['pass'] for r in results)
-    print('%d of %d runs passed; report: %s' % (len(results) - failed, len(results), os.path.join(out, 'report.json')))
-    return 1 if failed else 0
+        yield r
+
+
+def table(results):
+    """The runs as docs/netplay.md's lag table (markdown)."""
+    rows = ['| Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |',
+            '| --- | --- | --- | --- | --- | --- |']
+    for r in results:
+        lg = r.get('lag', {})
+        its = lg.get('input_to_screen_ms', {})
+        d = lg.get('delay', {})
+        delay = '%s-%s' % (d['min'], d['max']) if d.get('min') != d.get('max') else lg.get('delay_frames', '-')
+        rows.append('| %s | %d | %s | %s | %s | %s / %s |' % (
+            r['profile'], r['seats'], delay, lg.get('stall_ms_per_min', '-'), lg.get('longest_stall_ms', '-'),
+            its.get('p50', '-'), its.get('p95', '-')))
+    return '\n'.join(rows)
 
 
 if __name__ == '__main__':

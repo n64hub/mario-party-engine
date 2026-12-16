@@ -55,6 +55,17 @@ PROFILES = {
     "good": Conditions(delay_ms=25, jitter_ms=5),
     "bad": Conditions(delay_ms=90, jitter_ms=40, loss=0.03, dup=0.01, reorder=0.02, reorder_ms=60),
     "awful": Conditions(delay_ms=180, jitter_ms=90, loss=0.10, dup=0.03, reorder=0.05, reorder_ms=120),
+    # The lag table's (docs/netplay.md): one thing at a time. rttN: N ms there and back (half each way), steady.
+    # jitterN and lossN: a 60 ms round trip with up to N ms more each way, or N% of packets lost each way.
+    "rtt30": Conditions(delay_ms=15),
+    "rtt60": Conditions(delay_ms=30),
+    "rtt120": Conditions(delay_ms=60),
+    "rtt200": Conditions(delay_ms=100),
+    "jitter5": Conditions(delay_ms=30, jitter_ms=5),
+    "jitter20": Conditions(delay_ms=30, jitter_ms=20),
+    "jitter50": Conditions(delay_ms=30, jitter_ms=50),
+    "loss1": Conditions(delay_ms=30, loss=0.01),
+    "loss5": Conditions(delay_ms=30, loss=0.05),
 }
 
 
