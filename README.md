@@ -25,7 +25,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   scissor 8 pixels inside the screen (Mario Party 3's opening), which a TV's overscan hid, is the whole screen's, so
   its 3D reaches the edges its background picture does. A scene a game's patch names has its 3D cut at the bottom of the
   console's overscan border, where its 3D below it shows what a TV's overscan hid (Mario Party's Mini-Game Stadium
-  results, whose coin columns go on down under the podiums to the screen's last line).
+  results, whose coin columns go on down under the podiums to the screen's last line). In a 4:3 scene whose sides a
+  zoomed picture fills, a split screen's piece goes out to the window's side its scissor is on, in a pass of its own
+  (Mario Party's Tipsy Tourney's four views, zoomed in on at FINISH).
 - `patches/board_back.c`: a board's background past 4:3, the tiles a game's patch picks drawn as quads at their
   places on the map, kept to the picture's aspect and moved by an interpolated scroll. A map no wider than 4:3 (a
   board's opening scene), or a scene a game's patch says the game draws at 4:3 (board_back_scene_widest), keeps black

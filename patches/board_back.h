@@ -56,9 +56,10 @@ s32 board_back_4x3(void);
 // and place while the map behind fills the window (Mario Party's turn-order scene at a board's start). The game's patch
 // tells src/hud.cpp so too (recomp_hud_picture_sides), so that a wipe covers the window.
 void board_back_zoom_held(s32 held);
-// Whether the frame's picture is 4:3 with such a map filling the window's sides: the camera's scissor is then kept to
-// 4:3 from the window's centre (patches/camera_view.c), since the map's scissor out to the window's sides makes RT64
-// draw the frame as wide as the window, and a scissor of the screen's then reaches its sides.
+// Whether the frame's picture is 4:3 with such a map filling the window's sides: the camera's scissor is then set from
+// the window's centre (patches/camera_view.c), since the map's scissor out to the window's sides makes RT64 draw the
+// frame as wide as the window, and a scissor of the screen's then reaches its sides in some of its passes and not in
+// others; a split screen's piece goes out to the window's side its scissor is on, in a pass of its own.
 s32 board_back_sides_filled(void);
 // The widest the scene playing is drawn whatever its background, from a game's patch as each scene starts, 0 for the
 // window's width: 4:3 for a background that is a 2D picture as large as the screen or a stage built only as wide as

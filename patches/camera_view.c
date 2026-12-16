@@ -337,6 +337,10 @@ static s32 bottom_edge(s32 bottom) {
     return (bottom == SCREEN_LAST_LINE) ? SCREEN_H : bottom;
 }
 
+static s32 right_edge(s32 right);
+static f32 split_times(void);
+static s32 split_centre_x(s32 x, f32 times);
+
 void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     u16 left_origin = G_EX_ORIGIN_LEFT;
     u16 right_origin = G_EX_ORIGIN_RIGHT;
@@ -400,27 +404,37 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
     }
-    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): an edge at the screen's side at the
-    // window's (an origin there), any other from the window's centre, as far from it as from the screen's middle.
-    // Mario Party's Tipsy Tourney's four quarters, each from a side of the screen (0 to 156, and 164 to 320 or 324), all
-    // had their edges from the centre, which RT64 draws as 4:3's pixels only in a pass it fits to 4:3 and stretched to
-    // the window in any other: at FINISH, its cameras zoomed in on the boxes, Mario's view, the one so fitted, was cut at
-    // 4:3's left edge with the clouds past it, while the other three went on to the window's sides.
+    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): its edges from the window's centre, as
+    // far from it as from the screen's middle, and a piece from one side of the screen (and short of the other) in a
+    // pass of its own (new_pass), which RT64 fits to 4:3 as it fits a quarter, its edge at that side as far from the
+    // centre as a split screen's fitted piece's (split_centre_x): at the window's side. Mario Party's Tipsy Tourney's
+    // quarters (0 to 156, and 164 to 320 or 324) all had their edges from the centre unscaled, which RT64 draws as 4:3's
+    // pixels only in a pass it fits to 4:3 and stretched to the window in any other: at FINISH, the cameras zoomed in
+    // on the boxes, Mario's view, the one so fitted, was cut at 4:3's left edge with the clouds past it (97% of its
+    // floor's rows left of x 152 at 1024x540), while the other three went on to the window's sides. An origin at the
+    // window's side instead stops at the HUD's in a fitted pass: under the HUD placement 16:9 at 1024x540, 32 pixels
+    // short. The whole screen keeps its edges from the centre unscaled, inside 4:3 where its pass is fitted.
     if (board_back_sides_filled() && (left < right)) {
-        u16 sides[2] = { G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER };
-        s32 xs[2] = { left - SCREEN_W / 2, right - SCREEN_W / 2 };
+        s32 left_x = left - SCREEN_W / 2;
+        s32 right_x = right - SCREEN_W / 2;
 
-        if (left == 0) {
-            sides[0] = G_EX_ORIGIN_LEFT;
-            xs[0] = 0;
+        if (right > SCREEN_W) {
+            right = SCREEN_W;
         }
-        if (right >= SCREEN_LAST) {
-            sides[1] = G_EX_ORIGIN_RIGHT;
-            xs[1] = 0;
+        if ((left == 0) != (right_edge(right) == SCREEN_W)) {
+            f32 times = split_times();
+
+            if (left == 0) {
+                left_x = split_centre_x(left, times);
+            } else {
+                right_x = split_centre_x(right, times);
+            }
+            new_pass(gfx);
         }
         gEXEnable((*gfx)++);
-        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, sides[0], sides[1], xs[0], top, xs[1], bottom);
-        keep_wipe(left, top, right, bottom, sides[0], xs[0], sides[1], xs[1], top, bottom);
+        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, left_x, top, right_x,
+                      bottom);
+        keep_wipe(left, top, right, bottom, G_EX_ORIGIN_CENTER, left_x, G_EX_ORIGIN_CENTER, right_x, top, bottom);
         return;
     }
     gDPSetScissor((*gfx)++, G_SC_NON_INTERLACE, left, top, right, bottom);
