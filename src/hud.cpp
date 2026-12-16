@@ -3851,6 +3851,16 @@ namespace {
             int32_t left = zoomed(ulx, HALF * 4, zoom);
             int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
             int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
+            // One ending a pixel short of the screen's right edge, its last pixel left out in 1-cycle mode (x 0 to
+            // 319), reaches it zoomed, its texture stepped on into that pixel: the scene's black starts at the zoomed
+            // screen's edge, and the column between showed what the picture hides at 4:3 but in its last pixel, there
+            // under a TV's edge. Mario Party 2's Balloon Burst draws its platforms and pumps so (func_8007A7FC_7B3FC),
+            // and the shards of the burst balloon, which stop behind the picture, stood in a strip a zoomed pixel wide
+            // at the scene's right edge, zoomed 1.34 times in a 17:9 window, till the winners' banner
+            // (n64hub/mario-party-2-recomp#317). A pattern's copies go on from where it ends instead (below).
+            if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4)) {
+                right = zoomed(SCREEN_W * 4, HALF * 4, zoom);
+            }
             int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
             // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
             // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
