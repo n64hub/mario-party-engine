@@ -1,0 +1,122 @@
+// The Online menu's room: who is in it, their ping, whether they are ready, whose controller each game port takes,
+// the input delay and the save, before a match. It runs before the game starts (in the start menu), on the UDP socket
+// the match then plays on: when the host starts the match, every copy hands its socket and a netplay::Config to a
+// netplay::Session (netplay.h), which checks the games again, picks the delay and plays.
+//
+// Its own small protocol, beside the core's (whose packets it never reads):
+//   every packet   u32 'MPLB', u8 version, u8 type, u16 0, u64 the room's key (another key: dropped)
+//   HI     guest -> host, every 100 ms   its id (random, per join), a clock for the ping, its last ping, its name,
+//                                         ready, its game set's size
+//   SET    guest -> host                 a piece of its game set (game_set.h), until the host has it all
+//   ROOM   host -> each guest, 100 ms    the clock back, the guest's seat, how much of its set the host has, the
+//                                         players (seat, name, ping, ready, check), the ports, the delay, the save,
+//                                         the lines saying what differs in that guest's game; and once the host has
+//                                         started, GO with the match's seats (the room's, packed from 0)
+//   BYE    either way                    leaves (a guest), closes the room or removes a guest (the host), with why
+// Every packet says the whole state, so a lost one costs nothing but its 100 ms. Nothing waits for an answer.
+//
+// From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md: the room, its
+// player list and the host's choices), Copyright (C) 2026 drwienerful, GPL-3.0-or-later. The protocol is new.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "game_set.h"
+#include "netplay.h"
+#include "udp.h"
+
+namespace netplay {
+
+enum class Check : uint8_t { Waiting, Same, Different };
+
+struct LobbyPlayer {
+    int seat = 0;            // 0 is the host; seats stay as they were given until the match starts
+    std::string name;
+    uint32_t ping_ms = 0;    // to the host (0 for the host)
+    bool ready = false;      // the host is always ready
+    Check check = Check::Waiting;  // the game check against the host's (the host's own: Same)
+    bool you = false;
+};
+
+enum class LobbyStage {
+    Connecting,  // a guest: waiting for the host's first answer
+    InRoom,
+    Started,     // the match is starting: take_match()
+    Closed,      // left, closed, removed or failed: why() says which, and why
+};
+
+struct LobbyView {
+    LobbyStage stage = LobbyStage::Connecting;
+    std::string why;         // Closed: a sentence for the player
+    bool host = false;
+    uint16_t port = 0;       // the host's: the UDP port it listens on
+    std::vector<LobbyPlayer> players;  // by seat
+    // Port p is "seat.controller" or "-": whose controller plays it (seat as in players).
+    std::string ports[PORTS];
+    int delay = 0;           // frames, 0: from the worst ping
+    bool new_save = false;   // false: every copy plays on the host's save; true: on a new one
+    std::vector<std::string> differences;  // a guest: what differs in its game from the host's
+    bool can_start = false;  // the host: every guest ready and the same game, every player on a port
+    std::string not_yet;     // the host: why the match can't start yet
+};
+
+struct LobbyOptions {
+    std::string name = "Player";
+    GameSet set;             // this copy's game set (identity of the engine's netplay::Game)
+    uint64_t key = 0;        // the room's key; the match's too
+    int max_players = MAX_SEATS;
+    uint32_t give_up_ms = 10000;  // nothing heard for this long: the other side is gone
+};
+
+class Lobby {
+public:
+    // Opens a room on `port` (0: any). Null, with why, when the port can't be opened.
+    static std::unique_ptr<Lobby> host(uint16_t port, LobbyOptions options, std::string& why);
+    // Joins the room at `host` (from `port`, 0: any).
+    static std::unique_ptr<Lobby> join(Addr host, LobbyOptions options, std::string& why, uint16_t port = 0);
+    // Over a socket someone else opened (a punched one, connected to the host for a guest).
+    static std::unique_ptr<Lobby> host(UdpSocket socket, LobbyOptions options);
+    static std::unique_ptr<Lobby> join(UdpSocket socket, Addr host, LobbyOptions options);
+    ~Lobby();
+    Lobby(const Lobby&) = delete;
+    Lobby& operator=(const Lobby&) = delete;
+
+    // The room as it is now; any thread.
+    LobbyView view() const;
+
+    // The host's choices.
+    void set_port(int port, const std::string& who);  // "seat.controller" or "-"
+    void set_delay(int frames);
+    void set_new_save(bool on);
+    void remove(int seat);
+    bool start();  // false when it can't yet (view().not_yet)
+    // A guest's.
+    void set_ready(bool ready);
+    // Leaves (a guest) or closes the room (the host); the others are told.
+    void leave();
+
+    // Once Started: the match's settings and its socket, for netplay::Session(game, config) and use_socket(socket,
+    // drop) before connect(). drop eats what the room still sends (a guest that missed the start is told again).
+    struct Match {
+        Config config;
+        UdpSocket socket;
+        std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop;
+        bool new_save = false;
+    };
+    Match take_match();
+
+    struct State;
+
+private:
+    explicit Lobby(std::shared_ptr<State> s);
+    std::shared_ptr<State> s_;
+};
+
+// Whether a datagram is the room's (a lobby packet).
+bool lobby_packet(const uint8_t* p, size_t n);
+
+}  // namespace netplay
