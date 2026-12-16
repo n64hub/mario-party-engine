@@ -1,0 +1,158 @@
+// Netplay's core: delay-based lockstep between copies of a recompiled game, and a check that their game memory stays
+// the same frame for frame. It knows no one game: a game fills in a netplay::Game (below) and calls Session::frame
+// once a game frame, from its own once-a-frame pad flush (one engine native, src/netplay/engine_native.cpp).
+//
+// Only the pads and a few one-bit real-time "facts" cross the network (a bit each, the game's: is a sound still
+// playing, has the song stopped, ...). Every copy plays every frame on the same inputs and facts, the agreed ones:
+//
+// - A star through the host (seat 0). Each copy reports its controllers and facts for frame t + D at frame t (D, the
+//   input delay: fixed, or picked from the worst ping when players connect); the host makes frame f once every
+//   seat's report for f is in (pads by the port map, facts OR'd), and sends it to every guest. Frames before D are
+//   the same everywhere: every fact set, no pads. Each packet repeats what the other side hasn't acknowledged, and
+//   a copy that waits resends every 10 ms, so a lost packet costs a resend, not a stall.
+// - The desync checker: each frame every copy hashes RDRAM in 256 buckets of 32 KB, minus the game's noise list,
+//   and the guests send the sum to the host, which compares it with its own. At the first difference every copy
+//   saves its RDRAM (tools/netplay/rdiff.py takes them apart).
+// - Repair: the host picks a frame R just ahead; at R the guest that differs stops, asks the host which 32 KB areas
+//   differ (its own fingerprint of each), then which 256-byte pieces in them, takes only those, writes them (never
+//   into its noise ranges), checks the areas match and plays on. The host checks the next 60 frames; up to 3 tries.
+//   Then the match restarts from the last turn save (the game's), everywhere.
+// - At connect: the game sets (game_set.h) are compared, and a copy that differs is refused with a line for each
+//   thing that differs; the host's play options apply for the match; every copy plays on the host's save.
+// - Recording (a test tool): every agreed frame and the fingerprint's sum, to a file that Replay plays back on one
+//   copy, checking each frame's sum.
+//
+// From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c, docs/netplay-design.md and
+// docs/netplay-lobby-v2.md), Copyright (C) 2026 drwienerful, GPL-3.0-or-later. docs/netplay.md says how to use it.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "digest.h"
+#include "game_set.h"
+#include "net_socket.h"
+
+namespace netplay {
+
+constexpr int PORTS = 4;
+constexpr int READS = 2;       // the reads of each port a game frame takes, at most
+constexpr int MAX_SEATS = 4;
+constexpr uint32_t NO_CONTROLLER = 8;  // libultra's CONT_NO_RESPONSE_ERROR: no controller in that port
+constexpr uint32_t RDRAM_8MB = 8 * 1024 * 1024;
+
+// One frame's inputs: a copy's own (its controllers, by local controller) or the agreed ones (every copy's, by game
+// port). A pad reading is button << 16 | (uint8_t)stick_x << 8 | (uint8_t)stick_y.
+struct Inputs {
+    uint32_t facts = 0;
+    uint32_t pads[PORTS][READS] = {};
+    uint32_t err[PORTS] = {};
+    bool operator==(const Inputs& o) const;
+};
+constexpr int INPUT_WORDS = 1 + PORTS * READS + PORTS;
+
+// What a game gives the core. Everything is optional but the RDRAM size.
+struct Game {
+    // Names the game's files: saves/<id>/online.bin, the logs.
+    std::string id = "game";
+    uint32_t rdram_size = RDRAM_8MB;
+    // The noise list: RDRAM two copies in step may hold differently, every range with its reason (digest.h).
+    std::vector<NoiseRange> noise;
+    // This frame's own noise (lists the game keeps in memory, say) and its noise mask (the bits a noise line's
+    // when=N looks at), on the frame's thread, before the fingerprint.
+    std::function<void(const uint8_t* rdram, std::vector<Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
+    // What two copies must share (game_set.h). Without it, nothing is compared.
+    std::function<GameSet()> identity;
+    // A guest: the host's play options (key, value), for the match, before its first frame.
+    std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
+    // The host: the save every copy plays on. Every copy (the host too): play on this save (online.bin), before the
+    // game reads it.
+    std::function<std::vector<uint8_t>()> save;
+    std::function<void(const std::vector<uint8_t>&)> use_save;
+    // The host: the save of the last turn's start (empty: none yet). Every copy: start again from it, on the same
+    // frame everywhere (frame then returns Restarted, and the next frame is the new match's 0).
+    std::function<std::vector<uint8_t>()> turn_save;
+    std::function<void(const std::vector<uint8_t>&)> restart;
+    // While a frame waits for the others (true, again every 16 ms or so) and once it stops (false): the game keeps
+    // its window showing the last picture and answering.
+    std::function<void(bool waiting)> hold_screen;
+    // Tells the player why the match ended or was refused.
+    std::function<void(const std::string& title, const std::string& text)> show_message;
+};
+
+enum class Role { Off, Host, Join, Replay };
+
+struct Config {
+    Role role = Role::Off;
+    uint16_t port = 0;       // host: the port to listen on; guest: its own (0: any)
+    Address host;            // guest: the host's address
+    int want_seat = 0;       // guest: the seat it asks for (0: the next free one)
+    int seats = 2;           // host: copies in the match, the host's included
+    int delay = 0;           // input delay in frames (0: from the worst ping)
+    uint64_t key = 0;        // packets with another key are dropped
+    std::string port_map;    // host: "seat.controller" per game port, "-" for none ("0.0,1.0,-,-")
+    std::string log_dir;     // logs and RDRAM dumps ("": no files)
+    std::string record;      // record every agreed frame and sum here
+    std::string replay;      // Role::Replay: play this recording back
+    uint32_t dump_at = 0xFFFFFFFFu;   // also save RDRAM at this frame
+    uint32_t break_at = 0xFFFFFFFFu;  // test: change a word of RDRAM at this frame (a planted difference)
+    uint32_t break_offset = 0x00100000u;
+    int snaps = 0;           // frames of RDRAM kept, so a difference found late saves that very frame (8 MB each)
+    bool repair = true;
+    uint32_t give_up_ms = 60000;  // without the frame for this long, the match ends (3x before the first frames)
+};
+
+// The settings from the environment (MPNET_*: docs/netplay.md lists them). role Off when neither MPNET_HOST,
+// MPNET_JOIN nor MPNET_REPLAY is set. error says what is wrong with one that is set wrong (role Off then).
+Config config_from_env(std::string& error);
+
+enum class Result { Playing, Restarted, Ended };
+
+struct Stats {
+    uint32_t mismatches = 0;          // host: frames a guest's fingerprint differed (repaired or not)
+    uint32_t first_difference = 0xFFFFFFFFu;
+    uint32_t repairs = 0, repairs_ok = 0, repair_bytes = 0;
+    uint32_t restarts = 0;
+    uint32_t waits = 0, wait_max_ms = 0;
+    uint32_t ping_ms = 0;             // the worst ping the delay was picked from
+};
+
+class Session {
+public:
+    Session(Game game, Config config);
+    ~Session();
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+    // Connects: the host waits for every seat, a guest for the host; the game sets are compared, the delay picked,
+    // the host's options and save taken up. Blocks (calling hold_screen). False with error() when refused or no one
+    // answered.
+    bool connect();
+    // One game frame, at its start: rdram is fingerprinted, local (this copy's controllers and facts) reported, and
+    // the agreed inputs come back in agreed. Ended: the match is over (error() says why); agreed is local then.
+    Result frame(uint8_t* rdram, const Inputs& local, Inputs& agreed);
+    // Says goodbye to the others (the match ends for them).
+    void leave();
+
+    int seat() const;
+    int seats() const;
+    int delay() const;
+    uint32_t frame_number() const;
+    const std::string& error() const;
+    const Stats& stats() const;
+    // The lines of the last refusal (what differed).
+    const std::vector<std::string>& refusal() const;
+    // The port each game port's player is on (-1: none) and their controller.
+    int port_seat(int port) const;
+
+    struct State;
+
+private:
+    std::unique_ptr<State> s_;
+};
+
+}  // namespace netplay
