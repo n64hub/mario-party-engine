@@ -3992,14 +3992,14 @@ namespace {
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
 
-    // A picture a game draws in its own code from start to *gfx, joined (join_strips, edged) and unpaired from the
-    // frame before where its strips lie otherwise against each other, as a sprite's picture behind the scene is, by
-    // its first texture image.
-    void join_own_picture(uint8_t* rdram, gpr gfx, gpr start) {
+    // A picture a game draws in its own code from start to *gfx, joined (join_strips, edged; laid unless it is zoomed,
+    // mp_hud_picture_end says why) and unpaired from the frame before where its strips lie otherwise against each
+    // other, as a sprite's picture behind the scene is, by its first texture image.
+    void join_own_picture(uint8_t* rdram, gpr gfx, gpr start, bool laid) {
         gpr end = (int32_t)MEM_W(0, gfx);
         for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
             if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
-                join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
+                join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, laid, false, true);
                 return;
             }
         }
@@ -4017,12 +4017,12 @@ extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
-    // Joined first, as a picture mp_hud_picture_end zooms is: zoom_to_sides zooms the joins with the strips, so they
+    // Joined first, not laid, as a picture mp_hud_picture_end zooms is: zoom_to_sides zooms the joins with the strips, so they
     // still meet. Unjoined, with Texture Filtering at Original, each strip's edge row was filtered without the row
     // past it: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips, zoomed
     // to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before them,
     // changing as each target was hit (#318 in that game).
-    join_own_picture(rdram, gfx, start);
+    join_own_picture(rdram, gfx, start, false);
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
@@ -4083,9 +4083,16 @@ extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
 }
 
 extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
+    // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
+    // picture behind the scene is, by its first texture image. One zoomed with the scene is joined as a zoomed sprite
+    // is, not laid: a laid picture growing or shrinking has each strip the game cut at x 0 drawn uncut as RT64's
+    // extended rectangle (uncut_left), which zoom_to_sides doesn't read, and with every strip of it so, it zoomed none
+    // and the picture was stretched as a backdrop is (below) for the frames it grew: Mario Party 2's Balloon Burst's platforms
+    // and pumps flipped to their 4:3 picture stretched over the window, the scene's 3D off them, as it started and for
+    // a few frames mid-game (n64hub/mario-party-2-recomp#317).
     gpr start = own_start;
     own_start = 0;
-    join_own_picture(rdram, gfx, start);
+    join_own_picture(rdram, gfx, start, !own_zoomed);
     if (own_zoomed) {
         own_zoomed = false;
         if (zoom_to_sides(rdram, gfx, start, scene_zoom(), scene_pattern)) {
