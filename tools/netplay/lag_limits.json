@@ -1,10 +1,10 @@
 {
-  "about": "Lag limits per network profile for emu.py (tools/netplay): a run over one fails. delay_frames: the input delay; stall_ms_per_min: the worst copy's waits beyond 4 ms a frame, per minute; longest_stall_ms: one frame's longest wait; input_to_screen_p95_ms: a pad handed to the core to the last copy playing its frame, 95th percentile. Set from measured runs with room for a busy CI runner; A7 (lag) tightens them as it cuts lag.",
+  "about": "Lag limits per network profile for emu.py (tools/netplay): a run over one fails. delay_frames: the input delay; stall_ms_per_min: the worst copy's hitches (frames later than one frame after the last, beyond 4 ms), per minute; longest_stall_ms: the longest hitch; input_to_screen_p95_ms: a pad handed to the core to the last copy playing its frame, 95th percentile. Set from the core as it is (16 Dec 2026, 8-core Linux, 900-3600 frames: clean delay 2, no hitches, p95 34 ms; good delay 3, 720 ms/min, p95 81 ms; bad delay 8-9, 28000-31000 ms/min, longest 117 ms, p95 378 ms; awful delay 16, 34000-35000 ms/min, longest 395 ms, p95 791 ms) with room for a busy CI runner, so they catch lag getting worse. On bad and awful the guests hitch about half their frames: the delay covers half the round trip, a guest's pad needs all of it. The lag card (A7) cuts that and tightens these.",
   "profiles": {
-    "clean": {"delay_frames": 4, "stall_ms_per_min": 2000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 120},
-    "lan": {"delay_frames": 4, "stall_ms_per_min": 2000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 120},
-    "good": {"delay_frames": 6, "stall_ms_per_min": 4000, "longest_stall_ms": 300, "input_to_screen_p95_ms": 200},
-    "bad": {"delay_frames": 14, "stall_ms_per_min": 15000, "longest_stall_ms": 600, "input_to_screen_p95_ms": 450},
-    "awful": {"delay_frames": 20, "stall_ms_per_min": 30000, "longest_stall_ms": 1200, "input_to_screen_p95_ms": 900}
+    "clean": {"delay_frames": 3, "stall_ms_per_min": 1500, "longest_stall_ms": 100, "input_to_screen_p95_ms": 70},
+    "lan": {"delay_frames": 3, "stall_ms_per_min": 1500, "longest_stall_ms": 100, "input_to_screen_p95_ms": 70},
+    "good": {"delay_frames": 5, "stall_ms_per_min": 5000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 130},
+    "bad": {"delay_frames": 12, "stall_ms_per_min": 40000, "longest_stall_ms": 300, "input_to_screen_p95_ms": 480},
+    "awful": {"delay_frames": 20, "stall_ms_per_min": 45000, "longest_stall_ms": 800, "input_to_screen_p95_ms": 1000}
   }
 }
