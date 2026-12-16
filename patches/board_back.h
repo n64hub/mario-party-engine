@@ -17,9 +17,11 @@
 #define BOARD_BACK_COMMANDS 8192
 #define BOARD_BACK_CORNERS 2048
 
-// The map (x0, y0, x1, y1) under a picture side pixels wider than 320 on each side, at this view (board_back_view's)
-// and every view RT64 draws between the last frame's and it, unless the view jumped (a cut). Before board_back_view,
-// which makes this view the last.
+// The map (x0, y0, x1, y1) under a picture side pixels wider than 320 on each side, at this view and every view RT64
+// draws between the last frame's and it, unless the view jumped (a cut). Before board_back_view. The view is the
+// game's own, as it scrolls the map, never zoomed for the window's picture: the tiles it picks stay in the game's heap,
+// which must be the same whatever the window's shape (online play, docs/netplay.md), and the last frame's view is the
+// last one given here, not board_back_view's.
 void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 area[4]);
 Gfx** board_back_begin(Gfx** game_gfx);
 // board_back_begin for tiles the game draws see-through (its alpha under 255): no black behind them, so that they blend
@@ -74,10 +76,12 @@ void recomp_picture_overscan(s32 top, s32 bottom, s32 left, s32 right);
 // the camera, so that it reaches the window's edges with a little to spare (1 in a window no wider), and the scene's
 // widest moved out by as much, so a window made wider still is black past it. Only for a stage that looks right wider:
 // a sea or a field with nothing standing in it, what stands in it a model apart, not a room's walls, a painted backdrop
-// or a model that holds its props too. aspect is the window shape it is widened for: the game's play aspect
-// (mp_play_aspect_ratio in online play, mp_aspect_ratio out of it), as the stage's scale stays in the game's memory and
-// must be the same on every copy in a match whatever each window's shape.
-f32 board_back_stage_widened(f32 widest, f32 aspect);
+// or a model that holds its props too. This one widens it for the window's shape (mp_aspect_ratio).
+f32 board_back_stage_widened(f32 widest);
+// board_back_stage_widened for the window shape aspect: for a game that plays online, its play aspect
+// (mp_play_aspect_ratio, the shape every copy in a match agreed), as the stage's scale stays in the game's memory and
+// must be the same on every copy whatever each window's shape (docs/netplay.md, Window shapes in a match).
+f32 board_back_stage_widened_at(f32 widest, f32 aspect);
 // A new frame, from the process scheduler, once a frame: a picture is 4:3 only while a background says so.
 void board_back_frame(void);
 

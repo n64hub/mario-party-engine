@@ -7,6 +7,11 @@
 // ends there, so a wider picture showed black past it (Mario Party's patches/background.c). So is a scene drawn no
 // wider than an aspect past 4:3 (src/hud.cpp's picture_short_half), which stops short of the window's edges only when
 // the window is wider than that.
+//
+// In online play the window's shape is each player's own, so a patch whose result stays in the game's memory (a
+// camera's clamp, a stage's width, what is loaded or hidden past 4:3) reads mp_play_aspect_ratio instead
+// (src/netplay/engine_native.cpp), the one shape every copy in the match agreed; mp_aspect_ratio is for a patch that
+// only draws. docs/netplay.md, Window shapes in a match, lists every reader of each.
 
 #include <algorithm>
 
