@@ -7,7 +7,7 @@ python -I np_test.py [SECONDS=200] --exe GAME.exe [--game-id ID] [--config-dir D
                   [--give-up SECS] [--join-port P] [--drop SEAT:S] [--rejoin SEAT:S] [--mods a,b]
                   [--seat-mods SEAT:+a,-b] [--seat-option SEAT:key=value] [--seat-config SEAT:modid]
                   [--seat-save SEAT:new|FILE] [--seat-rm SEAT:file] [--aspect Original|Expand]
-                  [--seat-aspect SEAT:Original|Expand] [--profile NAME] [--seed S] [--outage SEAT:A-B]
+                  [--seat-aspect SEAT:Original|Expand] [--seat-window SEAT:WxH] [--profile NAME] [--seed S] [--outage SEAT:A-B]
                   [--nat SEAT:SECS] [--pads SEAT:SPEC]
                   [--keep-copies] [--fresh-copies] [--replay FILE]
 
@@ -50,7 +50,8 @@ afterwards. Every copy's own save is checked before and after: it must be unchan
 on the host's save, in saves/ID/online.bin), and the online saves must end the same.
 --seat-rm SEAT:file: delete that file from the copy's mods folder for the run (a missing mod); put back afterwards.
 --aspect Original|Expand: every copy's Aspect Ratio setting (graphics.json). --seat-aspect SEAT:Original|Expand:
-that copy's alone (copies with different window shapes in one match).
+that copy's alone. --seat-window SEAT:WxH: that copy's window opens at W by H (the game's --window), so copies with
+windows of different shapes play one match (with Expand: --seat-window 1:1280x720 --seat-window 2:1680x720).
 --profile NAME: play over the network emulator (relay.py, in this process): every guest reaches the host through a
 link of its own with that profile's conditions both ways (clean, lan, good, bad, awful), seeded by --seed (default 1).
 --outage SEAT:A-B: that guest's link carries nothing from A to B seconds after the relay starts (the player drops
@@ -113,6 +114,15 @@ def per_seat(args, flag):
     """Every "--flag SEAT:value" given, as (seat, value)."""
     return [(int(args[i + 1].split(':', 1)[0]), args[i + 1].split(':', 1)[1]) for i in range(len(args) - 1)
             if args[i] == flag and ':' in args[i + 1]]
+
+
+def seat_args(args, game_args, s):
+    """Seat s's game command line: --args, and --window WxH for each --seat-window s:WxH (its window's size)."""
+    out = list(game_args)
+    for k, size in per_seat(args, '--seat-window'):
+        if k == s:
+            out += ['--window', size]
+    return out
 
 
 def sync_tree(src, dest, skip=()):
@@ -403,7 +413,8 @@ def main():
         if '--break-at' in args and s == 1:
             env['MPNET_BREAK_AT'] = opt(args, '--break-at')
         envs.append(env)
-        procs.append(start_game(copy_exe[s], c, env, open(os.path.join(out, 'seat%d.log' % s), 'w'), game_args))
+        procs.append(start_game(copy_exe[s], c, env, open(os.path.join(out, 'seat%d.log' % s), 'w'),
+                                seat_args(args, game_args, s)))
         time.sleep(1)  # let the first one take its window before the next starts
     say('running %d copies of %s for %s s%s on UDP port %d%s ...' % (
         seats, game_id, secs, ', input delay ' + opt(args, '--delay') if '--delay' in args else '', port,
@@ -428,7 +439,7 @@ def main():
                 os.makedirs(d, exist_ok=True)
                 env = dict(envs[s], MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'))
                 second[s] = start_game(copy_exe[s], copies[s], env, open(os.path.join(out, 'seat%dr.log' % s), 'w'),
-                                       game_args)
+                                       seat_args(args, game_args, s))
         if found_at is None and os.path.exists(host_log) and 'DIFFERENT' in open(host_log, errors='replace').read():
             found_at = now
         if every and now >= next_shot:

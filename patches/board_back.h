@@ -74,8 +74,10 @@ void recomp_picture_overscan(s32 top, s32 bottom, s32 left, s32 right);
 // the camera, so that it reaches the window's edges with a little to spare (1 in a window no wider), and the scene's
 // widest moved out by as much, so a window made wider still is black past it. Only for a stage that looks right wider:
 // a sea or a field with nothing standing in it, what stands in it a model apart, not a room's walls, a painted backdrop
-// or a model that holds its props too.
-f32 board_back_stage_widened(f32 widest);
+// or a model that holds its props too. aspect is the window shape it is widened for: the game's play aspect
+// (mp_play_aspect_ratio in online play, mp_aspect_ratio out of it), as the stage's scale stays in the game's memory and
+// must be the same on every copy in a match whatever each window's shape.
+f32 board_back_stage_widened(f32 widest, f32 aspect);
 // A new frame, from the process scheduler, once a frame: a picture is 4:3 only while a background says so.
 void board_back_frame(void);
 

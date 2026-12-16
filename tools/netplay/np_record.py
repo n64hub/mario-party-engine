@@ -3,8 +3,8 @@
 python -I np_record.py show FILE [--from F] [--count N]
 python -I np_record.py compare A.rec B.rec [C.rec ...]
 
-A recording is little-endian: a head (u32 0x524E504D "MPNR", u32 version 1, u32 seat, u32 seats, u32 input delay,
-u8 length + the game id), then one record a frame: u32 frame, 13 u32 (the facts, pads[4 ports][2 reads], err[4
+A recording is little-endian: a head (u32 0x524E504D "MPNR", u32 version 2, u32 seat, u32 seats, u32 input delay,
+f32 the play aspect (the window shape the match played by; version 1 has none), u8 length + the game id), then one record a frame: u32 frame, 13 u32 (the facts, pads[4 ports][2 reads], err[4
 ports]), u64 the fingerprint's sum. A u32 0xFFFFFFFF marks a restart: the next frames are the new match's, from 0.
 A pad reading is button << 16 | stick x << 8 | stick y (shown as buttons(x,y)); err 8 is "no controller in that
 port" (shown as --).
@@ -32,12 +32,18 @@ def load(path):
     if len(data) < 21:
         raise ValueError('%s: too short for a recording' % path)
     magic, version, seat, seats, delay = struct.unpack_from('<5I', data, 0)
-    if magic != MAGIC or version != 1:
-        raise ValueError('%s: not a netplay recording (version 1)' % path)
-    n = data[20]
-    game = data[21:21 + n].decode('utf-8', 'replace')
-    rec = {'seat': seat, 'seats': seats, 'delay': delay, 'game': game, 'matches': [[]], 'cut': False}
-    at = 21 + n
+    if magic != MAGIC or version not in (1, 2):
+        raise ValueError('%s: not a netplay recording (version 1 or 2)' % path)
+    at = 20
+    aspect = 0.0
+    if version >= 2:  # the play aspect, a float
+        aspect = struct.unpack_from('<f', data, at)[0]
+        at += 4
+    n = data[at]
+    game = data[at + 1:at + 1 + n].decode('utf-8', 'replace')
+    rec = {'seat': seat, 'seats': seats, 'delay': delay, 'aspect': aspect, 'game': game, 'matches': [[]],
+           'cut': False}
+    at += 1 + n
     while at + 4 <= len(data):
         f = struct.unpack_from('<I', data, at)[0]
         if f == RESTART:
@@ -72,8 +78,8 @@ def pad_text(inputs, port):
 
 def show(path, start, count):
     rec = load(path)
-    print('%s: game %s, seat %d of %d, input delay %d, %d frames in %d match(es)%s' % (
-        path, rec['game'], rec['seat'], rec['seats'], rec['delay'], frames(rec), len(rec['matches']),
+    print('%s: game %s, seat %d of %d, input delay %d, play aspect %.4f, %d frames in %d match(es)%s' % (
+        path, rec['game'], rec['seat'], rec['seats'], rec['delay'], rec['aspect'], frames(rec), len(rec['matches']),
         ', cut short at the end' if rec['cut'] else ''))
     shown = 0
     for k, match in enumerate(rec['matches']):
@@ -93,7 +99,7 @@ def compare(recs):
     lines, same = [], True
     for b in recs[1:]:
         what = []
-        for key in ('game', 'seats', 'delay'):
+        for key in ('game', 'seats', 'delay', 'aspect'):
             if a[key] != b[key]:
                 what.append('%s %s / %s' % (key, a[key], b[key]))
         if len(a['matches']) != len(b['matches']):

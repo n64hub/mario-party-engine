@@ -170,8 +170,8 @@ void board_back_scene_widest(f32 widest) {
 // camera may turn a little.
 #define STAGE_SPARE 1.1f
 
-f32 board_back_stage_widened(f32 widest) {
-    f32 times = mp_aspect_ratio() * STAGE_SPARE / widest;
+f32 board_back_stage_widened(f32 widest, f32 aspect) {
+    f32 times = aspect * STAGE_SPARE / widest;
 
     if (times < 1.0f) {
         times = 1.0f;

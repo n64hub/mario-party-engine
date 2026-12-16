@@ -7,10 +7,11 @@
 // The packets (all little-endian; every one starts with the head below and is at most 1400 bytes):
 //   HELLO     guest -> host   a ping sample; asks for a seat
 //   PONG      host -> guest   the sample back, the seat it has
-//   BLOB      either way      a piece of a blob: the guest's game set, the host's START (delay, ports, options,
-//                             save) or RESTART (the turn save)
+//   BLOB      either way      a piece of a blob: the guest's game set, the host's START (delay, ports, play aspect,
+//                             options, save) or RESTART (the turn save)
 //   BLOB_ACK  either way      how much of a blob arrived, in order
-//   JOIN      guest -> host   its ping (the 90th percentile of 25 samples), once its game set is sent
+//   JOIN      guest -> host   its ping (the 90th percentile of 25 samples) and its window's shape, once its game set
+//                             is sent
 //   VERDICT   host -> guest   accepted, or refused with a line for each thing that differs
 //   INPUT     guest -> host   its reports and fingerprints the host hasn't acknowledged; a repair's outcome
 //   FRAME     host -> guest   the agreed frames the guest hasn't acknowledged; a dump request; a repair's frame;
@@ -77,6 +78,20 @@ constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
 
 enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
+
+// A window shape on the wire: a float's bits, so that every copy plays by the very same number. One that is no
+// picture's shape (4:3 to 4:1) is none, 0.
+uint32_t aspect_bits(float a) {
+    uint32_t b = 0;
+    std::memcpy(&b, &a, 4);
+    return b;
+}
+
+float aspect_of(uint32_t bits) {
+    float a = 0.0f;
+    std::memcpy(&a, &bits, 4);
+    return (a >= 4.0f / 3.0f - 0.001f && a <= 4.0f) ? a : 0.0f;
+}
 enum RsKind : uint8_t { RS_AREAS = 1, RS_DIFF, RS_ASK_PFP, RS_PFP, RS_ASK_PCS, RS_PCS };
 enum EndCode : uint8_t { END_NONE = 0, END_LEFT = 1, END_TIMEOUT = 2, END_DESYNC = 3 };
 constexpr uint16_t TOO_MANY = 0xFFFF;
@@ -252,6 +267,7 @@ struct Peer {
     std::vector<int64_t> pongs;
     uint32_t ping = 0;
     bool ping_known = false;
+    float aspect = 0.0f;  // its window's shape (0: none)
     BlobIn set_in;
     bool accepted = false, refused = false;
     std::vector<std::string> refusal;
@@ -286,6 +302,7 @@ struct Session::State {
     int seat = 0;
     int seats = 2;
     uint32_t delay = 2;
+    float play_aspect = 0.0f;  // the window shape the match plays by (Session::play_aspect)
     uint8_t pmap[PORTS] = {};  // per game port: 0 none, else seat * 4 + controller + 1
     uint32_t match_gen = 0;    // restarts so far: packets of another match are dropped
     bool started = false;
@@ -571,9 +588,16 @@ struct Session::State {
         stats.ping_ms = worst;
         delay = cfg.delay > 0 ? uint32_t(std::clamp(cfg.delay, 1, 60)) : delay_for_ping(worst);
         make_port_map();
+        // The widest window in the room: no player's picture is wider than the one the game keeps its cameras and
+        // stages for, so nobody sees past a map's edge.
+        play_aspect = aspect_of(aspect_bits(game.window_aspect ? game.window_aspect() : 0.0f));
+        for (int s = 1; s < seats; s++) {
+            play_aspect = std::max(play_aspect, peers[s].aspect);
+        }
         std::vector<uint8_t> save = game.save ? game.save() : std::vector<uint8_t>{};
         auto options = set_options(mine);
-        say("everyone is in: worst ping %u ms, input delay %u frames, save %zu bytes", worst, delay, save.size());
+        say("everyone is in: worst ping %u ms, input delay %u frames, play aspect %.4f, save %zu bytes", worst, delay,
+            play_aspect, save.size());
         for (int s = 1; s < seats; s++) {
             std::vector<uint8_t> b;
             b.push_back(uint8_t(delay));
@@ -581,6 +605,9 @@ struct Session::State {
             b.push_back(uint8_t(s));
             for (int p = 0; p < PORTS; p++) {
                 b.push_back(pmap[p]);
+            }
+            for (int i = 0; i < 4; i++) {
+                b.push_back(uint8_t(aspect_bits(play_aspect) >> (8 * i)));
             }
             b.push_back(uint8_t(options.size()));
             for (auto& [k, v] : options) {
@@ -673,6 +700,7 @@ struct Session::State {
                 } else if (stage == 1) {
                     head(w, JOIN);
                     w.u32(ping);
+                    w.u32(aspect_bits(game.window_aspect ? game.window_aspect() : 0.0f));
                     send(0, w);
                 }
             }
@@ -694,7 +722,7 @@ struct Session::State {
             say("%s", error.c_str());
             return false;
         }
-        // START: delay, seats, seat, ports, options, save
+        // START: delay, seats, seat, ports, play aspect, options, save
         Reader r(start_in.data.data(), start_in.data.size());
         delay = r.u8();
         seats = r.u8();
@@ -702,6 +730,8 @@ struct Session::State {
         for (int p = 0; p < PORTS; p++) {
             pmap[p] = r.u8();
         }
+        uint32_t aspect = r.u32();
+        play_aspect = aspect_of(aspect);
         std::vector<std::pair<std::string, std::string>> options(r.u8());
         for (auto& [k, v] : options) {
             k = r.text();
@@ -709,14 +739,15 @@ struct Session::State {
         }
         uint32_t n = r.u32();
         const uint8_t* save = r.take(n);
-        if (r.bad || delay < 1 || delay > 60 || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats) {
+        if (r.bad || delay < 1 || delay > 60 || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats ||
+            (aspect != 0 && play_aspect == 0.0f)) {
             error = "the host's start makes no sense";
             say("%s", error.c_str());
             return false;
         }
         stats.ping_ms = ping;
-        say("in: seat %d of %d, input delay %u frames, %zu host options, save %u bytes", seat, seats, delay,
-            options.size(), n);
+        say("in: seat %d of %d, input delay %u frames, play aspect %.4f, %zu host options, save %u bytes", seat, seats,
+            delay, play_aspect, options.size(), n);
         if (game.apply_options && !options.empty()) {
             game.apply_options(options);
         }
@@ -743,10 +774,11 @@ struct Session::State {
             if (rec) {
                 Writer w;
                 w.u32(0x524E504Du);  // "MPNR"
-                w.u32(1);
+                w.u32(2);
                 w.u32(uint32_t(seat));
                 w.u32(uint32_t(seats));
                 w.u32(delay);
+                w.u32(aspect_bits(play_aspect));  // since version 2
                 w.text(game.id);
                 std::fwrite(w.buf, 1, w.n, rec);
                 // The save the match started from, beside it: a replay of a real game starts from it too.
@@ -917,11 +949,13 @@ struct Session::State {
             }
             case JOIN: {
                 uint32_t ping = r.u32();
+                uint32_t aspect = r.u32();
                 if (r.bad || started) {
                     break;
                 }
                 p.ping = ping;
                 p.ping_known = true;
+                p.aspect = aspect_of(aspect);
                 if (p.set_in.complete && !p.accepted && !p.refused) {
                     GameSet theirs;
                     if (!decode_set(p.set_in.data.data(), p.set_in.data.size(), theirs)) {
@@ -1880,13 +1914,20 @@ struct Session::State {
             return false;
         }
         Reader r(h, sizeof h);
-        if (r.u32() != 0x524E504Du || r.u32() != 1) {
+        uint32_t magic = r.u32(), version = r.u32();
+        if (magic != 0x524E504Du || version < 1 || version > 2) {
             error = "not a netplay recording";
             return false;
         }
         int rec_seat = int(r.u32());
         seats = int(r.u32());
         delay = r.u32();
+        uint8_t a[4] = {};
+        if (version >= 2 && std::fread(a, 1, 4, play) != 4) {
+            error = "the recording is cut short";
+            return false;
+        }
+        play_aspect = aspect_of(uint32_t(a[0]) | uint32_t(a[1]) << 8 | uint32_t(a[2]) << 16 | uint32_t(a[3]) << 24);
         uint8_t n = 0;
         if (std::fread(&n, 1, 1, play) != 1) {
             error = "the recording is cut short";
@@ -1904,7 +1945,8 @@ struct Session::State {
             say("the match's save: %zu bytes", bytes.size());
             game.use_save(bytes);
         }
-        say("replaying %s (%s, seat %d of %d, input delay %u)", cfg.replay.c_str(), id.c_str(), rec_seat, seats, delay);
+        say("replaying %s (%s, seat %d of %d, input delay %u, play aspect %.4f)", cfg.replay.c_str(), id.c_str(),
+            rec_seat, seats, delay, play_aspect);
         started = true;
         return true;
     }
@@ -1997,6 +2039,7 @@ void Session::leave() {
 int Session::seat() const { return s_->seat; }
 int Session::seats() const { return s_->seats; }
 int Session::delay() const { return int(s_->delay); }
+float Session::play_aspect() const { return s_->play_aspect; }
 uint32_t Session::frame_number() const { return s_->played; }
 const std::string& Session::error() const { return s_->error; }
 const Stats& Session::stats() const { return s_->stats; }
