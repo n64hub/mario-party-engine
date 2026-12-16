@@ -166,6 +166,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   frame's tasks with the frame before's by their places, paired a 3D task with another frame's sky and drew its
   models at the game's rate in the frames between (Mario Party 3's Parasol Plummet at 120 Hz). Such tasks are joined,
   the end of each one's display list rewritten to switch the near plane's clipping as the next one's microcode does.
+- `patches/display_lists.c`: a game's frame display lists moved to lists of twice their size (`display_lists_grow`,
+  which a game's hook calls where the game sets them up for a scene). `src/model_ids.cpp` leaves a part untagged where
+  its tag would leave less than a quarter of the list after it, and in Mario Party 3's Parasol Plummet, its list 4,096
+  commands, 33 to 47 parts a frame were left so: the falling players and parasols, drawn at the game's rate at 120 Hz.
 - `src/aspect_ratio.cpp`: the aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand, for a
   patch that has to know how far past 4:3 the window shows (Mario Party's board camera, kept where the wider picture
   stays on the map), and for `src/hud.cpp`, whether a scene drawn no wider than an aspect past 4:3 stops short of the
@@ -276,7 +280,8 @@ Anything else the games share comes here when a change needs it in more than one
   and where a walk and the map's view take their pace, for `src/board_options.cpp`, and the model walk, its queue and
   the queue's draw for `src/model_ids.cpp` (its header says where), where the model engine finds the texels a
   textured part loads for `src/model_textures.cpp`, and a minigame's table of effects where it
-  draws one (Mario Party 1's Coin Block Bash), and where a minigame draws parts again (Crane Game's claw shadow).
+  draws one (Mario Party 1's Coin Block Bash), and where a minigame draws parts again (Crane Game's claw shadow),
+  and where the game has set up a scene's frame display lists, for `patches/display_lists.c`.
 
 ## Changing it
 
