@@ -767,6 +767,57 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
         projection = shifted;
         aspect = G_EX_ASPECT_ADJUST;
     }
+    // A camera of a scene drawn at 4:3 (board_back_4x3, or a picture no wider) on a viewport short of the whole screen,
+    // a piece of a split screen held to 4:3, on the whole screen's viewport, and its own viewport in its projection:
+    // x = 640 + 640 * x' / w where it drew vtrans + vscale * x / w (in quarter pixels), y = 480 - 480 * y' / w where it
+    // drew vtrans - vscale * y / w. RT64 interpolates a projection between the game's frames but not a viewport, and
+    // drew the piece's scene where its viewport was in the game frame after the frames between it and the one before,
+    // and the matrices between: as a piece slid or grew across the screen, its scene jumped all the way in the first
+    // frame between the game's and stood still in the other three, against the piece's edges, its divider and the HUD
+    // on it, which slide. Mario Party 3's Thwomp Pull slides the winners' piece over the screen at its end
+    // (n64hub/mario-party-3-recomp#387): a still tree in it moved 8 or 9 of a 1280x720 window's pixels in the first
+    // frame of the four and none in the other three; now about 1 in each. (The zoom that follows, the piece's camera
+    // moving, still steps: not this.) A
+    // viewport as wide as the screen (each half of a screen split across) is moved in y alone, its aspect left to RT64
+    // (G_EX_ASPECT_AUTO) as before, which adjusts a projection's x for a viewport and scissor as wide as the screen:
+    // that is still so. One narrower, which it didn't adjust, is drawn at the aspect its projection has
+    // (G_EX_ASPECT_STRETCH). A viewport that jumped (cut) is a new shot, not interpolated.
+    else if (!widened && (board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f)) &&
+             (viewport->vp.vscale[0] > 0) && (viewport->vp.vscale[1] > 0) &&
+             ((viewport->vp.vscale[0] != SCREEN_W * 2) || (viewport->vp.vtrans[0] != SCREEN_W * 2) ||
+              (viewport->vp.vscale[1] != SCREEN_H * 2) || (viewport->vp.vtrans[1] != SCREEN_H * 2))) {
+        Vp* whole = &centred_viewports[shifted_index];
+        Mtx* moved = &shifted_projections[shifted_index];
+        s32 across = (viewport->vp.vtrans[0] - viewport->vp.vscale[0] <= 0) &&
+                     (viewport->vp.vtrans[0] + viewport->vp.vscale[0] >= SCREEN_W * 4);
+        f32 sx = across ? 1.0f : (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
+        f32 dx = across ? 0.0f : (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
+        f32 sy = (f32)viewport->vp.vscale[1] / (SCREEN_H * 2);
+        f32 dy = (f32)(SCREEN_H * 2 - viewport->vp.vtrans[1]) / (SCREEN_H * 2);
+        f32 m[4][4];
+        s32 i;
+
+        shifted_index = (shifted_index + 1) % SHIFTED;
+        if (cut(camera, viewport)) {
+            interpolate = G_EX_COMPONENT_SKIP;
+        }
+        *whole = *viewport;
+        if (!across) {
+            whole->vp.vscale[0] = SCREEN_W * 2;
+            whole->vp.vtrans[0] = SCREEN_W * 2;
+            aspect = G_EX_ASPECT_STRETCH;
+        }
+        whole->vp.vscale[1] = SCREEN_H * 2;
+        whole->vp.vtrans[1] = SCREEN_H * 2;
+        guMtxL2F(m, projection);
+        for (i = 0; i < 4; i++) {
+            m[i][0] = m[i][0] * sx + dx * m[i][3];
+            m[i][1] = m[i][1] * sy + dy * m[i][3];
+        }
+        guMtxF2L(m, moved);
+        viewport = whole;
+        projection = moved;
+    }
 
     gEXEnable((*gfx)++);
     if (origin != G_EX_ORIGIN_NONE) {
