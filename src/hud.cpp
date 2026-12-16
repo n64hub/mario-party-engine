@@ -623,7 +623,9 @@
 //   dark or in the colours of the targets drawn before them (#318 in that game). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
 //   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
 //   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
-//   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
+//   were, under a scissor out to the window's sides. One already extended and placed where it is written (an uncut
+//   one, mp_hud_uncut_end, from hooks at the same places, before these: Mario Party 2's Toad Bandstand's jungle) is
+//   zoomed the same way. What else the scene draws, its 3D, its HUD and the game's other
 //   sprites, keeps its 4:3 size and place either way. And it isn't a 4:3 picture to src/wipe.cpp, whose wipe then
 //   covers the window and which leaves its sides as the scene draws them, not black.
 // - mp_hud_rowed_start and mp_hud_rowed_end, from the same hooks, for a picture whose strips each load their own rows
@@ -3660,6 +3662,8 @@ namespace {
     constexpr uint32_t G_TEXRECT = 0xE4;
     constexpr uint32_t G_RDPHALF_1 = 0xE1;
     constexpr uint32_t G_RDPHALF_2 = 0xF1;
+    // The first word of RT64's extended texture rectangle (gEXTextureRectangle, three commands).
+    constexpr uint32_t EX_TEXRECT = (RT64_EXTENDED_OPCODE << 24) | G_EX_TEXRECT_V1;
     constexpr uint32_t NON_INTERLACE = 0;
     // The screen's left and right edges in quarter pixels, and the middles of its first and last columns.
     constexpr int32_t QUARTER_W = SCREEN_W * 4;
@@ -3801,25 +3805,44 @@ namespace {
         // its zoomed desert back to 4:3's width.
         constexpr uint32_t G_DL = 0xDE;
         for (int i = 0; i < count; i++) {
-            if (((commands[i].w0 >> 24) != G_TEXRECT) || (i + 2 >= count) ||
-                ((commands[i + 1].w0 >> 24) != G_RDPHALF_1) || ((commands[i + 2].w0 >> 24) != G_RDPHALF_2)) {
+            const Command* rect = &commands[i];
+            bool game_rect = ((rect[0].w0 >> 24) == G_TEXRECT) && (i + 2 < count) &&
+                             ((rect[1].w0 >> 24) == G_RDPHALF_1) && ((rect[2].w0 >> 24) == G_RDPHALF_2);
+            // RT64's extended one placed where it is written (both its origins G_EX_ORIGIN_NONE), as
+            // mp_hud_uncut_end draws a rectangle the game cut at the screen's left or top edge: Mario Party 2's Toad
+            // Bandstand draws its jungle uncut and zoomed, and its strips at the screen's left edge stayed at 4:3's.
+            bool ex_rect = (rect[0].w0 == EX_TEXRECT) && (i + 2 < count) &&
+                           (((rect[0].w1 >> 3) & 0xFFFFFF) == ((G_EX_ORIGIN_NONE << 12) | G_EX_ORIGIN_NONE));
+            if (!game_rect && !ex_rect) {
                 out.push_back(commands[i]);
                 if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
                     add(out, &open[2], 2);
                 }
                 continue;
             }
-            const Command* rect = &commands[i];
             i += 2;
-            int32_t lrx = (rect[0].w0 >> 12) & 0xFFF;
-            int32_t lry = rect[0].w0 & 0xFFF;
-            int32_t tile = (rect[0].w1 >> 24) & 0x7;
-            int32_t ulx = (rect[0].w1 >> 12) & 0xFFF;
-            int32_t uly = rect[0].w1 & 0xFFF;
-            int32_t s = (int16_t)(rect[1].w1 >> 16);
-            int32_t t = (int16_t)(rect[1].w1 & 0xFFFF);
-            int32_t dsdx = (int16_t)(rect[2].w1 >> 16);
-            int32_t dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            int32_t lrx, lry, tile, ulx, uly, s, t, dsdx, dtdy;
+            if (game_rect) {
+                lrx = (rect[0].w0 >> 12) & 0xFFF;
+                lry = rect[0].w0 & 0xFFF;
+                tile = (rect[0].w1 >> 24) & 0x7;
+                ulx = (rect[0].w1 >> 12) & 0xFFF;
+                uly = rect[0].w1 & 0xFFF;
+                s = (int16_t)(rect[1].w1 >> 16);
+                t = (int16_t)(rect[1].w1 & 0xFFFF);
+                dsdx = (int16_t)(rect[2].w1 >> 16);
+                dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            } else {
+                tile = rect[0].w1 & 0x7;
+                ulx = (int16_t)(rect[1].w0 >> 16);
+                uly = (int16_t)(rect[1].w0 & 0xFFFF);
+                lrx = (int16_t)(rect[1].w1 >> 16);
+                lry = (int16_t)(rect[1].w1 & 0xFFFF);
+                s = (int16_t)(rect[2].w0 >> 16);
+                t = (int16_t)(rect[2].w0 & 0xFFFF);
+                dsdx = (int16_t)(rect[2].w1 >> 16);
+                dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+            }
             // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel
             // its lower right edge is on.
             bool copy = (dsdx == 4 * STEP_ONE);
@@ -4173,7 +4196,7 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
     // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
     // picture behind the scene is, by its first texture image. One zoomed with the scene is joined as a zoomed sprite
     // is, not laid: a laid picture growing or shrinking has each strip the game cut at x 0 drawn uncut as RT64's
-    // extended rectangle (uncut_left), which zoom_to_sides doesn't read, and with every strip of it so, it zoomed none
+    // extended rectangle (uncut_left), which zoom_to_sides didn't read then, and with every strip of it so, it zoomed none
     // and the picture was stretched as a backdrop is (below) for the frames it grew: Mario Party 2's Balloon Burst's platforms
     // and pumps flipped to their 4:3 picture stretched over the window, the scene's 3D off them, as it started and for
     // a few frames mid-game (n64hub/mario-party-2-recomp#317).
