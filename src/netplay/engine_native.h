@@ -1,0 +1,54 @@
+// What a game adds to the engine's netplay (engine_native.cpp): its own part of netplay::Game. The engine fills in
+// the rest: the game's id and RDRAM, the game check's program, ROM and mods, and the save every copy plays on.
+//
+// A game hooks in with two things:
+// - its C++ fills mp_netplay::hooks() before its first frame (the noise list, its play options, the turn save and
+//   the restart, the held screen, a message box);
+// - its patch calls the native from the game's once-a-frame pad flush, and its syms.ld lists the native:
+//
+//       extern u32 prc_zero_dead_stack;            // patches/process.c
+//       u32 io[13];                                // facts, reads[4 ports][2], err[4 ports]
+//       io[0] = this frame's facts; io[1 + c * 2 + r] = local controller c's read r; io[9 + c] = its error;
+//       if (mp_netplay_flush(io)) {                // 0: netplay is off; io is as it was
+//           prc_zero_dead_stack = 1;               // the agreed frame: by game port now
+//           ... use io[1 + port * 2 + r], io[9 + port] and the agreed facts io[0]
+//       }
+//
+//   It returns 1 for a frame of the match and 2 for the first frame after a restart (hooks().restart has run).
+//   Once the match ends it returns 0 again and the game plays on alone.
+#pragma once
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "netplay.h"
+
+namespace mp_netplay {
+
+struct Option {
+    std::string key;    // the config option's id
+    std::string name;   // as the player sees it ("Board Movement")
+    std::string value;  // the host's applies for the match
+};
+
+struct Hooks {
+    std::vector<netplay::NoiseRange> noise;  // with MPNET_NOISE, that file's ranges are added
+    std::function<void(const uint8_t* rdram, std::vector<netplay::Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
+    // The play options a match uses the host's of (they are never a reason to refuse), and taking them up.
+    std::function<std::vector<Option>()> options;
+    std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
+    // Settings two copies must share to stay in step (key, value): a copy whose differ is refused.
+    std::function<std::vector<std::pair<std::string, std::string>>()> settings;
+    std::function<std::vector<uint8_t>()> turn_save;
+    std::function<void(const std::vector<uint8_t>&)> restart;
+    std::function<void(bool waiting)> hold_screen;
+    std::function<void(const std::string& title, const std::string& text)> show_message;
+};
+
+Hooks& hooks();
+
+// The match's session (null when netplay is off): the seat, the stats, error() once it ended, for a menu.
+netplay::Session* session();
+
+}  // namespace mp_netplay
