@@ -95,6 +95,14 @@ bool parse_port(const std::string& s, int& seat, int& controller) {
 
 }  // namespace
 
+uint64_t room_key(const std::string& game_id) {
+    uint64_t h = 1469598103934665603ull;
+    for (char c : "mp-online/" + game_id) {
+        h = (h ^ uint8_t(c)) * 1099511628211ull;
+    }
+    return h;
+}
+
 bool lobby_packet(const uint8_t* p, size_t n) {
     return n >= 4 && (p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24) == MAGIC;
 }

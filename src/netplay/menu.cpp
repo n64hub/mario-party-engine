@@ -55,16 +55,6 @@ protected:
     std::string_view get_type_name() override { return "MpNetplayTicker"; }
 };
 
-// The room's key for address:port: anyone with the address can join, so it is no secret; it only keeps other
-// programs' packets (and other games') out. A room code's room has a secret key of its own.
-uint64_t key_for(const std::u8string& game_id) {
-    uint64_t h = 1469598103934665603ull;
-    for (char8_t c : std::u8string(u8"mp-online/") + game_id) {
-        h = (h ^ uint8_t(c)) * 1099511628211ull;
-    }
-    return h;
-}
-
 // What the page remembers between runs: the name, the port, the last address joined.
 struct Saved {
     std::string name = "Player";
@@ -218,7 +208,7 @@ netplay::LobbyOptions options() {
     netplay::LobbyOptions o;
     o.name = p.saved.name;
     o.set = mp_netplay::identity_before_start(p.mod_game_id);
-    o.key = key_for(p.game_id);
+    o.key = netplay::room_key(std::string(p.game_id.begin(), p.game_id.end()));
     return o;
 }
 

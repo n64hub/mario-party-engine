@@ -116,6 +116,10 @@ private:
     std::shared_ptr<State> s_;
 };
 
+// The key of a room joined by address:port, from the game's id: anyone with the address can join, so it is no secret;
+// it only keeps other programs' packets, and other games', out. A room code's room has a secret key of its own.
+uint64_t room_key(const std::string& game_id);
+
 // Whether a datagram is the room's (a lobby packet).
 bool lobby_packet(const uint8_t* p, size_t n);
 
