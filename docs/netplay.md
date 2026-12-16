@@ -251,8 +251,9 @@ play, on the machine's steady clock (one clock for every process on the PC). Fro
 | Number | What it is |
 | --- | --- |
 | input delay | frames from a pad being reported to the frame it is played in |
-| stall ms per minute | the worst copy's time in the core beyond 4 ms a frame (waiting for the others), per minute of play |
-| longest stall | the longest single frame's wait, any copy |
+| stall ms per minute | hitches: the worst copy's time its frames came later than one frame after the last (beyond 4 ms of slack), per minute of play. What a player sees as the game stopping |
+| longest stall | the longest single hitch, any copy |
+| in the core | time inside the core per frame (the fingerprint and waiting for the others' pads), p50, p95 and max. A copy with time to spare waits inside its frame and keeps its rate, so it is no hitch by itself, but it is frame time a game no longer has |
 | input to screen | from a copy handing over its pad to the last copy playing the frame that carries it: p50, p95, max, in ms and in frames. Add the game's own drawing for what a player sees |
 
 `emu.py` reports them for every run and fails a run past its profile's limits; `np_test.py` reports them for a game.

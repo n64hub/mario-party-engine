@@ -49,6 +49,8 @@ jobs:
           python-version: '3.12'
       - name: Network emulator test
         run: python -I tools/netplay/test_relay.py
+      - name: Lag numbers test
+        run: python -I tools/netplay/test_lag.py
       - name: Emulated players
         run: python -I tools/netplay/emu.py --emu build/netplay --suite ci --out build/emu-runs
       - name: Keep a failed run's logs and dumps

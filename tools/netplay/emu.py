@@ -253,9 +253,11 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
 def summary_line(r):
     lg = r.get('lag', {})
     its = lg.get('input_to_screen_ms', {})
-    return '%-4s %-26s delay %-3s stall %7s ms/min, longest %6s ms, input->screen p50 %5s p95 %5s ms' % (
+    cw = lg.get('core_wait_ms', {})
+    return ('%-4s %-26s delay %-3s stall %7s ms/min, longest %6s ms, input->screen p50 %5s p95 %5s ms, '
+            'in the core p95 %5s ms') % (
         'PASS' if r['pass'] else 'FAIL', r['name'], lg.get('delay_frames', '-'), lg.get('stall_ms_per_min', '-'),
-        lg.get('longest_stall_ms', '-'), its.get('p50', '-'), its.get('p95', '-'))
+        lg.get('longest_stall_ms', '-'), its.get('p50', '-'), its.get('p95', '-'), cw.get('p95', '-'))
 
 
 def main(args):

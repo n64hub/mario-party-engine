@@ -4,10 +4,13 @@ core gave back the frame to play (played), on the machine's steady clock, which 
 
 What it reports, per run:
   delay_frames            the input delay: a pad reported at frame t is played at frame t + delay
-  stall_ms_per_min        time copies spent in the core beyond STALL_MS a frame (waiting for the others), per minute
-                          of play: the worst copy's
-  longest_stall_ms        the longest single frame's wait, any copy
-  stalled_frames          frames that waited beyond STALL_MS, all copies
+  stall_ms_per_min        hitches: time a copy's frames came later than one frame after the last (beyond STALL_MS
+                          of slack), per minute of play: the worst copy's. What a player sees as the game stopping
+  longest_stall_ms        the longest single hitch (beyond the frame's own time), any copy
+  stalled_frames          frames that came late beyond STALL_MS, all copies
+  core_wait_ms            time inside the core per frame (the fingerprint and waiting for the others' pads): p50,
+                          p95 and max over every copy's every frame. It is not a hitch by itself (a copy with time
+                          to spare waits inside its frame and still keeps its rate), but it eats a game's frame time
   input_to_screen_ms      from a copy handing over its pads at frame t to the last copy playing frame t + delay (the
                           frame that carries them): p50, p95 and max over every copy's every frame. Add the game's
                           own drawing (a frame or two) for what a player sees.
@@ -20,7 +23,7 @@ python -I lag.py [--fps 60] seat0/lag.txt seat1/lag.txt ...
 import json
 import sys
 
-STALL_MS = 4.0  # a quarter of a 60 Hz frame: below it the core's own work (the fingerprint), not waiting
+STALL_MS = 4.0  # a quarter of a 60 Hz frame: below it a frame is on time (sleep and scheduling slack)
 
 
 def load(path):
@@ -49,34 +52,42 @@ def _pct(values, p):
     return v[min(len(v) - 1, int(round(p / 100.0 * (len(v) - 1))))]
 
 
+def _gaps(c):
+    """ms from each frame being played to the next, for frames next to each other."""
+    return [(c[t + 1][1] - c[t][1]) / 1000.0 for t in sorted(c) if t + 1 in c]
+
+
 def measure(logs, fps=60.0, upto=None):
     """logs: load() of every copy. upto: only frames below it (the run's own, not the lingering after). fps None:
-    the game's own rate, from the host's frames."""
+    the game's own rate, from the host's usual time between frames."""
     copies = [{t: v for t, v in log['frames'].items() if upto is None or t < upto} for log in logs]
     out = {'copies': len(copies), 'restarts': max((log['restarts'] for log in logs), default=0)}
     if not copies or not all(copies):
         out['error'] = 'a copy logged no frames'
         return out
     if fps is None:
-        ts = sorted(copies[0])
-        span = (copies[0][ts[-1]][1] - copies[0][ts[0]][1]) / 1e6
-        fps = (len(ts) - 1) / span if span > 0 else 60.0
+        gaps = _gaps(copies[0])
+        mid = _pct(gaps, 50)
+        fps = 1000.0 / mid if mid and mid > 0 else 60.0
     out['fps'] = round(fps, 1)
+    period = 1000.0 / fps
     delays = [v[2] for c in copies for v in c.values()]
     out['delay_frames'] = max(delays)
     worst_rate, longest, stalled = 0.0, 0.0, 0
     for c in copies:
-        waits = [(v[1] - v[0]) / 1000.0 for v in c.values()]
-        stalls = [w for w in waits if w > STALL_MS]
-        stalled += len(stalls)
-        longest = max([longest] + waits)
+        late = [g - period for g in _gaps(c) if g - period > STALL_MS]
+        stalled += len(late)
+        longest = max([longest] + late)
         ts = sorted(c)
-        span_min = (c[ts[-1]][1] - c[ts[0]][0]) / 60e6
+        span_min = (c[ts[-1]][1] - c[ts[0]][1]) / 60e6
         if span_min > 0:
-            worst_rate = max(worst_rate, sum(stalls) / span_min)
+            worst_rate = max(worst_rate, sum(late) / span_min)
     out['stall_ms_per_min'] = round(worst_rate, 1)
     out['longest_stall_ms'] = round(longest, 1)
     out['stalled_frames'] = stalled
+    waits = [(v[1] - v[0]) / 1000.0 for c in copies for v in c.values()]
+    out['core_wait_ms'] = {'p50': round(_pct(waits, 50), 1), 'p95': round(_pct(waits, 95), 1),
+                           'max': round(max(waits), 1)}
     lat = []
     for c in copies:
         for t, (asked, _, delay) in c.items():
