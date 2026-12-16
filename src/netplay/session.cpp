@@ -51,7 +51,10 @@ namespace {
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
 constexpr uint8_t VERSION = 1;
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
-constexpr uint32_t BATCH = 16;           // of them in one packet
+// Every packet repeats all the frames the other side hasn't confirmed, as many as fit in one datagram:
+constexpr uint32_t AGREED_PER_PKT = 24;  // FRAME: 24 agreed frames (52 bytes each)
+constexpr uint32_t REPS_PER_PKT = 20;    // INPUT: 20 reports and 30 fingerprints (8 bytes each)
+constexpr uint32_t DIGS_PER_PKT = 30;
 constexpr size_t MAX_PACKET = 1400;
 constexpr int HS_SAMPLES = 25;           // ping samples before joining
 constexpr uint32_t CHUNK = 1024;         // a blob's piece
@@ -1336,7 +1339,7 @@ struct Session::State {
                 w.u32(p.rep_upto);
                 w.u32(p.dig_upto);
                 uint32_t first = std::max(p.agr_acked, agreed_upto > RING ? agreed_upto - RING : 0);
-                uint32_t n = std::min<uint32_t>(agreed_upto - first, BATCH);
+                uint32_t n = std::min<uint32_t>(agreed_upto - first, AGREED_PER_PKT);
                 w.u32(first);
                 w.u8(uint8_t(n));
                 for (uint32_t i = 0; i < n; i++) {
@@ -1361,13 +1364,13 @@ struct Session::State {
             Writer w;
             head(w, INPUT);
             w.u32(agreed_upto);
-            uint32_t n = std::min<uint32_t>(rep_made - rep_acked, BATCH);
+            uint32_t n = std::min<uint32_t>(rep_made - rep_acked, REPS_PER_PKT);
             w.u32(rep_acked);
             w.u8(uint8_t(n));
             for (uint32_t i = 0; i < n; i++) {
                 write_inputs(w, my_rep.get(rep_acked + i));
             }
-            uint32_t dn = std::min<uint32_t>(dig_made - dig_acked, BATCH);
+            uint32_t dn = std::min<uint32_t>(dig_made - dig_acked, DIGS_PER_PKT);
             w.u32(dig_acked);
             w.u8(uint8_t(dn));
             for (uint32_t i = 0; i < dn; i++) {
