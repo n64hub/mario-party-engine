@@ -69,8 +69,9 @@
 //   screen's right side as the left player's view takes the screen, drew its sky over the window past 4:3's right edge,
 //   in a pass RT64 did not fit to 4:3 without it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
-//   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does; other edges are
-//   origins (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
+//   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does, as are its inner
+//   edges away from the screen's middle (Aces High's winner's quarter, growing); edges on the middle are origins
+//   (split_edge). A scene whose 3D in the screen's bottom lines shows what a TV's overscan hid has it cut at
 //   the border's bottom edge (camera_view_border_bottom), whatever its camera's scissor, the picture behind it showing
 //   there: Mario Party's Mini-Game Stadium results, whose camera draws the whole screen and whose coin columns go on
 //   down through the podiums they rise from, past the podiums' feet at that edge, to the screen's last line.
@@ -504,6 +505,14 @@ static s32 split_centre_x(s32 x, f32 times) {
     return from;
 }
 
+// Whether a split screen's piece's edge is inside the screen and more than a pixel from its middle: an edge on the
+// middle (or a pixel off it, as a quarter's) is at the window's centre whatever the HUD placement, and keeps its origin
+// (camera_view_split_scissor).
+static s32 split_inner_off_middle(s32 x) {
+    x = right_edge(x);
+    return (x > 0) && (x < SCREEN_W) && ((x < SCREEN_W / 2 - 1) || (x > SCREEN_W / 2 + 1));
+}
+
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     f32 times;
     u16 left_origin, right_origin;
@@ -529,6 +538,19 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         left_x = split_centre_x(left, times);
     }
     if (fitted && (right_edge(right) == SCREEN_W)) {
+        right_origin = G_EX_ORIGIN_CENTER;
+        right_x = split_centre_x(right, times);
+    }
+    // An inner edge away from the screen's middle, in a fitted pass, from the centre too: an origin there is drawn at
+    // the HUD's width, which under a HUD placement narrower than the window is nearer the centre than the window's.
+    // Mario Party 3's Aces High grows the winner's quarter to the whole screen, its inner edges sliding to the far
+    // side; at 32:9 under the HUD placement 16:9, Luigi's quarter, 42 to 320 by 0 to 206 and so fitted, started at
+    // x 181 of 569 in place of 75, plain sky between it and the quarter beside it.
+    if (fitted && split_inner_off_middle(left)) {
+        left_origin = G_EX_ORIGIN_CENTER;
+        left_x = split_centre_x(left, times);
+    }
+    if (fitted && split_inner_off_middle(right)) {
         right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
     }
