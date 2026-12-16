@@ -1,0 +1,472 @@
+// Two copies of a made-up game, each a netplay::Session on its own thread, over UDP on this machine: the core's
+// check, without a game. A copy's "game" is RDRAM it changes each frame from the agreed inputs only, plus a range
+// each copy fills with its own noise (listed in the noise list). Checks:
+//   pads      every agreed frame is the same on both copies, carries each seat's pads D frames late, and ORs facts
+//   loss      the same with a fifth of the datagrams dropped each way
+//   repair    a byte planted on one copy is found, and repair puts it back
+//   restart   with repair off, the planted byte restarts the match from the turn save, on both copies
+//   refused   a copy with another ROM is refused, with the line that says so
+//   replay    the recording of a match plays back with every frame's fingerprint the same
+//
+// Run with no arguments for all of them, or name some. Exit code 0 when all pass.
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../netplay.h"
+
+using namespace netplay;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond, ...)                                    \
+    do {                                                    \
+        if (!(cond)) {                                      \
+            std::printf("  FAILED: %s: ", #cond);           \
+            std::printf(__VA_ARGS__);                       \
+            std::printf("\n");                              \
+            failures++;                                     \
+        }                                                   \
+    } while (0)
+
+constexpr uint32_t RDRAM = 2 * 1024 * 1024;
+constexpr uint32_t NOISE_AT = 0x8000, NOISE_END = 0x8400;
+
+uint32_t pad_of(int seat, uint32_t t) {
+    uint32_t x = (uint32_t(seat) + 1) * 0x9E3779B1u ^ t * 0x85EBCA6Bu;
+    x ^= x >> 15;
+    return x & 0xFFFF7F7Fu;
+}
+
+// The made-up game's frame: changes RDRAM from the agreed inputs only, plus this copy's own noise.
+void play(std::vector<uint8_t>& ram, const Inputs& a, std::mt19937& own) {
+    uint32_t state;
+    std::memcpy(&state, ram.data() + 0x100, 4);
+    for (int p = 0; p < PORTS; p++) {
+        state = state * 31 + a.pads[p][0] + a.err[p] + a.facts;
+    }
+    std::memcpy(ram.data() + 0x100, &state, 4);
+    uint32_t at = 0x1000 + (state % 0x3000) * 4;
+    std::memcpy(ram.data() + at, &state, 4);
+    uint32_t c;
+    std::memcpy(&c, ram.data() + 0x104, 4);
+    c++;
+    std::memcpy(ram.data() + 0x104, &c, 4);
+    for (uint32_t i = NOISE_AT; i < NOISE_END; i += 4) {
+        uint32_t r = own();
+        std::memcpy(ram.data() + i, &r, 4);
+    }
+}
+
+GameSet identity(const std::string& rom) {
+    GameSet s;
+    GameItem prog;
+    prog.kind = ItemKind::Program;
+    prog.version = "1.0.0";
+    s.push_back(prog);
+    GameItem r;
+    r.kind = ItemKind::Rom;
+    for (size_t i = 0; i < rom.size() && i < r.code.size(); i++) {
+        r.code[i] = uint8_t(rom[i]);
+    }
+    s.push_back(r);
+    GameItem opt;
+    opt.kind = ItemKind::Option;
+    opt.id = "board_movement";
+    opt.version = rom == "host" ? "fast" : "normal";
+    s.push_back(opt);
+    return s;
+}
+
+struct Copy {
+    int seat = 0;
+    Config cfg;
+    std::string rom = "same";
+    bool restartable = false;
+    uint32_t frames = 400;
+    std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop;
+    UdpSocket sock;
+    // results
+    bool connected = false;
+    std::string error;
+    std::vector<std::string> refusal;
+    std::vector<Inputs> agreed;  // of the last match
+    std::vector<uint64_t> sums;
+    std::vector<uint8_t> ram, ram_at_end;  // ram_at_end: after `frames` frames
+    Stats stats;
+    int restarts_seen = 0;
+    std::vector<uint8_t> restarted_from;
+    std::vector<std::pair<std::string, std::string>> options;
+    std::vector<uint8_t> save_used;
+    int delay = 0;
+
+    void run() {
+        ram.assign(RDRAM, 0);
+        std::mt19937 own(1234u + uint32_t(seat) * 77u);
+        Game g;
+        g.id = "loopback";
+        g.rdram_size = RDRAM;
+        g.noise.push_back(NoiseRange{Range{NOISE_AT, NOISE_END}, -1, "each copy's own noise"});
+        g.identity = [this] { return identity(rom); };
+        g.apply_options = [this](const std::vector<std::pair<std::string, std::string>>& o) { options = o; };
+        g.save = [] { return std::vector<uint8_t>{'s', 'a', 'v', 'e'}; };
+        g.use_save = [this](const std::vector<uint8_t>& s) { save_used = s; };
+        if (restartable) {
+            g.turn_save = [] { return std::vector<uint8_t>{'t', 'u', 'r', 'n'}; };
+            g.restart = [this](const std::vector<uint8_t>& s) {
+                restarts_seen++;
+                restarted_from = s;
+                std::fill(ram.begin(), ram.end(), 0);
+                std::memcpy(ram.data() + 0x200, s.data(), s.size());
+                agreed.clear();
+            };
+        }
+        Session s(g, cfg);
+        if (sock.is_open()) {
+            s.use_socket(std::move(sock), drop);
+        }
+        connected = s.connect();
+        error = s.error();
+        refusal = s.refusal();
+        delay = s.delay();
+        if (!connected) {
+            return;
+        }
+        for (uint32_t k = 0; k < frames; k++) {
+            Inputs local;
+            local.pads[0][0] = pad_of(seat, s.frame_number());
+            local.pads[0][1] = local.pads[0][0];
+            local.facts = (s.frame_number() % 7 == 0) ? (1u << seat) : 0;
+            Inputs a;
+            Result r = s.frame(ram.data(), local, a);
+            if (r == Result::Ended) {
+                error = s.error();
+                break;
+            }
+            if (r == Result::Restarted) {
+                continue;
+            }
+            agreed.push_back(a);
+            play(ram, a, own);
+        }
+        stats = s.stats();
+        ram_at_end = ram;
+        // a copy that stops first must not leave the other waiting a minute: play on a few frames' worth
+        auto until = now_ms() + 300;
+        while (now_ms() < until) {
+            Inputs a, local;
+            if (s.frame(ram.data(), local, a) != Result::Playing) {
+                break;
+            }
+            play(ram, a, own);
+        }
+        s.leave();
+    }
+};
+
+Config host_cfg(int seats = 2) {
+    Config c;
+    c.role = Role::Host;
+    c.seats = seats;
+    c.delay = 3;
+    c.key = 0xC0FFEE;
+    c.give_up_ms = 5000;
+    return c;
+}
+
+Config guest_cfg(uint16_t port) {
+    Config c;
+    c.role = Role::Join;
+    parse_addr("127.0.0.1:" + std::to_string(port), c.host);
+    c.key = 0xC0FFEE;
+    c.give_up_ms = 5000;
+    return c;
+}
+
+void run_pair(Copy& h, Copy& g) {
+    h.seat = 0;
+    g.seat = 1;
+    if (!h.sock.open(0)) {
+        std::printf("  can't open a UDP socket\n");
+        failures++;
+        return;
+    }
+    g.cfg = guest_cfg(h.sock.local_addr().port);
+    if (g.drop) {
+        g.sock.open(0);
+    }
+    std::thread a([&] { h.run(); });
+    std::thread b([&] { g.run(); });
+    a.join();
+    b.join();
+}
+
+bool same_ram(const Copy& a, const Copy& b) {
+    if (a.ram_at_end.size() != RDRAM || b.ram_at_end.size() != RDRAM) {
+        return false;
+    }
+    for (uint32_t i = 0; i < RDRAM; i++) {
+        if ((i < NOISE_AT || i >= NOISE_END) && a.ram_at_end[i] != b.ram_at_end[i]) {
+            std::printf("  RDRAM differs first at 0x%08X\n", 0x80000000u + i);
+            return false;
+        }
+    }
+    return true;
+}
+
+void check_frames(const Copy& h, const Copy& g) {
+    size_t n = std::min(h.agreed.size(), g.agreed.size());
+    CHECK(n >= 300, "only %zu frames played (%s / %s)", n, h.error.c_str(), g.error.c_str());
+    int d = h.delay;
+    int bad = 0;
+    for (size_t t = 0; t < n && bad < 5; t++) {
+        const Inputs& a = h.agreed[t];
+        if (!(a == g.agreed[t])) {
+            std::printf("  frame %zu: the copies' agreed inputs differ\n", t);
+            bad++;
+            continue;
+        }
+        if (t < size_t(d)) {
+            if (a.facts != 0xFFFFFFFFu || a.pads[0][0] || a.pads[1][0]) {
+                std::printf("  frame %zu (before the delay): not the start frame\n", t);
+                bad++;
+            }
+            continue;
+        }
+        for (int s = 0; s < 2; s++) {
+            if (a.pads[s][0] != pad_of(s, uint32_t(t - d))) {
+                std::printf("  frame %zu: port %d has 0x%08X, not seat %d's pad of frame %zu\n", t, s, a.pads[s][0], s,
+                            t - d);
+                bad++;
+            }
+        }
+        uint32_t want = ((t - d) % 7 == 0) ? 3u : 0u;
+        if (a.facts != want || a.err[2] != NO_CONTROLLER || a.err[3] != NO_CONTROLLER || a.err[0] || a.err[1]) {
+            std::printf("  frame %zu: facts 0x%X (want 0x%X) or a port's error is wrong\n", t, a.facts, want);
+            bad++;
+        }
+    }
+    CHECK(bad == 0, "the agreed frames are wrong");
+}
+
+void test_pads() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    run_pair(h, g);
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.delay == 3 && g.delay == 3, "delay %d / %d", h.delay, g.delay);
+    check_frames(h, g);
+    CHECK(h.stats.mismatches == 0, "%u frames differed, first %u", h.stats.mismatches, h.stats.first_difference);
+    CHECK(same_ram(h, g), "the copies' RDRAM differs");
+    CHECK(g.save_used == std::vector<uint8_t>({'s', 'a', 'v', 'e'}) && h.save_used == g.save_used,
+          "the guest didn't take the host's save");
+    CHECK(g.options.size() == 1 && g.options[0].second == "normal", "the host's options didn't come");
+}
+
+void test_ping_delay() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.delay = 0;  // from the ping: 2 on one machine
+    h.frames = g.frames = 100;
+    run_pair(h, g);
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.delay == 2 && g.delay == 2, "delay %d / %d", h.delay, g.delay);
+}
+
+void test_loss() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    std::mt19937 r1(7), r2(9);
+    std::atomic<int> dropped{0};
+    h.drop = [&](UdpSocket&, const uint8_t*, size_t) {
+        bool d = r1() % 5 == 0;
+        dropped += d;
+        return d;
+    };
+    g.drop = [&](UdpSocket&, const uint8_t*, size_t) {
+        bool d = r2() % 5 == 0;
+        dropped += d;
+        return d;
+    };
+    run_pair(h, g);
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    check_frames(h, g);
+    CHECK(same_ram(h, g), "the copies' RDRAM differs");
+    std::printf("  (%d datagrams dropped)\n", dropped.load());
+}
+
+void test_repair_planted(const std::string& logs) {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.log_dir = logs;
+    h.frames = g.frames = 500;
+    h.seat = 0;
+    g.seat = 1;
+    if (!h.sock.open(0)) {
+        failures++;
+        return;
+    }
+    g.cfg = guest_cfg(h.sock.local_addr().port);
+    g.cfg.break_at = 100;
+    g.cfg.log_dir = logs;
+    std::thread a([&] { h.run(); });
+    std::thread b([&] { g.run(); });
+    a.join();
+    b.join();
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.stats.mismatches > 0 && h.stats.first_difference == 100, "the difference at frame 100 wasn't found "
+          "(%u mismatches, first %u)", h.stats.mismatches, h.stats.first_difference);
+    CHECK(g.stats.repairs_ok == 1 && h.stats.repairs_ok == 1, "repairs that took: host %u, guest %u",
+          h.stats.repairs_ok, g.stats.repairs_ok);
+    CHECK(g.stats.repair_bytes == 256, "the repair moved %u bytes, not one piece", g.stats.repair_bytes);
+    CHECK(same_ram(h, g), "the copies' RDRAM still differs");
+    CHECK(h.agreed.size() >= 450, "only %zu frames", h.agreed.size());
+    bool dump = std::filesystem::exists(logs + "/autopsy-f100-seat0.bin") ||
+                std::filesystem::exists(logs + "/autopsy-f101-seat0.bin");
+    for (auto& e : std::filesystem::directory_iterator(logs)) {
+        dump = dump || e.path().filename().string().rfind("autopsy-", 0) == 0;
+    }
+    CHECK(dump, "no RDRAM was saved at the difference");
+}
+
+void test_restart() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.repair = false;
+    h.restartable = g.restartable = true;
+    h.frames = g.frames = 400;
+    h.seat = 0;
+    g.seat = 1;
+    if (!h.sock.open(0)) {
+        failures++;
+        return;
+    }
+    g.cfg = guest_cfg(h.sock.local_addr().port);
+    g.cfg.break_at = 100;
+    std::thread a([&] { h.run(); });
+    std::thread b([&] { g.run(); });
+    a.join();
+    b.join();
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.restarts_seen == 1 && g.restarts_seen == 1, "restarts: host %d, guest %d", h.restarts_seen,
+          g.restarts_seen);
+    CHECK(g.restarted_from == std::vector<uint8_t>({'t', 'u', 'r', 'n'}), "the guest didn't restart from the turn save");
+    CHECK(h.stats.restarts == 1 && g.stats.restarts == 1, "restarts counted: host %u, guest %u", h.stats.restarts,
+          g.stats.restarts);
+    // the new match's frames (the planted byte is planted in the first match only)
+    size_t n = std::min(h.agreed.size(), g.agreed.size());
+    bool same = n > 50;
+    for (size_t t = 0; t < n; t++) {
+        same = same && h.agreed[t] == g.agreed[t];
+    }
+    CHECK(same, "after the restart the copies' agreed frames differ (%zu frames)", n);
+}
+
+void test_refused() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.give_up_ms = 700;  // the host gives up waiting for an accepted player after 3x this
+    g.rom = "another";
+    run_pair(h, g);
+    CHECK(!g.connected, "a guest with another ROM joined");
+    bool says = false;
+    for (auto& l : g.refusal) {
+        std::printf("  refused: %s\n", l.c_str());
+        says = says || l.find("ROM") != std::string::npos;
+    }
+    CHECK(says, "the refusal doesn't say the ROM differs (%zu lines)", g.refusal.size());
+    CHECK(!h.connected, "the host started without the player");
+    CHECK(!h.refusal.empty(), "the host doesn't list why it refused");
+}
+
+void test_replay(const std::string& logs) {
+    std::string file = logs + "/match.mpnr";
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.record = file;
+    h.frames = g.frames = 200;
+    run_pair(h, g);
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    Copy r;
+    r.cfg.role = Role::Replay;
+    r.cfg.replay = file;
+    r.frames = 150;
+    r.run();
+    CHECK(r.connected, "replay: %s", r.error.c_str());
+    CHECK(r.agreed.size() == 150, "replayed %zu frames", r.agreed.size());
+    CHECK(r.save_used == h.save_used && !r.save_used.empty(), "the replay didn't start from the match's save");
+    CHECK(r.stats.mismatches == 0, "the replay differs from the recording at frame %u", r.stats.first_difference);
+    bool same = r.agreed.size() <= h.agreed.size();
+    for (size_t t = 0; same && t < r.agreed.size(); t++) {
+        same = r.agreed[t] == h.agreed[t];
+    }
+    CHECK(same, "the replay's frames aren't the match's");
+}
+
+// The noise list's lines: the reason after the addresses, or as a comment; a range with no reason is refused.
+void test_noise_list() {
+    std::vector<NoiseRange> out;
+    std::string error;
+    bool ok = parse_noise("# a list\n80100000 80100100 pad buffer\n0x80200000 0x80200010  # audio state\n"
+                          "80300000 80300004 when=3 only in a minigame\n\n",
+                          out, error);
+    CHECK(ok && out.size() == 3, "%s (%zu ranges)", error.c_str(), out.size());
+    if (ok && out.size() == 3) {
+        CHECK(out[0].range.start == 0x100000 && out[0].range.end == 0x100100 && out[0].reason == "pad buffer",
+              "line 1: %x-%x '%s'", out[0].range.start, out[0].range.end, out[0].reason.c_str());
+        CHECK(out[1].reason == "audio state", "line 2's reason is '%s'", out[1].reason.c_str());
+        CHECK(out[2].when == 3 && out[2].reason == "only in a minigame", "line 3: when %d '%s'", out[2].when,
+              out[2].reason.c_str());
+    }
+    out.clear();
+    CHECK(!parse_noise("80100000 80100100\n", out, error), "a range with no reason was taken");
+    CHECK(!parse_noise("80100100 80100000 backwards\n", out, error), "a backwards range was taken");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string logs = (std::filesystem::temp_directory_path() / "netplay-loopback").string();
+    std::filesystem::remove_all(logs);
+    std::filesystem::create_directories(logs);
+    struct T {
+        const char* name;
+        std::function<void()> run;
+    } tests[] = {
+        {"pads", test_pads},
+        {"delay", test_ping_delay},
+        {"loss", test_loss},
+        {"repair", [&] { test_repair_planted(logs + "/repair"); }},
+        {"restart", test_restart},
+        {"refused", test_refused},
+        {"replay", [&] { test_replay(logs); }},
+        {"noise", test_noise_list},
+    };
+    std::filesystem::create_directories(logs + "/repair");
+    for (auto& t : tests) {
+        bool wanted = argc < 2;
+        for (int i = 1; i < argc; i++) {
+            wanted = wanted || std::string(argv[i]) == t.name;
+        }
+        if (!wanted) {
+            continue;
+        }
+        int before = failures;
+        auto t0 = now_ms();
+        std::printf("%s\n", t.name);
+        std::fflush(stdout);
+        t.run();
+        std::printf("%s: %s (%lld ms)\n", t.name, failures == before ? "passed" : "FAILED",
+                    (long long)(now_ms() - t0));
+        std::fflush(stdout);
+    }
+    std::printf(failures ? "%d checks failed\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}
