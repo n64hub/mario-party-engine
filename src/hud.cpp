@@ -616,7 +616,10 @@
 //   centre until its width reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3,
 //   by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end from a game's hooks at the function's start and return
 //   with the address of the display list's pointer it draws through (Mario Party's clouds behind Tipsy Tourney's four
-//   views); in a scene zoomed whole (recomp_hud_scene_zoom) they zoom it as much as the scene, whatever its sides. Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
+//   views); in a scene zoomed whole (recomp_hud_scene_zoom) they zoom it as much as the scene, whatever its sides. Its
+//   strips are joined first, as mp_hud_picture_end joins its picture's, and the joins zoomed with them: unjoined, with
+//   Texture Filtering at Original, Mario Party 2's Archer-ival's brick wall and bushes had a line at every join, dark
+//   or in the colours of the targets drawn before them (#318 in that game). Each of its texture rectangles is rewritten as RT64's extended one (gEXTextureRectangle, three commands as
 //   the game's are), its edges zoom times as far from the centre, its texture stepped as much less a pixel and each
 //   edge's texel the one the game drew there, so strips that met still meet and its texels are sampled as the game's
 //   were, under a scissor out to the window's sides. What else the scene draws, its 3D, its HUD and the game's other
@@ -3988,6 +3991,19 @@ namespace {
     gpr front_start = 0;
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
+
+    // A picture a game draws in its own code from start to *gfx, joined (join_strips, edged) and unpaired from the
+    // frame before where its strips lie otherwise against each other, as a sprite's picture behind the scene is, by
+    // its first texture image.
+    void join_own_picture(uint8_t* rdram, gpr gfx, gpr start) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
+            if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
+                join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
+                return;
+            }
+        }
+    }
 }
 
 // A picture as wide as the screen that a function draws in its own code, zoomed to the window's sides while a 4:3
@@ -4001,6 +4017,12 @@ extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     gpr start = zoomed_start;
     zoomed_start = 0;
+    // Joined first, as a picture mp_hud_picture_end zooms is: zoom_to_sides zooms the joins with the strips, so they
+    // still meet. Unjoined, with Texture Filtering at Original, each strip's edge row was filtered without the row
+    // past it: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips, zoomed
+    // to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before them,
+    // changing as each target was hit (#318 in that game).
+    join_own_picture(rdram, gfx, start);
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
@@ -4061,17 +4083,9 @@ extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
 }
 
 extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
-    // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
-    // picture behind the scene is, by its first texture image.
     gpr start = own_start;
     own_start = 0;
-    gpr end = (int32_t)MEM_W(0, gfx);
-    for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
-        if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
-            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
-            break;
-        }
-    }
+    join_own_picture(rdram, gfx, start);
     if (own_zoomed) {
         own_zoomed = false;
         if (zoom_to_sides(rdram, gfx, start, scene_zoom(), scene_pattern)) {
@@ -4086,7 +4100,7 @@ extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
     // Havoc draws its sky, tree and ground (func_8007A7FC_7B3FC) from x 0 to 319, and they stayed in the 4:3 middle,
     // black beside them, and 2.5 lines short of the screen's bottom, a black band under them.
     if (!own_picture && (start != 0)) {
-        end = (int32_t)MEM_W(0, gfx);
+        gpr end = (int32_t)MEM_W(0, gfx);
         picture_to_bottom(rdram, start, end);
         picture_to_sides(rdram, start, end);
         if (spans_screen(rdram, start, end)) {
