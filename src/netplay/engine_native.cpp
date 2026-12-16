@@ -1,0 +1,233 @@
+// The engine's netplay native, mp_netplay_flush (engine_native.h says how a game calls it), and the engine's part of
+// netplay::Game: the game check's program, ROM and mods, and the save every copy plays on (saves/<game>/online.bin,
+// the host's save). The match's settings come from the environment (MPNET_*, docs/netplay.md); without them the
+// native returns 0 and does nothing.
+//
+// From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c and gameset.c), Copyright (C) 2026
+// drwienerful, GPL-3.0-or-later.
+#include "engine_native.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <span>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+#include "recomp.h"
+#include "librecomp/game.hpp"
+#include "librecomp/helpers.hpp"
+#include "librecomp/mods.hpp"
+#include "ultramodern/ultramodern.hpp"
+
+#include "sha256.h"
+
+namespace mp_netplay {
+
+namespace {
+
+enum class Phase { Unset, Off, On };
+Phase phase = Phase::Unset;
+std::unique_ptr<netplay::Session> current;
+
+std::filesystem::path own_program() {
+#ifdef _WIN32
+    std::wstring path(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
+    path.resize(n);
+    return std::filesystem::path(path);
+#else
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+}
+
+std::array<uint8_t, 16> first16(const std::array<uint8_t, 32>& h) {
+    std::array<uint8_t, 16> out{};
+    std::copy_n(h.begin(), 16, out.begin());
+    return out;
+}
+
+std::string u8_to_string(const std::u8string& s) { return std::string(s.begin(), s.end()); }
+
+std::vector<uint8_t> read_file(const std::filesystem::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
+// and the host's play options.
+netplay::GameSet identity() {
+    netplay::GameSet set;
+    netplay::GameItem program;
+    program.kind = netplay::ItemKind::Program;
+    program.version = recomp::get_project_version().to_string();
+    netplay::Sha256 exe;
+    if (exe.add_file(own_program())) {
+        program.code = first16(exe.finish());
+    }
+    set.push_back(program);
+
+    netplay::GameItem rom;
+    rom.kind = netplay::ItemKind::Rom;
+    std::span<const uint8_t> bytes = recomp::get_rom();
+    rom.code = first16(netplay::sha256(bytes.data(), bytes.size()));
+    set.push_back(rom);
+
+    std::vector<recomp::mods::ModDetails> mods = recomp::mods::get_all_mod_details(recomp::current_mod_game_id());
+    std::vector<std::pair<size_t, const recomp::mods::ModDetails*>> on;
+    for (const auto& m : mods) {
+        if (recomp::mods::is_mod_enabled(m.mod_id)) {
+            on.emplace_back(recomp::mods::get_mod_order_index(m.mod_id), &m);
+        }
+    }
+    std::sort(on.begin(), on.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [order, m] : on) {
+        netplay::GameItem mod;
+        mod.kind = netplay::ItemKind::Mod;
+        mod.id = m->mod_id;
+        mod.version = m->version.to_string();
+        mod.name = m->display_name;
+        netplay::Sha256 file;
+        std::filesystem::path path = recomp::mods::get_mod_filename(m->mod_id);
+        if (std::filesystem::is_regular_file(path) && file.add_file(path)) {
+            mod.code = first16(file.finish());
+        }
+        set.push_back(mod);
+    }
+
+    Hooks& h = hooks();
+    if (h.settings) {
+        for (auto& [key, value] : h.settings()) {
+            netplay::GameItem s;
+            s.kind = netplay::ItemKind::Setting;
+            s.id = key;
+            s.version = value;
+            set.push_back(s);
+        }
+    }
+    if (h.options) {
+        for (auto& o : h.options()) {
+            netplay::GameItem opt;
+            opt.kind = netplay::ItemKind::Option;
+            opt.id = o.key;
+            opt.version = o.value;
+            opt.name = o.name;
+            set.push_back(opt);
+        }
+    }
+    return set;
+}
+
+// Every copy, the host too, plays the match on saves/<game>/online.bin, which starts as the host's save: the
+// players' own saves are untouched by it.
+std::vector<uint8_t> own_save() { return read_file(ultramodern::get_save_file_path()); }
+
+void play_on_save(const std::vector<uint8_t>& bytes) {
+    std::u8string id = recomp::current_game_id();
+    std::filesystem::path dir = recomp::get_config_path() / "saves" / id;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    {
+        std::ofstream f(dir / "online.bin", std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    }
+    ultramodern::change_save_file(id, u8"online");
+}
+
+netplay::Game make_game() {
+    Hooks& h = hooks();
+    netplay::Game g;
+    g.id = u8_to_string(recomp::current_game_id());
+    g.rdram_size = netplay::RDRAM_8MB;
+    g.noise = h.noise;
+    const char* file = std::getenv("MPNET_NOISE");
+    if (file && *file) {
+        std::string error;
+        if (!netplay::load_noise_file(file, g.noise, error)) {
+            std::fprintf(stderr, "[netplay] MPNET_NOISE: %s\n", error.c_str());
+        }
+    }
+    g.dynamic_noise = h.dynamic_noise;
+    g.identity = identity;
+    g.apply_options = h.apply_options;
+    g.save = own_save;
+    g.use_save = play_on_save;
+    g.turn_save = h.turn_save;
+    g.restart = h.restart;
+    g.hold_screen = h.hold_screen;
+    g.show_message = h.show_message;
+    return g;
+}
+
+bool start() {
+    std::string error;
+    netplay::Config cfg = netplay::config_from_env(error);
+    if (!error.empty()) {
+        std::fprintf(stderr, "[netplay] %s\n", error.c_str());
+    }
+    if (cfg.role == netplay::Role::Off) {
+        return false;
+    }
+    current = std::make_unique<netplay::Session>(make_game(), cfg);
+    if (!current->connect()) {
+        std::fprintf(stderr, "[netplay] %s\n", current->error().c_str());
+        current.reset();
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+Hooks& hooks() {
+    static Hooks h;
+    return h;
+}
+
+netplay::Session* session() { return current.get(); }
+
+}  // namespace mp_netplay
+
+// u32 mp_netplay_flush(u32* io): engine_native.h.
+extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
+    using namespace mp_netplay;
+    gpr io = ctx->r4;
+    if (phase == Phase::Unset) {
+        phase = start() ? Phase::On : Phase::Off;
+    }
+    if (phase != Phase::On || !current) {
+        _return<uint32_t>(ctx, 0);
+        return;
+    }
+    netplay::Inputs local, agreed;
+    local.facts = uint32_t(MEM_W(0, io));
+    for (int p = 0; p < netplay::PORTS; p++) {
+        for (int r = 0; r < netplay::READS; r++) {
+            local.pads[p][r] = uint32_t(MEM_W((1 + p * netplay::READS + r) * 4, io));
+        }
+        local.err[p] = uint32_t(MEM_W((1 + netplay::PORTS * netplay::READS + p) * 4, io));
+    }
+    netplay::Result result = current->frame(rdram, local, agreed);
+    if (result == netplay::Result::Ended) {
+        phase = Phase::Off;  // the game plays on alone
+        _return<uint32_t>(ctx, 0);
+        return;
+    }
+    MEM_W(0, io) = int32_t(agreed.facts);
+    for (int p = 0; p < netplay::PORTS; p++) {
+        for (int r = 0; r < netplay::READS; r++) {
+            MEM_W((1 + p * netplay::READS + r) * 4, io) = int32_t(agreed.pads[p][r]);
+        }
+        MEM_W((1 + netplay::PORTS * netplay::READS + p) * 4, io) = int32_t(agreed.err[p]);
+    }
+    _return<uint32_t>(ctx, result == netplay::Result::Restarted ? 2 : 1);
+}

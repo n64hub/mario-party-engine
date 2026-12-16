@@ -1,0 +1,35 @@
+# Netplay's core on its own, with no game and no recomp runtime: the loopback test (two copies on one machine) that
+# engine CI builds and runs on Windows and Linux. A game builds the same sources into itself (docs/netplay.md).
+#
+#   cmake -S src/netplay -B build/netplay -G Ninja && cmake --build build/netplay && build/netplay/netplay_loopback
+cmake_minimum_required(VERSION 3.20)
+project(netplay_core CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(netplay_core STATIC
+    digest.cpp
+    game_set.cpp
+    session.cpp
+    sha256.cpp
+    udp.cpp
+)
+target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if (WIN32)
+    target_link_libraries(netplay_core PUBLIC ws2_32)
+endif()
+find_package(Threads REQUIRED)
+target_link_libraries(netplay_core PUBLIC Threads::Threads)
+if (MSVC)
+    target_compile_options(netplay_core PRIVATE /W4)
+    target_compile_definitions(netplay_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(netplay_core PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(netplay_loopback test/loopback.cpp)
+target_link_libraries(netplay_loopback PRIVATE netplay_core)
+
+enable_testing()
+add_test(NAME netplay_loopback COMMAND netplay_loopback)

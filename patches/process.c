@@ -26,9 +26,50 @@ void survey_tick(void);
 // board_back.c's.
 void board_back_frame(void);
 
+// Netplay (src/netplay/engine_native.h): a game's netplay patch sets this to 1 for a match. 0 leaves the game as it was.
+u32 prc_zero_dead_stack = 0;
+
+// A process's stack below its stack pointer holds whatever deeper calls left there, and that depends on timing
+// (whether osRecvMesg returned at once or waited leaves different words behind), so two copies of a match in step
+// differ there, and that hides real differences from the desync checker. Nothing reads it before writing it. So in a
+// match, right before a process sleeps until a later frame, its stack below the stack pointer is set to 0, the same
+// on every copy. The stack is a block of the process's own heap (Process: heap at 0x18, base_sp at 0x28, the same in
+// the three games; a heap block: u32 size with its 16-byte header, the next block at 0x0C).
+//
+// From drwienerful's mario-party-netplay-handover (mods/netplay/src/mod.c, netplay_wipe_dead_stack), Copyright (C)
+// 2026 drwienerful, GPL-3.0-or-later.
+static void prc_wipe_dead_stack(Process* process) {
+    u8* sp;
+    u8* heap = *(u8**)((u8*)process + 0x18);
+    u8* base_sp = *(u8**)((u8*)process + 0x28);
+    u8* blk = heap;
+    s32 k;
+
+    __asm__ volatile("move %0, $sp" : "=r"(sp));  // everything below this is unused right now
+    for (k = 0; k < 8 && blk != NULL; k++) {
+        u32 size = *(u32*)blk;
+        if (base_sp >= blk + 16 && base_sp < blk + size) {
+            u32* w = (u32*)(blk + 16);
+            if (sp > (u8*)w && sp <= base_sp) {  // only on this process's own stack
+                while ((u8*)w < sp) {
+                    *w++ = 0;
+                }
+            }
+            return;
+        }
+        blk = *(u8**)(blk + 0x0C);
+        if (blk == heap) {
+            break;
+        }
+    }
+}
+
 // What a process's setjmp-then-longjmp to the scheduler was: back to the scheduler until it resumes this process,
 // then on into PRC_END if the process was killed meanwhile.
 static void prc_wait(Process* process) {
+    if (prc_zero_dead_stack && process != NULL) {
+        prc_wipe_dead_stack(process);
+    }
     recomp_prc_yield();
     if (process->exec_mode == EXEC_PROCESS_DEAD) {
         PRC_END();

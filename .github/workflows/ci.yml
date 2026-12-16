@@ -2,6 +2,9 @@
 # checks out that game's main, puts lib/mario-party-engine at this commit and runs its own Windows and Linux builds
 # (everything but the ROM-generated sources, no link). A change that needs a game's change too goes red here until that
 # change is on the game's main.
+#
+# Netplay's core (src/netplay) builds on its own too, without a game: the netplay job builds it on Windows and Linux
+# and runs its loopback test, two copies over UDP on the runner.
 name: CI
 
 on:
@@ -25,3 +28,17 @@ jobs:
     uses: n64hub/mario-party-3-recomp/.github/workflows/ci.yml@main
     with:
       engine-ref: ${{ github.sha }}
+  netplay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/netplay --config Release
+      - name: Loopback test
+        run: ctest --test-dir build/netplay -C Release --output-on-failure
