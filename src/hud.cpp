@@ -537,7 +537,10 @@
 //   pieces, and as a player fell in a piranha plant's pit the lower piece scrolled 2 pixels a game frame while the upper
 //   one held. Each piece's move took half of the look-alikes, not most, and the move of about a strip's width that lays
 //   each strip on its neighbour in both pieces won, so in the frames between whole columns of the canopy slid most of
-//   their width, the dark behind them showing in their place (n64hub/mario-party-3-recomp#287).
+//   their width, the dark behind them showing in their place (n64hub/mario-party-3-recomp#287). A rectangle drawn in a
+//   scissor the scene set whose top is on that row or under it lies in the lower piece too, wherever its own top is:
+//   Mario Party 3's Picking Panic draws its lower piece's scene from above the split and lets the scissor cut it there,
+//   so its upper rows would otherwise be paired with the upper piece's.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -4731,14 +4734,15 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
 namespace {
     // A texture rectangle of a scene the game cuts at the screen's left and top edges, as a game frame drew it: the
     // texture it was drawn from (the last gDPSetTextureImage before it) and its tile, the texels at its lower right
-    // (10.5), which a cut at its upper left leaves as they were, its lower right (quarter pixels), and the texels it
-    // begins at uncut.
+    // (10.5), which a cut at its upper left leaves as they were, its lower right (quarter pixels), the texels it
+    // begins at uncut, and whether it was drawn in a split screen's lower piece.
     struct UncutRect {
         uint32_t image;
         uint32_t tile;
         int32_t end_s, end_t;
         int32_t lrx, lry;
         int32_t s0, t0;
+        bool lower;
     };
 
     // A scene (mp_hud_uncut_start and mp_hud_uncut_end): where its commands start, and its rectangles in the last
@@ -4943,16 +4947,22 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
     int count = (int)((end - start) / 8);
     steady_sizes(rdram, start, count);
     // The rectangles (gSPTextureRectangle: the command, then its texels and its steps in two halves) in order, each
-    // with the texture it was drawn from.
+    // with the texture it was drawn from and the top of the scissor it is drawn in (quarter pixels; 0 where the scene
+    // set none before it).
     std::vector<std::pair<int, uint32_t>> rects;
+    std::vector<int32_t> scissor_tops;
     uint32_t image = 0;
+    int32_t scissor_top = 0;
     for (int i = 0; i + 2 < count; i++) {
         uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
         if (op == 0xFD) {
             image = (uint32_t)MEM_W(i * 8 + 4, start);
+        } else if (op == 0xED) {
+            scissor_top = (int32_t)((uint32_t)MEM_W(i * 8, start) & 0xFFF);
         } else if ((op == 0xE4) && (((uint32_t)MEM_W(i * 8 + 8, start) >> 24) == 0xE1) &&
                    (((uint32_t)MEM_W(i * 8 + 16, start) >> 24) == 0xF1)) {
             rects.push_back({i, image});
+            scissor_tops.push_back(scissor_top);
             i += 2;
         }
     }
@@ -4962,7 +4972,8 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
     if (scene.lower > 0) {
         pieces.reserve(rects.size());
     }
-    for (const auto& [i, image] : rects) {
+    for (size_t r = 0; r < rects.size(); r++) {
+        const auto& [i, image] = rects[r];
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         uint32_t st = (uint32_t)MEM_W(i * 8 + 12, start);
@@ -4972,11 +4983,12 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         int32_t lrx = (int32_t)((w0 >> 12) & 0xFFF), lry = (int32_t)(w0 & 0xFFF);
         int32_t s = (int16_t)(st >> 16), t = (int16_t)(st & 0xFFFF);
         int32_t dsdx = (int16_t)(steps >> 16), dtdy = (int16_t)(steps & 0xFFFF);
-        if (scene.lower > 0) {
-            pieces.push_back({i, tile, uly >= scene.lower});
-        }
+        bool lower = (uly >= scene.lower) || (scissor_tops[r] >= scene.lower);
         // One that shows nothing (the game puts both its edges at 0) is left as it is.
         if ((lrx <= ulx) || (lry <= uly)) {
+            if (scene.lower > 0) {
+                pieces.push_back({i, tile, lower});
+            }
             continue;
         }
         int32_t step_s = uncut_step(dsdx), step_t = uncut_step(dtdy);
@@ -4984,12 +4996,10 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         int32_t end_t = t + (int32_t)(((int64_t)(lry - uly) * step_t) / 128);
         const bool cut_s = (ulx == 0) && (dsdx > 0);
         const bool cut_t = (uly == 0) && (dtdy > 0);
-        // Uncut it begins at the texels its own in the frame before began at, or at 0, and never past those it shows
-        // at 0. Its own: the nearest drawn from the same texture and tile with the same texels at its lower right,
-        // within a texel and the quarter pixels its corner was rounded to.
-        int32_t s0 = s, t0 = t;
-        if (cut_s || cut_t) {
-            const UncutRect* own = nullptr;
+        // Its own in the frame before: the nearest drawn from the same texture and tile with the same texels at its
+        // lower right, within a texel and the quarter pixels its corner was rounded to.
+        const UncutRect* own = nullptr;
+        if (cut_s || cut_t || (scene.lower > 0)) {
             int32_t nearest = INT32_MAX;
             const int32_t within_s = 32 + std::abs(step_s) / 64, within_t = 32 + std::abs(step_t) / 64;
             for (const UncutRect& other : scene.before) {
@@ -5003,6 +5013,19 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
                     own = &other;
                 }
             }
+        }
+        // One not in a scissor of the lower piece stays in the piece its own was in, so one whose top crosses the
+        // split between game frames keeps its texture and its pair (Vine With Me's winner's band: its strips' tops a
+        // row above the split, then two below).
+        if ((scene.lower > 0) && (own != nullptr) && (scissor_tops[r] < scene.lower)) {
+            lower = own->lower;
+        }
+        if (scene.lower > 0) {
+            pieces.push_back({i, tile, lower});
+        }
+        // Uncut it begins at the texels its own began at, or at 0, and never past those it shows at 0.
+        int32_t s0 = s, t0 = t;
+        if (cut_s || cut_t) {
             if (cut_s) {
                 s0 = std::min(s, (own != nullptr) ? own->s0 : 0);
             }
@@ -5010,7 +5033,7 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
                 t0 = std::min(t, (own != nullptr) ? own->t0 : 0);
             }
         }
-        drawn.push_back({image, tile, end_s, end_t, lrx, lry, s0, t0});
+        drawn.push_back({image, tile, end_s, end_t, lrx, lry, s0, t0, lower});
         // One that was not cut is left as the game drew it.
         if ((s0 == s) && (t0 == t)) {
             continue;
