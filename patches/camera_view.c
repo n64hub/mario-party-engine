@@ -148,6 +148,8 @@
 #define DEPTH_IMAGE 0x003D0800
 // The cameras whose last viewport is kept, to tell a cut from a pan.
 #define CAMERAS 16
+// The pieces of a frame a camera's last viewport is kept for each, in the order it draws them (cut).
+#define PIECES 4
 // A viewport moved further than this between two frames, in its quarter pixels, is a cut.
 #define CUT_X (64 * 4)
 #define CUT_Y (48 * 4)
@@ -159,7 +161,9 @@ f32 mp_aspect_ratio(void);
 static Mtx shifted_projections[SHIFTED];
 static Vp centred_viewports[SHIFTED];
 static s32 shifted_index;
-static Vp last_viewports[CAMERAS];
+static Vp last_viewports[CAMERAS][PIECES];
+// How many of its pieces each camera has drawn this frame so far (cut).
+static u8 pieces_drawn[CAMERAS];
 // The last scissor while it closes the border, as gEXSetScissor takes it: its left and right edges' origins, and its
 // edges (left, top, right, bottom) in pixels, the left and right from their origins.
 static s32 wiping;
@@ -195,15 +199,23 @@ static Vtx in_front = { { { 0, 0, -1 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
 // on the identity for its projection as for its model.
 static Vtx at_middle = { { { 0, 0, 0 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
 
-// Whether the viewport moved or zoomed further than a pan does since the camera's last frame.
+// Whether the viewport moved or zoomed further than a pan does since the camera's last frame: since the same piece's,
+// the camera's how-manyth projection of the frame it is. Mario Party 3's Picking Panic draws its screen's top and
+// bottom halves with one camera, and to the camera's last viewport alone each half's was the other's moved half the
+// screen, a cut every frame: as its intro zooms out from the tree, the halves' scenes were drawn at the game frame's
+// zoom in the first frame between the game's and held in the other three (n64hub/mario-party-3-recomp#387).
 static s32 cut(s32 camera, Vp* viewport) {
     Vp* last;
-    s32 dx, dy, scale, last_scale, jumped;
+    s32 dx, dy, scale, last_scale, jumped, piece;
 
     if ((camera < 0) || (camera >= CAMERAS)) {
         return FALSE;
     }
-    last = &last_viewports[camera];
+    piece = pieces_drawn[camera];
+    if (piece < PIECES - 1) {
+        pieces_drawn[camera]++;
+    }
+    last = &last_viewports[camera][piece];
     dx = viewport->vp.vtrans[0] - last->vp.vtrans[0];
     dy = viewport->vp.vtrans[1] - last->vp.vtrans[1];
     scale = viewport->vp.vscale[0];
@@ -609,8 +621,13 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
 }
 
 void camera_view_frame_end(void) {
+    s32 i;
+
     split_camera_before = split_camera;
     split_camera = -1;
+    for (i = 0; i < CAMERAS; i++) {
+        pieces_drawn[i] = 0;
+    }
 }
 
 // The game's picture (list) drawn with its x moved by x pixels, from the window's centre (camera_view_split_picture,
@@ -762,13 +779,18 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
         origin = G_EX_ORIGIN_CENTER;
         aspect = G_EX_ASPECT_STRETCH;
     }
-    // The viewport in the middle and what it was moved by in the projection: (x, y) at the viewport's middle plus its
-    // scale times the projection's (x, y) / w, the y down.
+    // The whole screen's viewport, and the camera's own in the projection: (x, y) at the viewport's middle plus its
+    // scale times the projection's (x, y) / w, the y down, as the piece of a 4:3 scene below. Its scale was left in the
+    // viewport, which RT64 doesn't interpolate, and a camera whose viewport grew stepped: Mario Party 3's Thwomp Pull
+    // zooms in on its winners by growing their piece's viewport past the screen's sides (n64hub/mario-party-3-recomp#387).
+    // On a viewport the screen's size it is as it was.
     else if (widened && (viewport->vp.vscale[0] != 0) && (viewport->vp.vscale[1] != 0)) {
         Vp* centred = &centred_viewports[shifted_index];
         Mtx* shifted = &shifted_projections[shifted_index];
-        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / viewport->vp.vscale[0];
-        f32 dy = -(f32)(viewport->vp.vtrans[1] - SCREEN_H * 2) / viewport->vp.vscale[1];
+        f32 sx = (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
+        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
+        f32 sy = (f32)viewport->vp.vscale[1] / (SCREEN_H * 2);
+        f32 dy = -(f32)(viewport->vp.vtrans[1] - SCREEN_H * 2) / (SCREEN_H * 2);
         f32 m[4][4];
         s32 i;
 
@@ -777,12 +799,14 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
             interpolate = G_EX_COMPONENT_SKIP;
         }
         *centred = *viewport;
+        centred->vp.vscale[0] = SCREEN_W * 2;
+        centred->vp.vscale[1] = SCREEN_H * 2;
         centred->vp.vtrans[0] = SCREEN_W * 2;
         centred->vp.vtrans[1] = SCREEN_H * 2;
         guMtxL2F(m, projection);
         for (i = 0; i < 4; i++) {
-            m[i][0] += dx * m[i][3];
-            m[i][1] += dy * m[i][3];
+            m[i][0] = m[i][0] * sx + dx * m[i][3];
+            m[i][1] = m[i][1] * sy + dy * m[i][3];
         }
         guMtxF2L(m, shifted);
         viewport = centred;
@@ -798,12 +822,13 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     // frame between the game's and stood still in the other three, against the piece's edges, its divider and the HUD
     // on it, which slide. Mario Party 3's Thwomp Pull slides the winners' piece over the screen at its end
     // (n64hub/mario-party-3-recomp#387): a still tree in it moved 8 or 9 of a 1280x720 window's pixels in the first
-    // frame of the four and none in the other three; now about 1 in each. (The zoom that follows, the piece's camera
-    // moving, still steps: not this.) A
-    // viewport as wide as the screen (each half of a screen split across) is moved in y alone, its aspect left to RT64
-    // (G_EX_ASPECT_AUTO) as before, which adjusts a projection's x for a viewport and scissor as wide as the screen:
-    // that is still so. One narrower, which it didn't adjust, is drawn at the aspect its projection has
-    // (G_EX_ASPECT_STRETCH). A viewport that jumped (cut) is a new shot, not interpolated.
+    // frame of the four and none in the other three; now about 1 in each. A viewport across the whole screen (each
+    // half of a screen split across) keeps its aspect to RT64 (G_EX_ASPECT_AUTO) as before, which adjusts a
+    // projection's x for a viewport and scissor as wide as the screen: that is still so. One narrower, which it didn't
+    // adjust, is drawn at the aspect its projection has (G_EX_ASPECT_STRETCH). One across the screen but wider than it
+    // is in the projection in x too: the zoom that follows the slide grows the winners' piece past the screen's sides,
+    // and its x, left in the viewport, stepped 3 to 5 of a 640x360 picture's pixels in the first frame of the four and
+    // none in the other three while its y slid. A viewport that jumped (cut) is a new shot, not interpolated.
     else if (!widened && (board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f)) &&
              (viewport->vp.vscale[0] > 0) && (viewport->vp.vscale[1] > 0) &&
              ((viewport->vp.vscale[0] != SCREEN_W * 2) || (viewport->vp.vtrans[0] != SCREEN_W * 2) ||
@@ -812,8 +837,8 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
         Mtx* moved = &shifted_projections[shifted_index];
         s32 across = (viewport->vp.vtrans[0] - viewport->vp.vscale[0] <= 0) &&
                      (viewport->vp.vtrans[0] + viewport->vp.vscale[0] >= SCREEN_W * 4);
-        f32 sx = across ? 1.0f : (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
-        f32 dx = across ? 0.0f : (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
+        f32 sx = (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
+        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
         f32 sy = (f32)viewport->vp.vscale[1] / (SCREEN_H * 2);
         f32 dy = (f32)(SCREEN_H * 2 - viewport->vp.vtrans[1]) / (SCREEN_H * 2);
         f32 m[4][4];
@@ -824,9 +849,9 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
             interpolate = G_EX_COMPONENT_SKIP;
         }
         *whole = *viewport;
+        whole->vp.vscale[0] = SCREEN_W * 2;
+        whole->vp.vtrans[0] = SCREEN_W * 2;
         if (!across) {
-            whole->vp.vscale[0] = SCREEN_W * 2;
-            whole->vp.vtrans[0] = SCREEN_W * 2;
             aspect = G_EX_ASPECT_STRETCH;
         }
         whole->vp.vscale[1] = SCREEN_H * 2;

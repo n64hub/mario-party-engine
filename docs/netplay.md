@@ -1,0 +1,187 @@
+# Online play
+
+## Joining without port forwarding
+
+Two players behind home routers reach each other with a hole punch (`src/netplay/punch.h`, `stun.h`, `udp.h`), written
+from scratch for this engine from the standard technique: RFC 5389 (STUN) for each side's public address, RFC 8445's
+connectivity checks for the punch itself. No other project's punch code was read or copied.
+
+1. **Gather.** Each player opens one UDP socket and asks STUN servers which public address and port it leaves its
+   router from. Two servers' answers tell whether the router keeps one port for every destination (most home routers:
+   the punch works) or gives each destination its own (a symmetric NAT: it cannot). The socket's LAN address is added,
+   for two players in the same home.
+2. **Swap.** The two exchange one line each, `mpp1 <nonce> <nat> <address:port>...`, through the room's mailbox. The
+   nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
+3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
+   through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
+   side is done when the other says it heard it; the socket is then connected to the address the peer's probes came
+   from and handed to the netplay core. The core passes each datagram to `punch_answer_late()` first, which answers a
+   probe from a peer still punching and tells the core to drop it.
+4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
+   the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
+   UPnP).
+
+### Outside services it talks to
+
+| Service | What for | What it sees |
+| --- | --- | --- |
+| `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
+| `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
+| `ntfy.sh` | the room's mailbox (the swap, step 2) | the room's messages, encrypted, and the player's IP address |
+
+Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected.
+
+### Testing it
+
+`tools/netplay/test_punch.sh` runs players behind emulated home routers: real Linux NAT (iptables MASQUERADE and
+conntrack) in network namespaces, with two STUN servers (`tools/netplay/stun_server.py`) on an emulated internet and
+`tools/netplay/punch_cli` as each player, a file standing in for the mailbox. It checks that a router takes nothing in
+unasked, that the punch gets through two port-keeping routers and carries 100 datagrams each way after, that two players
+behind one router find each other by LAN address, and that a symmetric router fails with the lobby's sentence naming
+it. It needs root where network namespaces work (a container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN`):
+
+```sh
+sudo tools/netplay/test_punch.sh      # from the engine's root
+```
+
+`punch_cli selftest` checks the STUN parsing against RFC 5769's sample response, the candidate line, and malformed
+input, with no network.
+
+## The core: lockstep, the desync checker, repair and restart
+
+`src/netplay/` (`netplay.h`, `session.cpp`, `digest.*`, `game_set.*`, `sha256.*`, `udp.*`) is the engine's netplay
+core. It is drwienerful's netplay for Mario Party 3 (`native/mp3_netplay`, GPL-3.0), written again as engine C++ for
+Windows and Linux and for every game the engine runs. The design, the facts bits, the noise list, repair, the dead-stack
+zeroing and the test tools are his; the credit lines in each file say which part came from where.
+
+### How a match runs
+
+- **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
+  sends its local pads and facts for frame `t + delay`. The host makes agreed frame `f` once every seat has sent it:
+  each game port takes the pads of the seat and controller `MPNET_PORTS` maps to it (a port no one has reads as "no
+  controller"), and the facts are OR'd. Every copy then plays the same agreed frame. The first `delay` frames have no
+  pads.
+- **Never a timer between a pad and the wire.** A pad goes out the moment the game's flush makes it. Every packet
+  carries every frame the other side has not confirmed yet (as many as fit in 1400 bytes), so a lost packet costs
+  nothing the next one does not carry; resends go every 10 ms while something is unconfirmed. A copy waiting for a late
+  frame waits in 2 ms steps.
+- **The input delay** is `MPNET_DELAY` frames, or, at 0, set from ping: the 90th percentile of 25 round trips at
+  connect, `clamp(((ms + 15) * 3 + 99) / 100, 2, 20)`. It lives in one place in the session (`State::delay`, used by
+  `frame()`, the start frames and `reset_lockstep()`), so changing it at an agreed frame later is a local change.
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (1), `u8` type, `u8` seat,
+  `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
+  with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
+  the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the
+  start, a restart) go as blobs in 1024-byte chunks, eight in flight.
+- **Giving up.** With nothing from a peer for 60 s (three times that while connecting and in the first 60 frames,
+  `MPNET_GIVE_UP` to change it) the match ends; so does a `BYE` when a player leaves. The game plays on alone.
+
+### The game check at connect
+
+Each copy describes itself as a list of items (`game_set.h`): the program (its version and the SHA-256 of the
+executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), the
+settings two copies must share to stay in step, and the play options. A guest whose program, ROM, mods or settings
+differ from the host's is refused, and both sides are told what differs, one line each ("Player 2 has a different ROM
+from the host's", "Player 2 lacks the mod ..."). Play options are never a reason to refuse: the host's apply for the
+match (Board Movement, Map Scrolling, Character Models, Input Lag, whatever the game lists).
+
+### Saves over the network
+
+The host sends its save with the start. Every copy, the host too, then plays the match on `saves/<game id>/online.bin`,
+a copy of the host's save, so no one's own save is touched and every copy starts from the same one. The connect, and so
+the save, has to happen before the game reads its save; each game places that.
+
+### The desync checker
+
+Each agreed frame every copy hashes RDRAM in 256 buckets of 32 KB (8 MB; a 4 MB game uses the first 128), with the
+game's noise list blanked first: the ranges that differ between copies without the game going out of step (a copy's own
+pad buffers, the audio thread's state, the stack the scheduler leaves behind). Every range in a noise list has its
+reason beside it. A range with `when=<bit>` is noise only on frames the game sets that bit of its noise mask (a buffer that is only
+scratch in one scene). A game can also add ranges each frame (`dynamic_noise`), for things like a heap block that
+moves. The
+digests go to the host with the pads; a copy whose differ from the host's is out of step. It hashes whichever RDRAM is
+live, so a build with several games in it needs no second checker.
+
+On the first difference each copy writes its RDRAM to `MPNET_LOG/autopsy-f<frame>-seat<N>.bin` (with `MPNET_SNAPS=<n>`
+the copy keeps the last `n` frames of RDRAM, so the dump is the very frame the difference arose in, not a few later).
+`tools/netplay/` compares two dumps by area and names the noise ranges they fall in.
+
+### Repair, then restart
+
+A difference is repaired before anyone sees it, when it is small:
+
+1. Host and guest pick a frame a little ahead (`agreed + min(2 * delay + 6, 120) + 15`), both stop there and snapshot
+   RDRAM with the noise blanked.
+2. The guest sends its 256 area hashes; the host answers which areas differ (more than 100: too many, go to step 5).
+3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
+   into its RDRAM outside the noise ranges.
+4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.
+5. When repair fails, takes over 20 s, or the tries run out, the host starts everyone again from the last turn's save:
+   `turn_save()` on the host, sent as a blob, `restart()` on every copy, and lockstep starts over at the next
+   generation. At most three restarts a match; after that, or when the game has no turn save, the match ends.
+
+`MPNET_NO_REPAIR=1` skips straight to the restart.
+
+### Recording and replay (a test tool)
+
+`MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 1, seat, seats, delay, the game's id),
+then per frame `u32` frame, the 13 agreed input words and the `u64` digest; `u32 0xFFFFFFFF` marks a restart.
+`MPNET_REPLAY=<file>` plays a recording back alone and reports the first frame whose digest is not the recorded one.
+
+### Running it
+
+Nothing in a release starts netplay: no game calls it yet, and with no `MPNET_*` variable set the native does nothing.
+For a test, set these before the game starts:
+
+| Variable | Meaning |
+| --- | --- |
+| `MPNET_HOST=<port>` | host on this UDP port |
+| `MPNET_JOIN=<host:port>` | join a host |
+| `MPNET_REPLAY=<file>` | play a recording back |
+| `MPNET_SEATS` | players the host waits for (2 to 4, default 2) |
+| `MPNET_PORT` | a guest's own UDP port (default: any) |
+| `MPNET_SEAT` | the seat a guest asks for (default: the next free one) |
+| `MPNET_PORTS` | which seat and controller each game port takes, `seat.controller` or `-`, e.g. `0.0,1.0,-,-` |
+| `MPNET_DELAY` | input delay in frames, 0 (default) from ping |
+| `MPNET_KEY` | the match's key; copies with another are not heard |
+| `MPNET_LOG=<dir>` | `netplay-seat<N>.txt` and the RDRAM dumps go here |
+| `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses, `#` comments) |
+| `MPNET_RECORD=<file>` | record the match |
+| `MPNET_DUMP_AT=<frame>` | dump RDRAM at that frame too |
+| `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
+| `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
+| `MPNET_NO_REPAIR=1` | restart instead of repairing |
+| `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
+
+### Hooking a game in
+
+A game fills `mp_netplay::hooks()` (`src/netplay/engine_native.h`) before its first frame: its noise list, its play
+options and how to apply them, the settings that must match, its turn save and restart, a held screen while waiting,
+and a message box. The engine fills in the rest of `netplay::Game` itself: the game's id and RDRAM, the program, ROM
+and mods for the game check, and the save every copy plays on.
+
+The game's own patch calls the native `mp_netplay_flush(io)` from its once-a-frame pad flush, and lists it in the
+game's `syms.ld` (an engine patch must not call a new native, or every game that has not listed it fails to build):
+`io` holds this frame's facts, two reads and an error word per controller; the native swaps in the agreed frame by game
+port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged.
+
+When it returns non-zero the patch also sets `prc_zero_dead_stack = 1` (`patches/process.c`): a process that yields
+then zeroes the stack below its stack pointer. The bytes left there from deeper calls differ between copies (a
+different path to the same state leaves different garbage) and would read as a difference; zeroed, they cannot. It is
+0 by default, so a game not in a match is unchanged.
+
+### Testing the core
+
+`src/netplay/CMakeLists.txt` builds the core alone and `netplay_loopback`: two copies on one PC over `127.0.0.1` with a
+fake RDRAM, no game. It checks that pads arrive by port, that the delay is set from ping, that a match survives 20%
+packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
+difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
+and that a recording replays with no difference. Engine CI builds and runs it on Linux and Windows.
+
+```sh
+cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
+cmake --build build/netplay
+build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay
+```
+
+Testing a real game, two copies side by side, is the job of the harness and the tools in `tools/netplay/`.

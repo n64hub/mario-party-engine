@@ -9,7 +9,9 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
+#endif
 using sock_t = SOCKET;
 static const intptr_t kNoSocket = (intptr_t)INVALID_SOCKET;
 static void close_native(intptr_t fd) { closesocket((SOCKET)fd); }
@@ -170,7 +172,11 @@ int UdpSocket::recv_from(void* buf, size_t cap, Addr& from, int timeout_ms) {
     if (n < 0) {
 #ifdef _WIN32
         int e = WSAGetLastError();
-        if (e == WSAECONNRESET || e == WSAEMSGSIZE || e == WSAEWOULDBLOCK) return e == WSAEMSGSIZE ? (int)cap : 0;
+        if (e == WSAEMSGSIZE) { // cut to cap, as POSIX does; the sender is filled in all the same
+            from = from_sockaddr(sa);
+            return (int)cap;
+        }
+        if (e == WSAECONNRESET || e == WSAEWOULDBLOCK) return 0;
 #else
         if (errno == ECONNREFUSED || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
 #endif

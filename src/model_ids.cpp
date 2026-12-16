@@ -36,6 +36,10 @@
 //   step goes on to: its own last one where that holds, another slot's where it took that one's place, and one no slot
 //   had (a generation on) where its own was taken or it leapt away. Of the segments of a run of the minigame at 120 Hz,
 //   203 (v0.2.59) and 252 (v0.2.62) were paired with one a tenth of the screen's width away or more, and none since.
+//   Where it was the frame before counts as its way too, as for a copy's number: a slot that took another's model
+//   took its step from the other's part, as long as they lie apart, and Mario Party 3's Awful Tower, its blocks
+//   falling side by side a slot each, had two of them trade models every game frame for half a second, one of them
+//   paired with nothing (n64hub/mario-party-3-recomp#387).
 //   A slot leapt away where its first part lies off its way by a twentieth of its distance from the eye more than its
 //   step of the frame before was long, and only where that part had a step. Mario Party 1's Desert Dash, a team over
 //   the finish line, swings its camera round the line, the sand's near parts moving up to three tenths of their
@@ -1527,8 +1531,15 @@ namespace {
     Held held[CAMERAS][SLOTS];
 
     // How far a part lies from where the nearest copy of it (part_id, with no copy's number) drawn in the frame before
-    // goes on to by its step, a share of its distance from the eye, or -1 where it wasn't drawn then; and, where asked,
-    // that copy's step as a share of the same, or -1 where it had none (it was first drawn in the frame before).
+    // goes on to by its step, or from where that copy was, whichever is nearer (as copy_number weighs a copy), a share of
+    // its distance from the eye, or -1 where it wasn't drawn then; and, where asked, that copy's step as a share of the
+    // same, or -1 where it had none (it was first drawn in the frame before). A copy's step is taken from the copy it
+    // went on from, which for a slot that took another's model (followed_id) is that other slot's part, a step as long
+    // as they lie apart: Mario Party 3's Awful Tower drops its blocks into the tower side by side, a slot each, 150
+    // units apart at 12000 from the eye, within COPY_NEAR of each other. Once one took its neighbour's model, its own
+    // lay a step that long off its way the next frame and it took its neighbour's again, the neighbour a new one, game
+    // frame after game frame, so the neighbour was paired with nothing and stepped at the game's frame rate for half a
+    // second (n64hub/mario-party-3-recomp#387). From where it was, it lies its own fall of the frame before off.
     float off_its_way(uint32_t part_id, const float origin[3], int32_t frame, float* stride = nullptr) {
         if (stride != nullptr) {
             *stride = -1.0f;
@@ -1546,13 +1557,15 @@ namespace {
             }
             bool stepped = (c.stepped & (1u << i)) != 0;
             float d = 0.0f;
+            float still = 0.0f;
             float s = 0.0f;
             for (int k = 0; k < 3; k++) {
                 float to = c.now[i].origin[k] + (stepped ? c.now[i].step[k] : 0.0f);
                 d += (origin[k] - to) * (origin[k] - to);
+                still += (origin[k] - c.now[i].origin[k]) * (origin[k] - c.now[i].origin[k]);
                 s += c.now[i].step[k] * c.now[i].step[k];
             }
-            d = std::sqrt(d) / std::fmax(reach, 1e-6f);
+            d = std::sqrt(std::fmin(d, still)) / std::fmax(reach, 1e-6f);
             if (std::isfinite(d) && ((nearest < 0.0f) || (d < nearest))) {
                 nearest = d;
                 if (stride != nullptr) {

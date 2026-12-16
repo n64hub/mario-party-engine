@@ -369,11 +369,13 @@ struct Session::State {
             early.push_back(text);  // a guest before the host gives it its seat: the file is named by it
             return;
         }
+        char who[24] = "[netplay]";  // a guest has no seat before the host gives it one
+        if (seat >= 0 && seat < MAX_SEATS) std::snprintf(who, sizeof who, "[netplay seat %d]", seat);
         for (auto& line : early) {
-            std::fprintf(to, "[netplay seat %d] %s\n", seat, line.c_str());
+            std::fprintf(to, "%s %s\n", who, line.c_str());
         }
         early.clear();
-        std::fprintf(to, "[netplay seat %d] %s\n", seat, text);
+        std::fprintf(to, "%s %s\n", who, text);
         std::fflush(to);
     }
 
