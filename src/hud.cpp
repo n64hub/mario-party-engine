@@ -4062,13 +4062,18 @@ extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
 
 extern "C" void mp_hud_picture_end(uint8_t* rdram, gpr gfx) {
     // Joined, and unpaired from the frame before where its strips lie otherwise against each other, as a sprite's
-    // picture behind the scene is, by its first texture image.
+    // picture behind the scene is, by its first texture image. One zoomed with the scene is joined as a zoomed sprite
+    // is, not laid: a laid picture growing or shrinking has each strip the game cut at x 0 drawn uncut as RT64's
+    // extended rectangle (uncut_left), which zoom_to_sides doesn't read, and with every strip of it so, it zoomed none
+    // and the picture was stretched as a backdrop is (below) for the frames it grew: Mario Party 2's Balloon Burst's platforms
+    // and pumps flipped to their 4:3 picture stretched over the window, the scene's 3D off them, as it started and for
+    // a few frames mid-game (n64hub/mario-party-2-recomp#317).
     gpr start = own_start;
     own_start = 0;
     gpr end = (int32_t)MEM_W(0, gfx);
     for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
         if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
-            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, true, false, true);
+            join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, !own_zoomed, false, true);
             break;
         }
     }
