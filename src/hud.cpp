@@ -449,9 +449,12 @@
 // - recomp_hud_sprite_zoom, from a game's patch that zooms the picture behind a scene about the screen's centre until
 //   it reaches the window's sides, with a sprite drawn over that picture and the same zoom (1 or less for none): each
 //   time it is drawn, its texture rectangles are zoomed as zoom_to_sides zooms a picture's (below), under a scissor out
-//   to the window's sides, a scissor of the screen's whole width the game sets for it widened to the window's, and
-//   nothing else this file does to a sprite is done to it. It holds until it is called again; mp_hud_reset forgets it,
-//   as does a call with a sprite of 0. Mario Party's party ending on Wario's Battle Canyon draws the stage as five
+//   to the window's sides, a scissor of the screen's whole width the game sets for it widened to the window's, its
+//   strips joined first as every sprite's are (above), and nothing else this file does to a sprite is done to it.
+//   Unjoined, with Texture Filtering at Original, Mario Party 2's Looney Lumberjacks' river bank, zoomed to the
+//   window's sides and grown by the game for the winners' close-up, had a hard line across the window at every join,
+//   its ferns cut and shifted at each (#316 in that game). It holds until it is called again; mp_hud_reset forgets
+//   it, as does a call with a sprite of 0. Mario Party's party ending on Wario's Battle Canyon draws the stage as five
 //   opaque sprites over its map, which is zoomed to the window's sides (patches/background.c in that game): unzoomed,
 //   they stood as a stepped 4:3 box of the same sky and canyon at a smaller size, with hard seams around it.
 // - recomp_hud_scene_zoom, from a game's patch as a scene starts whose 4:3 picture and 3D it zooms together about the
@@ -4363,6 +4366,9 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_zoom > 1.0f) {
+        // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
+        // still meet.
+        join_strips(rdram, gfx, sprite_start, sprite_drawn);
         zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
         sprite_zoom = 0.0f;
         sprite_open_gfx = 0;
