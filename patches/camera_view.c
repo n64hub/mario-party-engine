@@ -400,14 +400,27 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
     }
-    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): the view inside 4:3 still, its edges from
-    // the window's centre. Mario Party's Tipsy Tourney's four views spilled their boxes over the clouds at 4:3's sides.
+    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): an edge at the screen's side at the
+    // window's (an origin there), any other from the window's centre, as far from it as from the screen's middle.
+    // Mario Party's Tipsy Tourney's four quarters, each from a side of the screen (0 to 156, and 164 to 320 or 324), all
+    // had their edges from the centre, which RT64 draws as 4:3's pixels only in a pass it fits to 4:3 and stretched to
+    // the window in any other: at FINISH, its cameras zoomed in on the boxes, Mario's view, the one so fitted, was cut at
+    // 4:3's left edge with the clouds past it, while the other three went on to the window's sides.
     if (board_back_sides_filled() && (left < right)) {
+        u16 sides[2] = { G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER };
+        s32 xs[2] = { left - SCREEN_W / 2, right - SCREEN_W / 2 };
+
+        if (left == 0) {
+            sides[0] = G_EX_ORIGIN_LEFT;
+            xs[0] = 0;
+        }
+        if (right >= SCREEN_LAST) {
+            sides[1] = G_EX_ORIGIN_RIGHT;
+            xs[1] = 0;
+        }
         gEXEnable((*gfx)++);
-        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, top,
-                      right - SCREEN_W / 2, bottom);
-        keep_wipe(left, top, right, bottom, G_EX_ORIGIN_CENTER, left - SCREEN_W / 2, G_EX_ORIGIN_CENTER,
-                  right - SCREEN_W / 2, top, bottom);
+        gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, sides[0], sides[1], xs[0], top, xs[1], bottom);
+        keep_wipe(left, top, right, bottom, sides[0], xs[0], sides[1], xs[1], top, bottom);
         return;
     }
     gDPSetScissor((*gfx)++, G_SC_NON_INTERLACE, left, top, right, bottom);
