@@ -537,7 +537,10 @@
 //   pieces, and as a player fell in a piranha plant's pit the lower piece scrolled 2 pixels a game frame while the upper
 //   one held. Each piece's move took half of the look-alikes, not most, and the move of about a strip's width that lays
 //   each strip on its neighbour in both pieces won, so in the frames between whole columns of the canopy slid most of
-//   their width, the dark behind them showing in their place (n64hub/mario-party-3-recomp#287).
+//   their width, the dark behind them showing in their place (n64hub/mario-party-3-recomp#287). A rectangle drawn in a
+//   scissor the scene set whose top is on that row or under it lies in the lower piece too, wherever its own top is:
+//   Mario Party 3's Picking Panic draws its lower piece's scene from above the split and lets the scissor cut it there,
+//   so its upper rows would otherwise be paired with the upper piece's.
 // - mp_hud_sprite_unpair_moved, from a game's hook just before it calls mp_hud_sprite_start, for a scene of many
 //   sprites that look alike moving together: the sprite is paired only with itself. RT64 pairs a texture rectangle
 //   with the frame before's nearest of the same look, so a sprite that moved paired with a look-alike that stood
@@ -4943,16 +4946,22 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
     int count = (int)((end - start) / 8);
     steady_sizes(rdram, start, count);
     // The rectangles (gSPTextureRectangle: the command, then its texels and its steps in two halves) in order, each
-    // with the texture it was drawn from.
+    // with the texture it was drawn from and the top of the scissor it is drawn in (quarter pixels; 0 where the scene
+    // set none before it).
     std::vector<std::pair<int, uint32_t>> rects;
+    std::vector<int32_t> scissor_tops;
     uint32_t image = 0;
+    int32_t scissor_top = 0;
     for (int i = 0; i + 2 < count; i++) {
         uint32_t op = (uint32_t)MEM_W(i * 8, start) >> 24;
         if (op == 0xFD) {
             image = (uint32_t)MEM_W(i * 8 + 4, start);
+        } else if (op == 0xED) {
+            scissor_top = (int32_t)((uint32_t)MEM_W(i * 8, start) & 0xFFF);
         } else if ((op == 0xE4) && (((uint32_t)MEM_W(i * 8 + 8, start) >> 24) == 0xE1) &&
                    (((uint32_t)MEM_W(i * 8 + 16, start) >> 24) == 0xF1)) {
             rects.push_back({i, image});
+            scissor_tops.push_back(scissor_top);
             i += 2;
         }
     }
@@ -4962,7 +4971,8 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
     if (scene.lower > 0) {
         pieces.reserve(rects.size());
     }
-    for (const auto& [i, image] : rects) {
+    for (size_t r = 0; r < rects.size(); r++) {
+        const auto& [i, image] = rects[r];
         uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
         uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
         uint32_t st = (uint32_t)MEM_W(i * 8 + 12, start);
@@ -4973,7 +4983,7 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         int32_t s = (int16_t)(st >> 16), t = (int16_t)(st & 0xFFFF);
         int32_t dsdx = (int16_t)(steps >> 16), dtdy = (int16_t)(steps & 0xFFFF);
         if (scene.lower > 0) {
-            pieces.push_back({i, tile, uly >= scene.lower});
+            pieces.push_back({i, tile, (uly >= scene.lower) || (scissor_tops[r] >= scene.lower)});
         }
         // One that shows nothing (the game puts both its edges at 0) is left as it is.
         if ((lrx <= ulx) || (lry <= uly)) {
