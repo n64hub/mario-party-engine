@@ -4,7 +4,9 @@
 # change is on the game's main.
 #
 # Netplay's core (src/netplay) builds on its own too, without a game: the netplay job builds it on Windows and Linux
-# and runs its loopback test, two copies over UDP on the runner.
+# and runs its loopback test, two copies over UDP on the runner. Then the harness's emulated players (tools/netplay/
+# emu.py): 2, 3 and 4 copies of the core over the network emulator (relay.py) on clean, bad and awful networks, a player
+# dropping and one behind a router, each run judged on sync and on lag (lag_limits.json).
 name: CI
 
 on:
@@ -42,3 +44,19 @@ jobs:
           cmake --build build/netplay --config Release
       - name: Loopback test
         run: ctest --test-dir build/netplay -C Release --output-on-failure
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Network emulator test
+        run: python -I tools/netplay/test_relay.py
+      - name: Lag numbers test
+        run: python -I tools/netplay/test_lag.py
+      - name: Emulated players
+        run: python -I tools/netplay/emu.py --emu build/netplay --suite ci --out build/emu-runs
+      - name: Keep a failed run's logs and dumps
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emu-runs-${{ matrix.os }}
+          path: build/emu-runs
+          retention-days: 7
