@@ -401,12 +401,33 @@ void test_replay(const std::string& logs) {
     r.run();
     CHECK(r.connected, "replay: %s", r.error.c_str());
     CHECK(r.agreed.size() == 150, "replayed %zu frames", r.agreed.size());
+    CHECK(r.save_used == h.save_used && !r.save_used.empty(), "the replay didn't start from the match's save");
     CHECK(r.stats.mismatches == 0, "the replay differs from the recording at frame %u", r.stats.first_difference);
     bool same = r.agreed.size() <= h.agreed.size();
     for (size_t t = 0; same && t < r.agreed.size(); t++) {
         same = r.agreed[t] == h.agreed[t];
     }
     CHECK(same, "the replay's frames aren't the match's");
+}
+
+// The noise list's lines: the reason after the addresses, or as a comment; a range with no reason is refused.
+void test_noise_list() {
+    std::vector<NoiseRange> out;
+    std::string error;
+    bool ok = parse_noise("# a list\n80100000 80100100 pad buffer\n0x80200000 0x80200010  # audio state\n"
+                          "80300000 80300004 when=3 only in a minigame\n\n",
+                          out, error);
+    CHECK(ok && out.size() == 3, "%s (%zu ranges)", error.c_str(), out.size());
+    if (ok && out.size() == 3) {
+        CHECK(out[0].range.start == 0x100000 && out[0].range.end == 0x100100 && out[0].reason == "pad buffer",
+              "line 1: %x-%x '%s'", out[0].range.start, out[0].range.end, out[0].reason.c_str());
+        CHECK(out[1].reason == "audio state", "line 2's reason is '%s'", out[1].reason.c_str());
+        CHECK(out[2].when == 3 && out[2].reason == "only in a minigame", "line 3: when %d '%s'", out[2].when,
+              out[2].reason.c_str());
+    }
+    out.clear();
+    CHECK(!parse_noise("80100000 80100100\n", out, error), "a range with no reason was taken");
+    CHECK(!parse_noise("80100100 80100000 backwards\n", out, error), "a backwards range was taken");
 }
 
 }  // namespace
@@ -426,6 +447,7 @@ int main(int argc, char** argv) {
         {"restart", test_restart},
         {"refused", test_refused},
         {"replay", [&] { test_replay(logs); }},
+        {"noise", test_noise_list},
     };
     std::filesystem::create_directories(logs + "/repair");
     for (auto& t : tests) {

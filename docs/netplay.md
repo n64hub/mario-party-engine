@@ -126,7 +126,9 @@ A difference is repaired before anyone sees it, when it is small:
 
 `MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 1, seat, seats, delay, the game's id),
 then per frame `u32` frame, the 13 agreed input words and the `u64` digest; `u32 0xFFFFFFFF` marks a restart.
-`MPNET_REPLAY=<file>` plays a recording back alone and reports the first frame whose digest is not the recorded one.
+The save the match started from goes beside it as `<file>.save`. `MPNET_REPLAY=<file>` plays a recording back alone,
+on that save, and reports the first frame whose digest is not the recorded one. The host's play options are not in the
+recording: replay with the same ones.
 
 ### Running it
 
@@ -145,7 +147,7 @@ For a test, set these before the game starts:
 | `MPNET_DELAY` | input delay in frames, 0 (default) from ping |
 | `MPNET_KEY` | the match's key; copies with another are not heard |
 | `MPNET_LOG=<dir>` | `netplay-seat<N>.txt` and the RDRAM dumps go here |
-| `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses, `#` comments) |
+| `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses; the reason may be a `# comment`) |
 | `MPNET_RECORD=<file>` | record the match |
 | `MPNET_DUMP_AT=<frame>` | dump RDRAM at that frame too |
 | `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
@@ -176,12 +178,12 @@ different path to the same state leaves different garbage) and would read as a d
 fake RDRAM, no game. It checks that pads arrive by port, that the delay is set from ping, that a match survives 20%
 packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
-and that a recording replays with no difference. Engine CI builds and runs it on Linux and Windows.
+that a recording replays with no difference from the match's save, and that a noise list reads its reasons. Engine CI builds and runs it on Linux and Windows.
 
 ```sh
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
-build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay
+build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay noise
 ```
 
 Testing a real game, two copies side by side, is the job of the harness and the tools in `tools/netplay/`.

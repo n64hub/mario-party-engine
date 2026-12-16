@@ -26,6 +26,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 namespace netplay {
 
@@ -339,6 +340,7 @@ struct Session::State {
     uint32_t end_code = END_NONE;
     // recording / replay
     FILE* rec = nullptr;
+    std::vector<uint8_t> match_save;  // the save the match started from (the host's), for the recording
     FILE* play = nullptr;
     bool replay_diff = false;
 
@@ -593,6 +595,7 @@ struct Session::State {
             b.insert(b.end(), save.begin(), save.end());
             peers[s].start_out.start(BLOB_START, 1, std::move(b));
         }
+        match_save = save;
         if (game.use_save && game.save) {
             game.use_save(save);  // the host plays on online.bin too, so its own save is untouched by the match
         }
@@ -715,8 +718,9 @@ struct Session::State {
         if (game.apply_options && !options.empty()) {
             game.apply_options(options);
         }
+        match_save.assign(save, save + n);
         if (game.use_save && game.save) {
-            game.use_save(std::vector<uint8_t>(save, save + n));
+            game.use_save(match_save);
         }
         begin_match();
         return true;
@@ -736,6 +740,11 @@ struct Session::State {
                 w.u32(delay);
                 w.text(game.id);
                 std::fwrite(w.buf, 1, w.n, rec);
+                // The save the match started from, beside it: a replay of a real game starts from it too.
+                if (FILE* f = match_save.empty() ? nullptr : std::fopen((cfg.record + ".save").c_str(), "wb")) {
+                    std::fwrite(match_save.data(), 1, match_save.size(), f);
+                    std::fclose(f);
+                }
             }
         }
     }
@@ -1875,6 +1884,12 @@ struct Session::State {
             return false;
         }
         seat = rec_seat;
+        std::ifstream saved(cfg.replay + ".save", std::ios::binary);
+        if (saved && game.use_save && game.save) {
+            std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+            say("the match's save: %zu bytes", bytes.size());
+            game.use_save(bytes);
+        }
         say("replaying %s (%s, seat %d of %d, input delay %u)", cfg.replay.c_str(), id.c_str(), rec_seat, seats, delay);
         started = true;
         return true;

@@ -57,7 +57,9 @@ bool parse_noise(const std::string& text, std::vector<NoiseRange>& out, std::str
     while (std::getline(in, line)) {
         number++;
         size_t hash = line.find('#');
+        std::string comment;  // the reason, when a list gives it as a comment ("<start> <end>  # why")
         if (hash != std::string::npos) {
+            comment = line.substr(hash + 1);
             line.resize(hash);
         }
         std::istringstream words(line);
@@ -96,6 +98,12 @@ bool parse_noise(const std::string& text, std::vector<NoiseRange>& out, std::str
                 continue;
             }
             reason += reason.empty() ? word : " " + word;
+        }
+        if (reason.empty()) {
+            std::istringstream c(comment);
+            while (c >> word) {
+                reason += reason.empty() ? word : " " + word;
+            }
         }
         if (reason.empty()) {
             return fail("every range says why it is noise (the reason after the addresses)");
