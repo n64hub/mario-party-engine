@@ -177,6 +177,11 @@ static s32 span_edges[2];
 // Whether the last camera's scissor is a widened camera's, whose 3D RT64 may draw only past 4:3
 // (camera_view_span_after).
 static s32 marking;
+// The camera of the latest projection set (camera_view_projection), the camera of the frame's latest piece of a split
+// screen (camera_view_split_scissor), and the frame before's (camera_view_frame_end); -1 for none.
+static s32 projection_camera = -1;
+static s32 split_camera = -1;
+static s32 split_camera_before = -1;
 // The triangle of no area under a sideways wipe's open border: its one corner in front of the camera, on the identity.
 static Mtx identity = { { { 0x00010000, 0, 0x00000001, 0 }, { 0, 0x00010000, 0, 0x00000001 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } } };
 static Vtx in_front = { { { 0, 0, -1 }, 0, { 0, 0 }, { 0, 0, 0, 0 } } };
@@ -553,7 +558,18 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         return;
     }
     times = split_times();
-    fitted = split_fitted_pass(left, top, right, bottom);
+    // A piece whose shape does not fit its pass is fitted after all where it is the frame's last, with the HUD the game
+    // draws after it in its pass, the whole screen's width (split_fitted_pass), taken as the piece of the camera the
+    // frame before drew last: a pass's fit is known only once the frame is drawn, and by then the list with the piece's
+    // scissor in it has gone to the RSP, sent before the HUD's tasks. A camera's scissor is set more than once in a
+    // frame (Mario Party 3 sets it in the list each of its models calls, then in the frame's), so the last piece is its
+    // camera's and not the last scissor set. Mario Party 3's Aces High grows the winner's quarter to the whole screen,
+    // the others shrinking to strips beside and under it, and at 32:9 under the HUD placement 16:9 the bottom right one,
+    // 28 to 320 by 206 to 240 and drawn last, had its edges as origins, at the HUD's: its cloud floor ran from x 160 to
+    // 427 of 569, the clear colour past it to the window's side.
+    split_camera = projection_camera;
+    fitted = split_fitted_pass(left, top, right, bottom) ||
+             ((split_camera >= 0) && (split_camera == split_camera_before));
     left_origin = split_edge(left, times);
     right_origin = split_edge(right, times);
     // An edge inside the screen keeps its origin, which a fitted pass draws only a fraction of a pixel nearer the centre
@@ -590,6 +606,11 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     gEXEnable((*gfx)++);
     gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, top, right_x, bottom);
     keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
+}
+
+void camera_view_frame_end(void) {
+    split_camera_before = split_camera;
+    split_camera = -1;
 }
 
 // The game's picture (list) drawn with its x moved by x pixels, from the window's centre (camera_view_split_picture,
@@ -690,6 +711,7 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     // one camera and not another, it could draw the one halfway to the other's: in Mario Party's Mario's Rainbow Castle,
     // as the camera leaves the host's box for the castle's tower, a frame between the game's drew Toad, the host in the
     // screen's corner, halfway to the board camera's projection, several times his size in the screen's middle.
+    projection_camera = ((camera >= 0) && (camera < CAMERAS)) ? camera : -1;
     if ((camera >= 0) && (camera < CAMERAS)) {
         id = CAMERA_PROJECTION_ID + (u32)camera;
         interpolate = G_EX_COMPONENT_INTERPOLATE;

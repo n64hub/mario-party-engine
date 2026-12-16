@@ -1,6 +1,7 @@
 #include "patches.h"
 #include "rt64_extended_gbi.h"
 #include "engine_names.h"
+#include "camera_view.h"
 
 // A game's frame goes to the RSP as a series of tasks, one for each message the game sends its swap-chain thread
 // (GFX_TASK_SEND), and the model walk ends a task and sends it each time the next model is drawn with another
@@ -68,6 +69,10 @@ RECOMP_PATCH u8 GFX_TASK_SEND(Gfx* list, u16 ucode, s32 flags, OSMesgQueue* ran,
     task.ran = ran;
     task.ran_mesg = ran_mesg;
 
+    // The frame's last task ends the frame for camera_view.c (camera_view_frame_end).
+    if (flags & 1) {
+        camera_view_frame_end();
+    }
     if (holding) {
         Gfx* end = list - 2;
 
