@@ -35,7 +35,7 @@
 
 #include "digest.h"
 #include "game_set.h"
-#include "net_socket.h"
+#include "udp.h"
 
 namespace netplay {
 
@@ -89,7 +89,7 @@ enum class Role { Off, Host, Join, Replay };
 struct Config {
     Role role = Role::Off;
     uint16_t port = 0;       // host: the port to listen on; guest: its own (0: any)
-    Address host;            // guest: the host's address
+    Addr host;               // guest: the host's address
     int want_seat = 0;       // guest: the seat it asks for (0: the next free one)
     int seats = 2;           // host: copies in the match, the host's included
     int delay = 0;           // input delay in frames (0: from the worst ping)
@@ -128,6 +128,9 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
+    // Before connect: plays over this socket rather than opening one on config.port (a punched one, connected to the
+    // host: punch.h). Every datagram goes to drop first, and is dropped when it says so (punch_answer_late).
+    void use_socket(UdpSocket socket, std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop = {});
     // Connects: the host waits for every seat, a guest for the host; the game sets are compared, the delay picked,
     // the host's options and save taken up. Blocks (calling hold_screen). False with error() when refused or no one
     // answered.
@@ -146,8 +149,10 @@ public:
     const Stats& stats() const;
     // The lines of the last refusal (what differed).
     const std::vector<std::string>& refusal() const;
-    // The port each game port's player is on (-1: none) and their controller.
+    // The seat whose player has game port `port` (-1: none).
     int port_seat(int port) const;
+    // The port the session's socket is bound to (a host's, for a test that asked for any).
+    uint16_t local_port() const;
 
     struct State;
 
