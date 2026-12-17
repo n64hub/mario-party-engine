@@ -602,7 +602,9 @@ Mailbox::Mailbox(const uint8_t* secret, size_t size, std::string server) : s_(st
 
 Mailbox::~Mailbox() {
     stop_stream(s_->cancel);
-    if (s_->reader.joinable()) s_->reader.join();
+    // The reader ends by itself (at once on Windows, within a second with libcurl), holding the state until then: a
+    // room starting its match must not wait for it, or the guests' first pings are answered late.
+    if (s_->reader.joinable()) s_->reader.detach();
 }
 
 bool Mailbox::post(std::string_view text, std::string& why, int timeout_ms) {

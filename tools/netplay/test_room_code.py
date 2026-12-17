@@ -157,7 +157,7 @@ def play(emu, env, guests, frames, log_dir, seconds):
     return code, out
 
 
-def test_match(emu, env, frames, log_dir, guests, seconds):
+def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
     print(f"match: a host and {guests} guest(s) by room code, {frames} frames", flush=True)
     code, out = play(emu, env, guests, frames, log_dir, seconds)
     check(code is not None, f"the host made a room code ({code}) and posted its line"
@@ -169,6 +169,8 @@ def test_match(emu, env, frames, log_dir, guests, seconds):
         check(rc == 0 and res.get("played") == frames,
               f"{who} played {res.get('played')}/{frames} frames (exit {rc}){'' if rc == 0 else ': ' + str(res)}")
         check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
+        if local:  # one machine: a ping of 100 ms or more is the room's start holding up the match's first pings
+            check(res.get("ping_ms", 999) < 100, f"{who}: ping {res.get('ping_ms')} ms, delay {res.get('delay')}")
     seats = sorted(res.get("seat", -1) for _, res in out)
     check(seats == list(range(guests + 1)), f"seats {seats}")
     return code
@@ -215,7 +217,7 @@ def main():
             env.pop("MPNET_MAILBOX", None)
             env.pop("MPNET_STUN", None)
             print("over https://ntfy.sh and the public STUN servers", flush=True)
-            test_match(emu, env, frames, log_dir, 1, 90)
+            test_match(emu, env, frames, log_dir, 1, 90, local=False)
         else:
             post_log = os.path.join(log_dir, "posts.jsonl")
             mb, line = start_server("mailbox", [os.path.join(HERE, "mailbox_server.py"), "--log", post_log],

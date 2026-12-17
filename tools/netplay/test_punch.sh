@@ -196,6 +196,8 @@ expect roomcode guest1.out '"played": 300,'
 expect roomcode guest1.out '"mismatches": 0,'
 expect roomcode guest2.out '"played": 300,'
 expect roomcode guest2.out '"mismatches": 0,'
+# No latency on the emulated internet: a ping of 100 ms or more is the room's start holding up the match's first pings.
+expect roomcode guest1.out '"ping_ms": [0-9][0-9]\?}'
 expect roomcode guest1.log "joining 203.0.113.20:"
 expect roomcode guest2.log "joining 203.0.113.20:"
 
