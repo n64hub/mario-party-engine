@@ -9,7 +9,7 @@ names the first differing frame and the 32 KB buckets that differ, from the copi
 python -I emu.py --emu PATH [--seats 2] [--profile bad] [--seed 1] [--frames 900] [--fps 60] [--delay D]
                  [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--break-at F] [--limits FILE]
                  [--no-limits] [--out DIR] [--keep]
-python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--table] [--out DIR] [--keep]
+python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--tries N] [--table] [--out DIR] [--keep]
 
 --emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
 --seats N: players, 2 to 4; seat 0 hosts. --profile: relay.py's conditions on every guest's link, both ways
@@ -24,6 +24,10 @@ outage longer than it, the player comes back from a new port). --break-at F: sea
 checker's own test: the run must FAIL there).
 --limits FILE: lag limits per profile (default lag_limits.json beside this file); --no-limits: report lag only.
 A run with an outage is held to the sync checks only: its stall is the outage.
+A busy machine: while a run plays, a thread sleeps 1 ms at a time and notes how late it wakes (Probe below; the
+core waits by sleeping, so its own hitches leave the probe on time). A run whose lag alone went over the limits while
+the probe found the machine busy is played again, up to --tries N in all (default 3); lag over the limits on a quiet
+machine, or in every try, fails, and so does any sync failure. The summary's "machine late" is the probe's lateness.
 --suite ci: the set engine CI runs (SUITES below), a table of every run; exit 1 when any fails. --suite lag: every
 lag profile at 2, 3 and 4 players (the lag table in docs/netplay.md). --jobs N: N runs at once (each run takes its
 own ports and a core or so per player). --table: the runs as the docs' lag table, in markdown.
@@ -159,6 +163,53 @@ def host_log_lines(run_dir, words=('DIFFERENT', 'repair', 'restart', 'ended', 'g
     return [line.rstrip() for line in open(p, errors='replace') if any(w in line for w in words)][:12]
 
 
+class Probe:
+    """How busy the machine is during a run, apart from the core: a thread that sleeps 1 ms at a time and notes how
+    late it wakes. The copies' core waits by sleeping too, so a hitch the core makes leaves the probe on time; a probe
+    that wakes late says the machine had no CPU to spare (other programs, a shared CI runner), and then the run's lag
+    is the machine's as much as the core's. On a quiet machine the probe wakes within a millisecond or two."""
+    LATE_MS = 4.0  # lateness below this is a sleep's own slack (lag.py's STALL_MS)
+    BUSY_MS_PER_MIN = 300.0  # late wakes adding up to more than this per minute: a busy machine
+    BUSY_LONGEST_MS = 50.0  # or one wake this late: the machine stopped (every copy stops with it)
+
+    def __init__(self):
+        import threading
+        self.late = []
+        self.start = self.end = 0.0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name='busy-probe', daemon=True)
+
+    def __enter__(self):
+        self.start = time.perf_counter()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join()
+        self.end = time.perf_counter()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            t0 = time.perf_counter()
+            time.sleep(0.001)
+            late = (time.perf_counter() - t0) * 1000.0 - 1.0
+            if late > self.LATE_MS:
+                self.late.append(late)
+
+    def stats(self):
+        minutes = max(1e-6, (self.end - self.start) / 60.0)
+        late_per_min = round(sum(self.late) / minutes, 1)
+        longest = round(max(self.late, default=0.0), 1)
+        return {'late_wakes': len(self.late), 'late_ms_per_min': late_per_min, 'longest_late_ms': longest,
+                'busy': late_per_min > self.BUSY_MS_PER_MIN or longest > self.BUSY_LONGEST_MS}
+
+
+def busy_text(m):
+    return 'the machine was busy (a 1 ms sleep woke late by %s ms a minute, at worst %s ms)' % (
+        m['late_ms_per_min'], m['longest_late_ms'])
+
+
 def check_limits(lags, limits, profile, held):
     """The limits this run's lag went past, as lines."""
     lim = limits.get(profile, {}) if held else {}
@@ -185,7 +236,7 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
     key = str(random.getrandbits(48))
     procs = []
     result = {'name': name, 'seats': seats, 'profile': profile, 'seed': seed, 'frames': frames, 'dir': run_dir}
-    with relay.Relay(links, seed=seed) as net:
+    with relay.Relay(links, seed=seed) as net, Probe() as probe:
         for s in range(seats):
             d = os.path.join(run_dir, 'seat%d' % s)
             os.makedirs(d)
@@ -244,6 +295,8 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
         lags = {'error': str(e)}
     result['lag'] = lags
     result['copies'] = copies
+    result['machine'] = probe.stats()
+    result['sync_ok'] = not fails
     if limits is not None and not expect_fail:
         fails += check_limits(lags, limits, profile, held=not outage)
     result['problems'] = fails
@@ -258,14 +311,38 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
     return result
 
 
+def judged(emu, out_root, limits=None, tries=3, keep=False, **p):
+    """A run, played again when only its lag failed and the probe found the machine busy (up to TRIES in all): lag
+    over the limits on a quiet machine fails at once, out of step fails at once, and lag over the limits in every try
+    on a busy machine still fails, saying so. Earlier tries' lines go in the run's notes."""
+    notes = []
+    for n in range(1, tries + 1):
+        r = run(emu, out_root, limits=limits, **p)
+        r['tries'] = n
+        r['notes'] = notes
+        m = r['machine']
+        if r['pass'] or not r['sync_ok'] or not m['busy'] or p.get('expect_fail'):
+            if notes:
+                notes.append('try %d: %s' % (n, 'passed' if r['pass'] else '; '.join(r['problems'])))
+            return r
+        notes.append('try %d: %s; %s' % (n, '; '.join(r['problems']), busy_text(m)))
+        if n < tries:
+            if not keep:
+                shutil.rmtree(r['dir'], ignore_errors=True)
+    r['problems'].append('lag went over the limits in all %d tries, each on a busy machine: run it again on a quiet '
+                         'one before blaming the core' % tries)
+    return r
+
+
 def summary_line(r):
     lg = r.get('lag', {})
     its = lg.get('input_to_screen_ms', {})
     cw = lg.get('core_wait_ms', {})
     return ('%-4s %-26s delay %-3s stall %7s ms/min, longest %6s ms, input->screen p50 %5s p95 %5s ms, '
-            'in the core p95 %5s ms') % (
+            'in the core p95 %5s ms, machine late %6s ms/min') % (
         'PASS' if r['pass'] else 'FAIL', r['name'], lg.get('delay_frames', '-'), lg.get('stall_ms_per_min', '-'),
-        lg.get('longest_stall_ms', '-'), its.get('p50', '-'), its.get('p95', '-'), cw.get('p95', '-'))
+        lg.get('longest_stall_ms', '-'), its.get('p50', '-'), its.get('p95', '-'), cw.get('p95', '-'),
+        r.get('machine', {}).get('late_ms_per_min', '-'))
 
 
 def main(args):
@@ -292,12 +369,13 @@ def main(args):
                      nat={s: float(v) for s, v in per_seat(args, '--nat')},
                      break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None)]
     jobs = int(opt(args, '--jobs', '1'))
+    tries = int(opt(args, '--tries', '3'))
     if jobs > 1:  # runs side by side, each in a process of its own (the relay's threads would share one interpreter)
         import multiprocessing
         with multiprocessing.Pool(jobs) as pool:
-            results = list(_report(pool.imap(_run_one, [(emu, out, limits, p) for p in plan]), keep))
+            results = list(_report(pool.imap(_run_one, [(emu, out, limits, tries, keep, p) for p in plan]), keep))
     else:
-        results = list(_report((run(emu, out, limits=limits, **p) for p in plan), keep))
+        results = list(_report((judged(emu, out, limits=limits, tries=tries, keep=keep, **p) for p in plan), keep))
     json.dump(results, open(os.path.join(out, 'report.json'), 'w'), indent=2)
     if '--table' in args:
         print(table(results))
@@ -307,13 +385,15 @@ def main(args):
 
 
 def _run_one(job):
-    emu, out, limits, p = job
-    return run(emu, out, limits=limits, **p)
+    emu, out, limits, tries, keep, p = job
+    return judged(emu, out, limits=limits, tries=tries, keep=keep, **p)
 
 
 def _report(results, keep):
     for r in results:
         print(summary_line(r), flush=True)
+        for line in r.get('notes', []):
+            print('     ' + line, flush=True)
         for line in r['problems']:
             print('     ' + line, flush=True)
         if r['pass'] and not keep:
