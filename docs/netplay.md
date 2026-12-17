@@ -457,6 +457,23 @@ play, on the machine's steady clock (one clock for every process on the PC). Fro
 `emu.py` reports them for every run and fails a run past its profile's limits; `np_test.py` reports them for a game.
 The limits are the lag table's numbers below with room for a busy CI runner.
 
+**A busy machine.** Lag measured on a PC with no CPU to spare is the PC's: when other programs (a game booting, a
+shared CI runner) take the cores, every copy runs late at once and a run can fail its limits with a core that is fine.
+So `emu.py` watches the machine while a run plays: a thread sleeps 1 ms at a time and notes how late it wakes. The
+core waits by sleeping too, so a hitch the core makes leaves that probe on time. On an idle Linux PC it is 0 ms late
+a minute and on an idle Windows PC under 250; with a PC's cores taken it is over 1000. A run whose lag alone went over
+the limits while the probe was over 300 ms a minute (or late by 50 ms once: the machine stopped) is played again, up
+to three tries (`--tries N`). A run still fails when:
+
+- its lag went over the limits on a quiet machine (a real hitch, at once);
+- it went out of step or a copy did not finish, busy or not;
+- its lag went over the limits in every try, each on a busy machine (a hitch that keeps coming back is not hidden;
+  the failure says the machine was busy, so run it again on a quiet one before blaming the core).
+
+The summary line's "machine late" is the probe's number; earlier tries are listed under the run. Windows needs one
+more thing to measure at all: Windows 11 rounds a windowless process's sleeps up to its 15.6 ms timer tick, so
+`relay.py` and `netplay_emu` opt out of that (the power throttling flag for timer resolution) and ask for 1 ms.
+
 ### The lag table
 
 `python -I tools/netplay/emu.py --emu build/netplay --suite lag --jobs 4 --table` plays every network profile at 2, 3
