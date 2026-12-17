@@ -169,9 +169,11 @@ std::vector<uint8_t> own_save() {
     return bytes;
 }
 
+// The bytes are the host's: whatever their size, online.bin gets exactly the game's save's (cut or filled out), at its
+// one fixed path, and is only ever read as the save.
 void play_on_save(const std::vector<uint8_t>& given) {
     std::vector<uint8_t> bytes = given;
-    if (bytes.size() < save_size()) bytes.resize(save_size(), 0);
+    if (save_size()) bytes.resize(save_size(), 0);
     std::u8string id = recomp::current_game_id();
     std::filesystem::path dir = recomp::get_config_path() / "saves" / id;
     std::error_code ec;
@@ -198,7 +200,20 @@ netplay::Game make_game() {
     }
     g.dynamic_noise = h.dynamic_noise;
     g.identity = identity;
-    g.apply_options = h.apply_options;
+    // The host's options are the host's words: only the ones this game lists (hooks().options) reach the game.
+    if (h.apply_options) {
+        g.apply_options = [](const std::vector<std::pair<std::string, std::string>>& given) {
+            Hooks& hk = hooks();
+            std::vector<Option> known = hk.options ? hk.options() : std::vector<Option>{};
+            std::vector<std::pair<std::string, std::string>> take;
+            for (const auto& kv : given) {
+                bool listed = std::any_of(known.begin(), known.end(), [&](const Option& o) { return o.key == kv.first; });
+                bool twice = std::any_of(take.begin(), take.end(), [&](const auto& t) { return t.first == kv.first; });
+                if (listed && !twice) take.push_back(kv);
+            }
+            hk.apply_options(take);
+        };
+    }
     g.save = own_save;
     g.use_save = play_on_save;
     g.turn_save = h.turn_save;
