@@ -349,7 +349,14 @@
 // nor onto another's place. On the same play of the minigame (16:9, 640x360, 82 s), 8 frames between were unlike both
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
-// part that leapt is still interpolated outright, as a turn moves far parts as far.
+// part that leapt is still interpolated outright, as a turn moves far parts as far; but not one that leapt 0.8 of its
+// distance from the eye or more. A turn moves a part at most 0.77 of that distance before it turns 45 degrees, where
+// the camera cut (above), so the part was put somewhere else. Mario Party 2's Honeycomb Havoc walks a player off the
+// tree's left edge and back on at its right, every part 1,960 units across, 1.2 of its distance from the eye, and
+// most of the camera's parts turn as the players walk, so the camera seemed to turn: where the wrap wasn't taken as
+// put back (below), the parts that leapt were drawn partway across the screen, a torso alone for a frame
+// (n64hub/mario-party-2-recomp#352). On a play of the minigame (four players, 16:9, 543x300), 7 of its 19
+// wraps drew a torso swept across in 15 frames between; after, none, the same 285 far moves all at their new place.
 // A swap can also trade two blocks' places as they slide at different speeds, the one's step going on along its way
 // as much as across it, so that RT64's rule finds no jump. In each tower's opening pan (four players, 16:9, 640x360,
 // 60 Hz), the game put one purple block 204 units up and across onto its partner's place, 3.5 times its step before,
@@ -942,6 +949,9 @@ namespace {
     // How far a part moved in a frame, at least, to have leapt (the header says how): a twentieth of its distance from
     // the eye.
     constexpr float LEAPING = 0.05f;
+    // How far a part that leapt moved in a frame, at least, to be put at its new place however its camera turned (the
+    // header says how): 0.8 of its distance from the eye, past what a turn of 45 degrees moves it.
+    constexpr float FLINGING = 0.8f;
     // How far a part moved in a frame, at least, to have leapt onto another's place (the header says how): a
     // hundredth of its distance from the eye.
     constexpr float TAKING = 0.01f;
@@ -1002,6 +1012,9 @@ namespace {
     constexpr uint8_t LEAPT = 2;
     // Put back with no stand-in to be drawn from: put at its new place however its camera turned (the header says why).
     constexpr uint8_t PUT_BACK = 3;
+    // Leapt further than any turn of its camera moves it: put at its new place however its camera turned (the header
+    // says why).
+    constexpr uint8_t FLUNG = 4;
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
 
@@ -1890,7 +1903,8 @@ namespace {
                     }
                     next.set_off = (past > 0.0f) && (back >= (MOVING * MOVING));
                 }
-                jumped = jump ? (leapt ? LEAPT : (next.set_off ? STILL : JUMPED)) : STILL;
+                jumped = jump ? (leapt ? ((step >= (FLINGING * reach)) ? FLUNG : LEAPT) : (next.set_off ? STILL : JUMPED))
+                              : STILL;
                 next.hopped = !far_enough && !next.set_off &&
                               ((step / cosine) >= (JUMPING * std::fmax(before, 1e-6f)));
             }
@@ -2203,13 +2217,13 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
 // before, and a moved a hundredth of its distance from the eye or more, not found to have leapt or been put back
 // already. The header says why.
 static bool traded(const Placed& a, const Placed& b) {
-    return a.stepped && b.stepped && (a.jumped != LEAPT) && (a.jumped != PUT_BACK) && same_place(a.was, b.origin) &&
+    return a.stepped && b.stepped && (a.jumped < LEAPT) && same_place(a.was, b.origin) &&
            same_place(b.was, a.origin) && took_far(a.was, a.origin);
 }
 
 // A part's place in its group: put at its new place where it jumped further than its camera turned or moved (where
-// its camera only moved, where it leapt; where its camera neither turned nor moved, where it jumped: the header says
-// why), interpolated otherwise, and SKIP where it is drawn at its own matrix.
+// its camera turned, where it was flung or put back; where it only moved, where it leapt; where it neither turned nor
+// moved, where it jumped: the header says why), interpolated otherwise, and SKIP where it is drawn at its own matrix.
 static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
     if (!keep) {
         return G_EX_COMPONENT_SKIP;

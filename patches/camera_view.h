@@ -58,9 +58,12 @@ void camera_view_frame_end(void);
 // past them, and its two halves meet at the window's centre, under the pipe the game draws there. The list is in the frame's display list, after the game's commands, so it lives as
 // long as the frame does. At 4:3, or in a picture held to 4:3, the game's commands are left as they are.
 void camera_view_split_picture(Gfx** gfx, Gfx* start, s32 band);
-// Whether the scene playing draws a half of its split screen from the screen's middle (or a pixel right of it) with no
-// triangle of no area in its pass, for a scene whose right half RT64 textured with what was drawn before it (camera_view.c says when). A
-// game's patch sets it as each scene starts.
+// Which half of its split screen the scene playing draws with no triangle of no area in its pass, for a scene whose right
+// half RT64 textured with what was drawn before it (camera_view.c says when): SPLIT_BARE_MIDDLE, a half from the
+// screen's middle (or a pixel right of it); SPLIT_BARE_SLIDING, that and a piece from inside the screen's right half to
+// its right side, as a right half slides in; 0, none. A game's patch sets it as each scene starts.
+#define SPLIT_BARE_MIDDLE 1
+#define SPLIT_BARE_SLIDING 2
 void camera_view_split_right_bare(s32 bare);
 
 #endif
