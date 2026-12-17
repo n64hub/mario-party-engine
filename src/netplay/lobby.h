@@ -6,14 +6,19 @@
 // Its own small protocol, beside the core's (whose packets it never reads):
 //   every packet   u32 'MPLB', u8 version, u8 type, u16 0, u64 the room's key (another key: dropped)
 //   HI     guest -> host, every 100 ms   its id (random, per join), a clock for the ping, its last ping, its name,
-//                                         ready, its game set's size
+//                                         ready, its game set's size, the last COOKIE it got (0: none)
+//   COOKIE host -> a new guest           its id, and a cookie for the address its HI came from: a guest gets a seat
+//                                         only once an HI says it back, so a seat (and its ROOM every 100 ms) is only
+//                                         ever an address that answers, never one an HI made up
 //   SET    guest -> host                 a piece of its game set (game_set.h), until the host has it all
-//   ROOM   host -> each guest, 100 ms    the clock back, the guest's seat, how much of its set the host has, the
-//                                         players (seat, name, ping, ready, check), the ports, the delay, the save,
-//                                         the lines saying what differs in that guest's game; and once the host has
-//                                         started, GO with the match's seats (the room's, packed from 0)
-//   BYE    either way                    leaves (a guest), closes the room or removes a guest (the host), with why
-// Every packet says the whole state, so a lost one costs nothing but its 100 ms. Nothing waits for an answer.
+//   ROOM   host -> each guest, 100 ms    its id, the clock back, the guest's seat, how much of its set the host has,
+//                                         the players (seat, name, ping, ready, check), the ports, the delay, the
+//                                         save, the lines saying what differs in that guest's game; and once the host
+//                                         has started, GO with the match's seats (the room's, packed from 0)
+//   BYE    either way                    leaves (a guest: its id), closes the room or removes a guest (the host: the
+//                                         guest's id), with why
+// Every packet says the whole state, so a lost one costs nothing but its 100 ms. Nothing waits for an answer. A guest's
+// id is its own and the host's alone: a packet from the host without it is dropped, and a seat answers only to it.
 //
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md: the room, its
 // player list and the host's choices), Copyright (C) 2026 drwienerful, GPL-3.0-or-later. The protocol is new.

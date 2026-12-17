@@ -35,8 +35,11 @@ uint64_t get64(const uint8_t* p) {
     return v;
 }
 
+// A candidate address: one host's, never 0.x, a multicast group (224/4) or a broadcast (240/4 and up), which a line
+// from the mailbox could otherwise aim this side's probes at.
 void add_unique(std::vector<Addr>& v, Addr a) {
-    if (a.ip == 0 || a.port == 0 || v.size() >= kMaxCandidates) return;
+    uint32_t top = a.ip >> 24;
+    if (top == 0 || top >= 224 || a.port == 0 || v.size() >= kMaxCandidates) return;
     for (const Addr& x : v)
         if (x == a) return;
     v.push_back(a);
@@ -166,6 +169,15 @@ bool is_theirs(const uint8_t* p, size_t n, const Candidates& mine, const Candida
     return punch_is_probe(p, n) && get64(p + 6) == theirs.nonce && get64(p + 14) == mine.nonce;
 }
 
+// Whether a probe came from one of the peer's own addresses (its IP: a router may give the probe another port). Every
+// holder of the room code reads every line, nonces included, so the nonces alone would let one of them answer a
+// guest's punch as the host from its own address, and have the guest's match go through it.
+bool from_theirs(const Candidates& theirs, Addr from) {
+    for (const Addr& a : theirs.addrs)
+        if (a.ip == from.ip) return true;
+    return false;
+}
+
 } // namespace
 
 bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, const Candidates& mine, const Candidates& theirs) {
@@ -206,7 +218,7 @@ PunchResult punch(UdpSocket& sock, const Candidates& mine, const Candidates& the
             res.why = "The network socket failed while joining. Join by address and port instead.";
             return res;
         }
-        if (n == 0 || !is_theirs(buf, (size_t)n, mine, theirs)) continue;
+        if (n == 0 || !is_theirs(buf, (size_t)n, mine, theirs) || !from_theirs(theirs, from)) continue;
         if (!heard) {
             heard = true;
             peer = from;
@@ -231,8 +243,12 @@ PunchHost::PunchHost(Candidates mine, PunchOptions opt) : mine_(std::move(mine))
 
 void PunchHost::add(const Candidates& theirs) {
     std::lock_guard<std::mutex> lock(m_);
-    for (const Peer& p : peers_)
-        if (p.c.nonce == theirs.nonce) return; // the same line again
+    // A nonce is punched once for the room's life (a line posted again, after its punch is over, is not punched
+    // again), and at most kMaxPeers at a time: each sends probes to up to 8 addresses for 10 s.
+    for (uint64_t n : seen_)
+        if (n == theirs.nonce) return;
+    if (seen_.size() >= kMaxSeen || peers_.size() >= kMaxPeers) return;
+    seen_.push_back(theirs.nonce);
     Peer p;
     p.c = theirs;
     p.next = now_ms();
@@ -263,7 +279,7 @@ bool PunchHost::take(UdpSocket& sock, const uint8_t* p, size_t n, Addr from) {
     if (!punch_is_probe(p, n)) return false;
     std::lock_guard<std::mutex> lock(m_);
     for (Peer& peer : peers_) {
-        if (!is_theirs(p, n, mine_, peer.c)) continue;
+        if (!is_theirs(p, n, mine_, peer.c) || !from_theirs(peer.c, from)) continue;
         if (!peer.heard) {
             peer.heard = true;
             peer.at = from;

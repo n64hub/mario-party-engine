@@ -53,6 +53,14 @@ std::string url_base(const std::string& url) {
     return url.substr(0, e);
 }
 
+// Text that goes into a request's head as it is (a URL's host and path, the service's name): the router's words, so
+// nothing in it may end a line or a quoted value (no request of the router's own making, nothing else smuggled in).
+bool head_safe(const std::string& s) {
+    for (unsigned char c : s)
+        if (c <= ' ' || c >= 0x7F || c == '"') return false;
+    return true;
+}
+
 // A chunked body put back together.
 std::string dechunk(const std::string& in) {
     std::string out;
@@ -101,7 +109,8 @@ int http(const std::string& url, const char* method, const std::string& headers,
     std::string host, path;
     uint16_t port;
     Addr to;
-    if (!split_url(url, host, port, path) || !resolve(host.c_str(), port, to)) return -1;
+    if (!split_url(url, host, port, path) || !head_safe(host) || !head_safe(path) || !resolve(host.c_str(), port, to))
+        return -1;
     int64_t deadline = now_ms() + timeout_ms;
     TcpStream s;
     if (!s.connect(to, timeout_ms)) return -1;
@@ -217,20 +226,36 @@ struct PortForward::State {
         return client == lan_text() && desc == kUpnpDescription;
     }
 
-    // The router's connection service, from its description file at `location`.
-    bool try_location(const std::string& location) {
+    // Is the URL on the device at `ip`? Every URL a router names must be on the router that answered the search, so
+    // that whatever answers it can't send this PC's requests to another device (another router told to forward a port
+    // to this PC, a service on this PC itself).
+    static bool on(const std::string& url, uint32_t ip) {
+        std::string host, path;
+        uint16_t port;
+        Addr a;
+        return split_url(url, host, port, path) && head_safe(host) && resolve(host.c_str(), port, a) && a.ip == ip;
+    }
+
+    // The router's connection service, from its description file at `location` (the router at `ip` named it).
+    bool try_location(const std::string& location, uint32_t ip) {
         std::string xml, base = url_base(location), v, name;
-        if (http(location, "GET", "", "", xml, http_ms) != 200) return false;
-        if (xml_tag(xml, "URLBase", v) && !url_base(v).empty()) base = url_base(v);
-        // the first WANIPConnection / WANPPPConnection service, and the controlURL inside its <service> block
-        for (size_t p = xml.find("<serviceType>"); p != std::string::npos; p = xml.find("<serviceType>", p + 1)) {
+        if (!on(location, ip) || http(location, "GET", "", "", xml, http_ms) != 200) return false;
+        if (xml_tag(xml, "URLBase", v) && !url_base(v).empty() && on(url_base(v), ip)) base = url_base(v);
+        // the first WANIPConnection / WANPPPConnection service, and the controlURL inside its <service> block (of the
+        // first 64 services: a router has a handful, and each one looked at copies its block)
+        int services = 0;
+        for (size_t p = xml.find("<serviceType>"); p != std::string::npos && services++ < 64;
+             p = xml.find("<serviceType>", p + 1)) {
             size_t v0 = p + 13, end = xml.find("</serviceType>", v0), block_end = xml.find("</service>", v0);
             if (end == std::string::npos || block_end == std::string::npos || end > block_end) continue;
             std::string svc = xml.substr(v0, end - v0), ctrl;
             if (svc.find(":WANIPConnection:") == std::string::npos && svc.find(":WANPPPConnection:") == std::string::npos)
                 continue;
             if (!xml_tag(xml.substr(v0, block_end - v0), "controlURL", ctrl)) continue;
-            control = iequal_prefix(ctrl, "http://") ? ctrl : base + (ctrl[0] == '/' ? "" : "/") + ctrl;
+            if (ctrl.empty() || !head_safe(svc)) continue;
+            std::string url = iequal_prefix(ctrl, "http://") ? ctrl : base + (ctrl[0] == '/' ? "" : "/") + ctrl;
+            if (!on(url, ip)) continue;
+            control = url;
             service = svc;
             if (xml_tag(xml, "friendlyName", name) && !name.empty()) router = name;
             std::string host, path;
@@ -250,7 +275,7 @@ struct PortForward::State {
                                               "urn:schemas-upnp-org:service:WANIPConnection:1"};
         UdpSocket s;
         if (!s.open(0)) return 0;
-        std::vector<std::string> locations;
+        std::vector<std::pair<std::string, uint32_t>> locations;  // each with the address that named it
         int64_t t0 = now_ms(), last_answer = 0;
         for (int round = 0; round < 2 && locations.empty(); round++) {
             for (const char* t : targets) {
@@ -267,6 +292,7 @@ struct PortForward::State {
                     if (!locations.empty() && now_ms() - t0 > 800 && now_ms() - last_answer > 200) break;
                     continue;
                 }
+                if (!from.ip || !is_private(from.ip)) continue;  // a router is on this side of the internet
                 std::string answer(buf, size_t(n));
                 for (size_t l = 0; l < answer.size();) {
                     size_t e = answer.find("\r\n", l);
@@ -275,8 +301,8 @@ struct PortForward::State {
                         std::string loc = answer.substr(l + 9, e - l - 9);
                         loc.erase(0, loc.find_first_not_of(' '));
                         bool seen = false;
-                        for (auto& k : locations) seen |= k == loc;
-                        if (!seen && loc.size() >= 8) locations.push_back(loc);
+                        for (auto& k : locations) seen |= k.first == loc;
+                        if (!seen && loc.size() >= 8) locations.emplace_back(loc, from.ip);
                         last_answer = now_ms();
                     }
                     l = e + 2;
@@ -284,8 +310,8 @@ struct PortForward::State {
             }
         }
         if (locations.empty()) return 0;
-        for (auto& loc : locations)
-            if (try_location(loc)) return 1;
+        for (auto& [loc, ip] : locations)
+            if (try_location(loc, ip)) return 1;
         return -1;
     }
 
