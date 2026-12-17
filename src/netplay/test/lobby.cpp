@@ -184,6 +184,11 @@ void test_match() {
           "the host's match: seats %d delay %d", hm.config.seats, hm.config.delay);
     CHECK(gm.config.role == Role::Join && gm.config.want_seat == 1 && gm.config.port_map == "0.0,1.0,-,-",
           "the guest's: seat %d ports %s", gm.config.want_seat, gm.config.port_map.c_str());
+    // the match's seat 1 is the guest's address alone, and the room had no seat 2
+    CHECK(hm.config.seat_addr[1].ip && hm.config.seat_addr[1].port == gm.socket.local_addr().port &&
+              !hm.config.seat_addr[2].ip,
+          "the host's match takes seat 1 from %s (the guest is on port %u)", to_string(hm.config.seat_addr[1]).c_str(),
+          gm.socket.local_addr().port);
     // the match on the room's sockets
     std::vector<uint8_t> rdram[2] = {std::vector<uint8_t>(1 << 20), std::vector<uint8_t>(1 << 20)};
     bool ok[2] = {};

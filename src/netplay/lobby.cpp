@@ -576,6 +576,11 @@ struct Lobby::State {
                     c.delay = v.delay;
                     c.key = opt.key;
                     c.port_map = match_ports;
+                    for (int s = 1; s < MAX_SEATS; s++) {
+                        // the match's seats are the room's guests' addresses: a HELLO from anywhere else gets none
+                        int m = guests[s].match_seat;
+                        if (guests[s].in && m > 0 && m < MAX_SEATS) c.seat_addr[m] = guests[s].addr;
+                    }
                     make_match(c, v.new_save);
                 }
             } else {

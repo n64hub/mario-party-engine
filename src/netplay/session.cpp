@@ -1290,7 +1290,12 @@ struct Session::State {
         if (r.bad) {
             return;
         }
-        // HELLO and PONG carry the room's key; the rest the room's key and the seat's secret (the head's comment)
+        // HELLO and PONG carry the room's key; the rest the room's key and the seat's secret (the head's comment). A
+        // HELLO goes only to the host and a PONG only to a guest: the other way, one with the room's key alone would pass
+        // as a seat's packet, and move that seat (or the host) to its sender's address.
+        if (type == (host ? PONG : HELLO)) {
+            return;
+        }
         int of = host ? from_seat : 0;
         bool open = type == HELLO || type == PONG;
         if (open ? key != cfg.key
@@ -1312,7 +1317,13 @@ struct Session::State {
                 return s;
             }
         }
-        auto free = [&](int s) { return !peers[s].known || peers[s].refused; };
+        // a seat the room gave to an address is that address's alone; an address with a seat of its own gets no other
+        for (int s = 1; s < seats; s++) {
+            if (cfg.seat_addr[s].ip && cfg.seat_addr[s] == from) {
+                return s;
+            }
+        }
+        auto free = [&](int s) { return !cfg.seat_addr[s].ip && (!peers[s].known || peers[s].refused); };
         if (want >= 1 && want < seats && free(want)) {
             return want;
         }
