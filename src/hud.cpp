@@ -112,10 +112,15 @@
 //   the dump, then 388 for three presents). Its first step now pairs and is drawn between (291, 315, 339), as every
 //   step after it is.
 //   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
-//   the same joins) is unpaired from the frame before: its tiles take the other palette until they lie otherwise again,
-//   so RT64 pairs none of its strips with that frame's and it is drawn where the game puts it. A tile of 4-bit colour
-//   indices, the one texture that reads its palette, has a mirror bit it doesn't read flipped instead, as a scene's are
-//   (mp_hud_rescaled_start below). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
+//   the same joins) is unpaired from the frame before: each of its tiles with no mask for s (else for t) takes a mask
+//   of 10 and the clamp bit for it (unpair_tile, as a scene's do: mp_hud_rescaled_start below), every other game frame
+//   of a new layout, until they lie otherwise again, so RT64 pairs none of its strips with that frame's and it is drawn
+//   where the game puts it. Its tiles took the other palette instead (and one of 4-bit colour indices, which reads its
+//   palette, a mirror bit it doesn't read flipped) until N64Recomp-browser v0.333.0, whose RT64 compares neither (the
+//   palette but for 4-bit texels): Mario Party 2 v0.2.80's Totem Pole Pound had its black lines back across the
+//   window as the totems rose and the screen shook (below; n64hub/mario-party-2-recomp#355). A tile with masks on both
+//   its axes still takes the other palette, which unpairs it only in 4-bit texels. A sprite own_sprite pairs keeps its
+//   own pairing alone. Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
 //   new scale, and so stepped at the game's rate as it grew or shrank: some of its strips had paired and others not,
 //   and Mario Party 3's speech bubble as it grows open in Chance Time (4-bit colour indices in 5 strips), its title
 //   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
@@ -1957,6 +1962,28 @@ namespace {
         return true;
     }
 
+    // gbi.h's G_TX_CLAMP in cms and cmt, and a mask of 10 (1024 texels) for s and for t.
+    constexpr uint32_t CLAMP_S = 1u << 9;
+    constexpr uint32_t CLAMP_T = 1u << 19;
+    constexpr uint32_t MASK_1024_S = 10u << 4;
+    constexpr uint32_t MASK_1024_T = 10u << 14;
+
+    // A tile setting's second word (w1) that draws the same and that RT64 pairs with no rectangle of w1's own: where it
+    // has no mask for s (else for t), a mask of 10 and the clamp bit, its mirror bit cleared. With no mask the RDP clamps
+    // to the tile whatever the clamp bit says; with the clamp bit it clamps first, to a tile at most 1023.75 texels
+    // wide, and then wraps at 1024, which nothing clamped reaches. RT64 pairs by the masks (and by the mirror bit only
+    // where a mask is set), so the tile no longer looks like the game's. False for a tile with masks on both its axes.
+    bool unpair_tile(uint32_t& w1) {
+        if ((w1 & MASK_S) == 0) {
+            w1 = (w1 & ~MIRROR_S) | CLAMP_S | MASK_1024_S;
+        } else if ((w1 & MASK_T) == 0) {
+            w1 = (w1 & ~MIRROR_T) | CLAMP_T | MASK_1024_T;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
     // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
     // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
@@ -1996,8 +2023,8 @@ namespace {
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
     // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
     // placed) at another scale or place, has every tile setting of its commands (those at start, as commands holds
-    // them) given the other palette, or, for one of 4-bit colour indices, which reads its palette, a mirror bit it
-    // doesn't read flipped (flip_mirror), and keeps it while it stays: see the header. A nudged sprite
+    // them) unpaired (unpair_tile; with masks on both axes, the other palette) in every other such game frame (the
+    // palette field counts them), and kept so while it stays: see the header. A nudged sprite
     // (recomp_hud_sprite_nudge) is unpaired by its nudge alone.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
@@ -2024,7 +2051,9 @@ namespace {
             otherwise = last.layout != layout;
         }
         last = {dsdx, dtdy, last.palette ^ (otherwise ? 1u : 0u), place, layout};
-        if (last.palette == 0) {
+        // A sprite mp_hud_sprite_unpair_moved marked has its pairing from own_sprite alone, which pairs it only with
+        // itself at any scale.
+        if ((last.palette == 0) || sprite_unpairing) {
             return;
         }
         for (size_t i = 0; i < commands.size(); i++) {
@@ -2032,13 +2061,12 @@ namespace {
             if ((c.w0 >> 24) != 0xF5) {
                 continue;
             }
-            if ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)) {
-                // A sprite mp_hud_sprite_unpair_moved marked has its mirror bits from own_sprite alone, which
-                // pairs it only with itself at any scale.
-                if (sprite_unpairing || !flip_mirror(c.w1)) {
+            if (!unpair_tile(c.w1)) {
+                // Masks on both its axes: the other palette, which RT64 compares for a tile of 4-bit texels alone
+                // and a tile of 4-bit colour indices reads.
+                if ((((c.w0 >> 19) & 3) != SIZ_4B) || (((c.w0 >> 21) & 7) == FMT_CI)) {
                     continue;
                 }
-            } else {
                 c.w1 = (c.w1 & ~(0xFu << 20)) | (last.palette << 20);
             }
             MEM_W(i * 8 + 4, start) = (int32_t)c.w1;
