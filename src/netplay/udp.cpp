@@ -23,6 +23,7 @@ static void close_native(intptr_t fd) { closesocket((SOCKET)fd); }
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cerrno>
+#include <fcntl.h>
 using sock_t = int;
 static const intptr_t kNoSocket = -1;
 static void close_native(intptr_t fd) { ::close((int)fd); }
@@ -206,6 +207,143 @@ intptr_t UdpSocket::release() {
     intptr_t fd = fd_;
     fd_ = kNoSocket;
     return fd;
+}
+
+// ---- TCP ----
+
+namespace {
+
+// Waits up to timeout_ms for the socket to read (or, with `write`, to finish connecting). 1 ready, 0 not, -1 error.
+int wait_ready(intptr_t fd, bool write, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD p{};
+    p.fd = (SOCKET)fd;
+    p.events = write ? POLLWRNORM : POLLRDNORM;
+    int r = WSAPoll(&p, 1, timeout_ms);
+#else
+    pollfd p{};
+    p.fd = (int)fd;
+    p.events = write ? POLLOUT : POLLIN;
+    int r = poll(&p, 1, timeout_ms);
+#endif
+    if (r < 0) return -1;
+    if (r == 0) return 0;
+    if (write && (p.revents & (POLLERR | POLLHUP))) return -1;
+    return 1;
+}
+
+void set_blocking(intptr_t fd, bool blocking) {
+#ifdef _WIN32
+    u_long nb = blocking ? 0 : 1;
+    ioctlsocket((SOCKET)fd, FIONBIO, &nb);
+#else
+    int f = fcntl((int)fd, F_GETFL, 0);
+    fcntl((int)fd, F_SETFL, blocking ? f & ~O_NONBLOCK : f | O_NONBLOCK);
+#endif
+}
+
+} // namespace
+
+TcpStream::~TcpStream() { close(); }
+
+TcpStream::TcpStream(TcpStream&& o) noexcept : fd_(o.fd_) { o.fd_ = kNoSocket; }
+
+TcpStream& TcpStream::operator=(TcpStream&& o) noexcept {
+    if (this != &o) {
+        close();
+        fd_ = o.fd_;
+        o.fd_ = kNoSocket;
+    }
+    return *this;
+}
+
+bool TcpStream::connect(Addr to, int timeout_ms) {
+    close();
+    if (!net_ready()) return false;
+    sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if ((intptr_t)s == kNoSocket) return false;
+    fd_ = (intptr_t)s;
+    set_blocking(fd_, false);
+    sockaddr_in sa = to_sockaddr(to);
+    if (::connect(s, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0) {
+#ifdef _WIN32
+        bool pending = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        bool pending = errno == EINPROGRESS;
+#endif
+        int err = 0;
+        socklen_t len = sizeof err;
+        if (!pending || wait_ready(fd_, true, timeout_ms) != 1 ||
+            getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len) != 0 || err != 0) {
+            close();
+            return false;
+        }
+    }
+    set_blocking(fd_, true);
+    return true;
+}
+
+bool TcpStream::send_all(const void* data, size_t size) {
+    const char* p = static_cast<const char*>(data);
+    while (size) {
+#ifdef _WIN32
+        int n = (int)::send((sock_t)fd_, p, (int)size, 0);
+#else
+        int n = (int)::send((sock_t)fd_, p, size, MSG_NOSIGNAL);  // a closed peer is an error, not SIGPIPE
+#endif
+        if (n <= 0) return false;
+        p += n;
+        size -= (size_t)n;
+    }
+    return true;
+}
+
+int TcpStream::recv(void* buf, size_t cap, int timeout_ms) {
+    if (fd_ == kNoSocket || wait_ready(fd_, false, timeout_ms) != 1) return -1;
+    int n = (int)::recv((sock_t)fd_, static_cast<char*>(buf), (int)cap, 0);
+    return n < 0 ? -1 : n;
+}
+
+void TcpStream::close() {
+    if (fd_ != kNoSocket) close_native(fd_);
+    fd_ = kNoSocket;
+}
+
+TcpListener::~TcpListener() { close(); }
+
+bool TcpListener::open(uint16_t port) {
+    close();
+    if (!net_ready()) return false;
+    sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if ((intptr_t)s == kNoSocket) return false;
+    fd_ = (intptr_t)s;
+    sockaddr_in sa = to_sockaddr(Addr{0x7F000001u, port});
+    if (bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0 || listen(s, 8) != 0) {
+        close();
+        return false;
+    }
+    return true;
+}
+
+uint16_t TcpListener::port() const {
+    sockaddr_in sa{};
+    socklen_t len = sizeof sa;
+    if (getsockname((sock_t)fd_, reinterpret_cast<sockaddr*>(&sa), &len) != 0) return 0;
+    return ntohs(sa.sin_port);
+}
+
+bool TcpListener::accept(TcpStream& out, int timeout_ms) {
+    if (fd_ == kNoSocket || wait_ready(fd_, false, timeout_ms) != 1) return false;
+    sock_t s = ::accept((sock_t)fd_, nullptr, nullptr);
+    if ((intptr_t)s == kNoSocket) return false;
+    out.close();
+    out.fd_ = (intptr_t)s;
+    return true;
+}
+
+void TcpListener::close() {
+    if (fd_ != kNoSocket) close_native(fd_);
+    fd_ = kNoSocket;
 }
 
 uint32_t local_ip_toward(Addr toward) {

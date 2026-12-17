@@ -49,6 +49,7 @@ std::unique_ptr<netplay::Session> current;
 bool is_registered = false;
 std::mutex pending_mutex;
 std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for the first flush
+std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (UPnP), removed when the match ends
 bool new_save = false;                           // the room's: the match plays on a new save
 uint32_t repairs_seen = 0;
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
@@ -225,6 +226,7 @@ bool start() {
         new_save = match->new_save;
         current = std::make_unique<netplay::Session>(make_game(), match->config);
         current->use_socket(std::move(match->socket), std::move(match->drop));
+        forward = std::move(match->forward);
     } else {
         std::string error;
         netplay::Config cfg = netplay::config_from_env(error);
@@ -297,6 +299,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     netplay::Result result = current->frame(rdram, local, agreed);
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
+        forward.reset();     // the router stops forwarding the port
         _return<uint32_t>(ctx, 0);
         return;
     }
