@@ -22,7 +22,9 @@
 #include "librecomp/game.hpp"
 
 #include "engine_native.h"
+#include "mailbox.h"
 #include "punch.h"
+#include "room_code.h"
 #include "stun.h"
 #include "udp.h"
 
@@ -692,6 +694,14 @@ void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::str
     Page& p = page();
     p.game_id = std::move(game_id);
     p.mod_game_id = std::move(mod_game_id);
+    if (!p.codes.host && !netplay::mailbox_server().empty()) {  // room codes, through the mailbox (room_code.h)
+        p.codes.host = [](netplay::LobbyOptions o, std::string& code, std::string& why) {
+            return netplay::host_by_code(std::move(o), code, why);
+        };
+        p.codes.join = [](const std::string& code, netplay::LobbyOptions o, std::string& why) {
+            return netplay::join_by_code(code, std::move(o), why);
+        };
+    }
     menu->add_option("Online", open_page);
 }
 

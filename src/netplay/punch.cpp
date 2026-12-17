@@ -227,4 +227,54 @@ PunchResult punch(UdpSocket& sock, const Candidates& mine, const Candidates& the
     return res;
 }
 
+PunchHost::PunchHost(Candidates mine, PunchOptions opt) : mine_(std::move(mine)), opt_(opt) {}
+
+void PunchHost::add(const Candidates& theirs) {
+    std::lock_guard<std::mutex> lock(m_);
+    for (const Peer& p : peers_)
+        if (p.c.nonce == theirs.nonce) return; // the same line again
+    Peer p;
+    p.c = theirs;
+    p.next = now_ms();
+    p.until = p.next + opt_.timeout_ms;
+    peers_.push_back(std::move(p));
+}
+
+void PunchHost::tick(UdpSocket& sock) {
+    std::lock_guard<std::mutex> lock(m_);
+    const int64_t now = now_ms();
+    uint8_t probe[kProbeSize];
+    for (Peer& p : peers_) {
+        if (p.done || now >= p.until || now < p.next) continue;
+        make_probe(probe, mine_, p.c, p.heard);
+        if (p.heard) sock.send_to(p.at, probe, sizeof probe);
+        else if (opt_.probe)
+            for (Addr a : p.c.addrs) sock.send_to(a, probe, sizeof probe);
+        p.next = now + opt_.interval_ms;
+    }
+    // a guest's late probe is still answered for a minute after its punch's time is up
+    for (size_t i = 0; i < peers_.size();) {
+        if (now >= peers_[i].until + 60000) peers_.erase(peers_.begin() + (std::ptrdiff_t)i);
+        else i++;
+    }
+}
+
+bool PunchHost::take(UdpSocket& sock, const uint8_t* p, size_t n, Addr from) {
+    if (!punch_is_probe(p, n)) return false;
+    std::lock_guard<std::mutex> lock(m_);
+    for (Peer& peer : peers_) {
+        if (!is_theirs(p, n, mine_, peer.c)) continue;
+        if (!peer.heard) {
+            peer.heard = true;
+            peer.at = from;
+        }
+        if (p[5] & kFlagHeard) peer.done = true;
+        uint8_t probe[kProbeSize];
+        make_probe(probe, mine_, peer.c, true);
+        sock.send_to(from, probe, sizeof probe);
+        break;
+    }
+    return true;
+}
+
 } // namespace netplay

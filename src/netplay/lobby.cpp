@@ -3,6 +3,7 @@
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later. The protocol is new.
 #include "lobby.h"
+#include "punch.h"
 
 #include <algorithm>
 #include <atomic>
@@ -503,9 +504,12 @@ struct Lobby::State {
                             guest_packet(type, r, now);
                         }
                     }
+                } else if (opt.other) {
+                    opt.other(sock, buf, size_t(n), from);
                 }
                 n = sock.recv_from(buf, sizeof buf, from, 0);
             }
+            if (opt.tick) opt.tick(sock);
             if (v.stage == LobbyStage::Closed || match_ready) break;
             if (host) {
                 for (int s = 1; s < MAX_SEATS; s++) {
@@ -548,6 +552,7 @@ struct Lobby::State {
     // After the start, on the match's socket: a guest still sending HI missed GO, so it is told again; everything of
     // the room's is dropped.
     bool drop(UdpSocket& s, const uint8_t* p, size_t n) {
+        if (punch_is_probe(p, n)) return true;  // a room code's punch, late
         if (!lobby_packet(p, n)) return false;
         if (!host) return true;
         std::lock_guard<std::mutex> lock(m);
@@ -702,6 +707,8 @@ Lobby::Match Lobby::take_match() {
     Match m;
     if (!s_->match_ready || s_->done) return m;
     s_->done = true;
+    s_->opt.tick = nullptr;  // a room code's mailbox closes: the room is done with it
+    s_->opt.other = nullptr;
     m.config = s_->match.config;
     m.new_save = s_->match.new_save;
     m.socket = std::move(s_->sock);

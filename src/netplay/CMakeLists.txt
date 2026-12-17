@@ -12,14 +12,20 @@ add_library(netplay_core STATIC
     digest.cpp
     game_set.cpp
     lobby.cpp
+    mailbox.cpp
     pads.cpp
+    punch.cpp
+    room_code.cpp
     session.cpp
     sha256.cpp
+    stun.cpp
     udp.cpp
 )
 target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if (WIN32)
-    target_link_libraries(netplay_core PUBLIC ws2_32)
+    target_link_libraries(netplay_core PUBLIC ws2_32 winhttp)
+else()
+    target_link_libraries(netplay_core PUBLIC ${CMAKE_DL_LIBS})  # libcurl, loaded for the mailbox (mailbox.h)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(netplay_core PUBLIC Threads::Threads)
@@ -47,3 +53,8 @@ add_test(NAME netplay_loopback COMMAND netplay_loopback)
 add_executable(netplay_lobby test/lobby.cpp)
 target_link_libraries(netplay_lobby PRIVATE netplay_core)
 add_test(NAME netplay_lobby COMMAND netplay_lobby)
+
+# Room codes and the mailbox's sealing, with no network (tools/netplay/test_room_code.py runs them between processes).
+add_executable(netplay_room_code test/room_code.cpp)
+target_link_libraries(netplay_room_code PRIVATE netplay_core)
+add_test(NAME netplay_room_code COMMAND netplay_room_code)

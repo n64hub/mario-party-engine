@@ -70,6 +70,10 @@ struct LobbyOptions {
     uint64_t key = 0;        // the room's key; the match's too
     int max_players = MAX_SEATS;
     uint32_t give_up_ms = 10000;  // nothing heard for this long: the other side is gone
+    // A room code's (room_code.h): the host's punches to its guests, on the room's socket and thread. tick on every
+    // pass (about every 10 ms); other gets each datagram that is not the room's.
+    std::function<void(UdpSocket&)> tick;
+    std::function<void(UdpSocket&, const uint8_t*, size_t, Addr from)> other;
 };
 
 class Lobby {

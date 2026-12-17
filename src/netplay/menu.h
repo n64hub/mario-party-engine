@@ -31,7 +31,8 @@ namespace mp_netplay_menu {
 void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id);
 
 // Room codes (the hole punch through a mailbox): when set, the page offers "Host with a room code" and a Room code
-// field. Each runs on a thread of its own and may take seconds; null with why when it fails.
+// field. Each runs on a thread of its own and may take seconds; null with why when it fails. add_option sets
+// room_code.h's (host_by_code, join_by_code) unless MPNET_MAILBOX=off; set_room_codes replaces them.
 struct RoomCodes {
     std::function<std::unique_ptr<netplay::Lobby>(netplay::LobbyOptions options, std::string& code, std::string& why)>
         host;
