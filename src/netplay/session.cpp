@@ -12,13 +12,16 @@
 //   BLOB_ACK  either way      how much of a blob arrived, in order
 //   JOIN      guest -> host   its ping (the 90th percentile of 25 samples), once its game set is sent
 //   VERDICT   host -> guest   accepted, or refused with a line for each thing that differs
-//   INPUT     guest -> host   its reports and fingerprints the host hasn't acknowledged, how far it has the
-//                             others' reports; its timing (for the delays and the pace); a repair's outcome
+//   INPUT     guest -> host   its reports the host hasn't acknowledged (first, for RELAY), its fingerprints, how
+//                             far it has the others' reports; its timing (for the delays and the pace); a repair's
+//                             outcome
 //   FRAME     host -> guest   every other seat's reports the guest hasn't acknowledged (the host's own and the
-//                             other guests', passed on as they come); the guest's input delay; its timing; a dump
-//                             request; a repair's frame; the match's end
+//                             other guests'); the guest's input delay; its timing; a dump request; a repair's frame;
+//                             the match's end
 //   RSYNC     either way      a repair's questions (guest) and answers (host)
 //   BYE       either way      the match is over
+//   RELAY     host -> guest   another guest's reports, passed on by the host's receiving thread the moment its INPUT
+//                             comes (FRAME carries them too, later)
 #include "netplay.h"
 
 #include <algorithm>
@@ -67,7 +70,7 @@ constexpr uint32_t MAX_DELAY = 60;
 // The timing is summed up once a window of frames: each seat's slack (how early its reports come, at the copy that
 // needs them first) sets its delay, and the copies' lead on each other the pace.
 constexpr uint32_t WINDOW = 30;
-constexpr uint32_t LOWER_AFTER = 8;      // windows of a frame's slack and more before a delay comes down by one
+constexpr uint32_t LOWER_AFTER = 8;      // windows of a frame's slack and more before a delay comes down
 constexpr int64_t SLACK_MARGIN_US = 2000;
 constexpr int32_t NO_SLACK = INT32_MAX;
 constexpr int32_t NO_LEAD = INT32_MIN;
@@ -91,7 +94,7 @@ constexpr uint32_t RS_ASKS_AT_ONCE = 4;  // RSYNCs asking for pieces each resend
 constexpr uint32_t MAX_RESTARTS = 3;
 constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
 
-enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE };
+enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
 enum RsKind : uint8_t { RS_AREAS = 1, RS_DIFF, RS_ASK_PFP, RS_PFP, RS_ASK_PCS, RS_PCS };
 enum EndCode : uint8_t { END_NONE = 0, END_LEFT = 1, END_TIMEOUT = 2, END_DESYNC = 3 };
@@ -466,6 +469,7 @@ struct Session::State {
     // host: the delay each seat should have, and the tuning of it
     uint32_t want_delay[MAX_SEATS] = {};
     uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
     bool same_delay = false;   // every seat gets the largest
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
@@ -481,6 +485,14 @@ struct Session::State {
     std::thread in_thread;
     bool in_on = false;
     int64_t cur_at = 0;        // when the packet being handled came
+    bool cur_checked = false;  // it went through drop already (on the receiving thread)
+    // The host's relay: the receiving thread passes a guest's reports on to the other guests at once, to the
+    // addresses the frame's thread last knew (sync_relay)
+    std::mutex fwd_mu;
+    bool fwd_on = false;
+    uint32_t fwd_gen = 0;
+    bool fwd_known[MAX_SEATS] = {};
+    Addr fwd_addr[MAX_SEATS];
     // the fingerprint
     std::vector<NoiseRange> noise;
     std::vector<Range> dynamic;
@@ -897,7 +909,7 @@ struct Session::State {
                 } else if (stage == 1) {
                     head(w, JOIN);
                     w.u32(ping);
-                    w.u8(uint8_t(std::clamp<int>(cfg.delay, 0, int(MAX_DELAY))));  // its input delay setting: its least delay
+                    w.u8(uint8_t(std::clamp<int>(cfg.delay, 0, int(MAX_DELAY))));  // its least delay
                     send(0, w);
                 }
             }
@@ -1049,7 +1061,14 @@ struct Session::State {
                 Addr from;
                 int n = sock.recv_from(buf, sizeof buf, from, 20);
                 if (n > 0) {
-                    Datagram d{std::vector<uint8_t>(buf, buf + n), from, now_us()};
+                    int64_t at = now_us();
+                    if (drop && drop(sock, buf, size_t(n))) {
+                        continue;
+                    }
+                    if (host) {
+                        relay(buf, size_t(n), from);
+                    }
+                    Datagram d{std::vector<uint8_t>(buf, buf + n), from, at};
                     {
                         std::lock_guard<std::mutex> lock(in_mu);
                         inbox.push_back(std::move(d));
@@ -1067,6 +1086,60 @@ struct Session::State {
             in_stop = true;
             in_thread.join();
             in_on = false;
+        }
+    }
+
+    // The host's relay, on the receiving thread: a guest's INPUT of this match, from the address the seat plays from,
+    // has its reports (the list INPUT starts with) passed on to every other guest as a RELAY, at once. The frame's
+    // thread handles the INPUT as ever (and FRAME carries the reports again).
+    void relay(const uint8_t* data, size_t size, const Addr& from) {
+        Reader r(data, size);
+        if (r.u32() != MAGIC || r.u8() != VERSION || r.u8() != INPUT) {
+            return;
+        }
+        int s = r.u8();
+        r.u8();
+        uint64_t key = r.u64();
+        uint32_t gen = r.u32();
+        size_t list_at = r.at;
+        read_reports(r, nullptr, 0);
+        if (r.bad || key != cfg.key || s < 1 || s >= MAX_SEATS) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        if (!fwd_on || gen != fwd_gen || !fwd_known[s] || fwd_addr[s] != from) {
+            return;
+        }
+        Writer w;
+        w.u32(MAGIC);
+        w.u8(VERSION);
+        w.u8(RELAY);
+        w.u8(0);
+        w.u8(0);
+        w.u64(cfg.key);
+        w.u32(gen);
+        w.u8(uint8_t(s));
+        w.bytes(data + list_at, r.at - list_at);
+        if (w.over) {
+            return;
+        }
+        for (int k = 1; k < MAX_SEATS; k++) {
+            if (k != s && fwd_known[k]) {
+                sock.send_to(fwd_addr[k], w.buf, w.n);
+            }
+        }
+    }
+
+    // The frame's thread tells the relay where the guests are now.
+    void sync_relay() {
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        fwd_on = started && !ended && seats > 2;
+        fwd_gen = match_gen;
+        for (int s = 0; s < MAX_SEATS; s++) {
+            fwd_known[s] = s > 0 && s < seats && peers[s].known;
+            if (fwd_known[s]) {
+                fwd_addr[s] = peers[s].addr;
+            }
         }
     }
 
@@ -1098,7 +1171,12 @@ struct Session::State {
             }
             for (Datagram& d : got) {
                 cur_at = d.at;
+                cur_checked = true;
                 handle(d.bytes.data(), d.bytes.size(), d.from);
+            }
+            cur_checked = false;
+            if (host) {
+                sync_relay();
             }
             return;
         }
@@ -1132,7 +1210,7 @@ struct Session::State {
     }
 
     void handle(const uint8_t* data, size_t size, Addr from) {
-        if (drop && drop(sock, data, size)) {
+        if (!cur_checked && drop && drop(sock, data, size)) {
             return;
         }
         Reader r(data, size);
@@ -1302,6 +1380,7 @@ struct Session::State {
 
     void host_input(Reader& r, int s) {
         Peer& p = peers[s];
+        read_reports(r, &reps[s], cur_at);  // first: the relay passes this part on as it is
         uint8_t nhave = r.u8();
         for (uint8_t i = 0; i < nhave && !r.bad; i++) {
             uint8_t of = r.u8();
@@ -1334,7 +1413,6 @@ struct Session::State {
         for (int k = 0; k < seats; k++) {
             slack[k] = int32_t(r.u32());
         }
-        read_reports(r, &reps[s], cur_at);
         if (r.bad) {
             return;
         }
@@ -1457,6 +1535,14 @@ struct Session::State {
             case FRAME:
                 if (gen == match_gen && started) {
                     guest_frame(r);
+                }
+                break;
+            case RELAY:
+                if (gen == match_gen && started) {
+                    uint8_t of = r.u8();
+                    if (!r.bad && of > 0 && of < seats && of != seat) {
+                        read_reports(r, &reps[of], cur_at);
+                    }
                 }
                 break;
             case RSYNC:
@@ -1702,8 +1788,7 @@ struct Session::State {
             sent = now;
             sent_rep = mine.upto;
             sent_dig = dig_made;
-            Writer w;
-            head(w, INPUT);
+            Writer w;  // after the reports (they go first: the host's relay passes them on as they are)
             w.u8(uint8_t(seats - 1));
             for (int r = 0; r < seats; r++) {
                 if (r == seat) continue;
@@ -1728,8 +1813,11 @@ struct Session::State {
                 w.u32(uint32_t(last_slack[r]));
             }
             uint32_t first = std::max(rep_acked, mine.upto > RING ? mine.upto - RING + 1 : 0);
-            write_reports(w, mine, first, mine.upto, w.room());
-            send(0, w);
+            Writer pkt;
+            head(pkt, INPUT);
+            write_reports(pkt, mine, first, mine.upto, pkt.room() > w.n ? pkt.room() - w.n : 0);
+            pkt.bytes(w.buf, w.n);
+            send(0, pkt);
         }
     }
 
@@ -2135,8 +2223,9 @@ struct Session::State {
     }
 
     // Host: each seat's delay, from its reports' slack at every other copy (the least): a report that came after
-    // its frame was asked for (a wait) raises the delay at once, by as many frames as it was late; a delay with
-    // more than a frame to spare everywhere for LOWER_AFTER windows comes down by one. Only windows that start
+    // its frame was asked for (a wait) raises the delay at once, by as many frames as it was late (half the delay
+    // again at most: a long drop is no reason for a long delay after it); a delay with more than a frame to spare
+    // everywhere for LOWER_AFTER windows comes down by the whole frames it had to spare. Only windows that start
     // after the last change took hold count. A copy that runs ahead of the seat (by its lead, the pace's business)
     // asks that much early: that much of a short slack is the pace's to mend, not the delay's (else a copy that
     // can't keep up would drive the others' delays up for nothing).
@@ -2170,9 +2259,14 @@ struct Session::State {
             }
             uint32_t cur = want_delay[r], next = cur;
             if (m < 0) {
-                next = cur + uint32_t((-m + SLACK_MARGIN_US + P - 1) / P);
+                uint32_t late = uint32_t(std::min<int64_t>((-m + SLACK_MARGIN_US + P - 1) / P, MAX_DELAY));
+                next = cur + std::min(late, std::max(2u, cur / 2));
             } else if (all && m > P + SLACK_MARGIN_US) {
-                if (++ok_windows[r] >= LOWER_AFTER) next = cur - 1;
+                ok_least[r] = ok_windows[r] ? std::min(ok_least[r], m) : m;
+                if (++ok_windows[r] >= LOWER_AFTER) {
+                    uint32_t spare = uint32_t(std::min<int64_t>((ok_least[r] - SLACK_MARGIN_US) / P, MAX_DELAY));
+                    next = cur > spare ? cur - spare : 1;
+                }
             } else {
                 ok_windows[r] = 0;
             }

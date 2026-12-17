@@ -59,10 +59,10 @@ zeroing and the test tools are his; the credit lines in each file say which part
 
 - **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
   reports its local pads and facts for frame `t + D`, `D` its own input delay. The host passes each guest's reports on
-  to the other guests the moment they come, and every copy (the host too) makes frame `f` itself once every seat's
-  report for `f` is in: each game port takes the pads of the seat and controller `MPNET_PORTS` maps to it (a port no
-  one has reads as "no controller"), and the facts are OR'd. The frames before the first reports are the same on every
-  copy: every fact set, no pads.
+  to the other guests the moment they come (its receiving thread sends them on as a `RELAY`), and every copy (the
+  host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
+  and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
+  frames before the first reports are the same on every copy: every fact set, no pads.
 - **Never a timer between a pad and the wire.** A report goes out the moment the game's flush makes it. Every packet
   carries every report the other side has not confirmed yet (as many as fit in 1400 bytes, a report's zero words left
   out), so a lost packet costs nothing the next one does not carry; resends go every 10 ms while something is
@@ -75,10 +75,12 @@ zeroing and the test tools are his; the credit lines in each file say which part
   matches), with 2 ms to spare. Every seat starts at the highest of these, so the first frames are the same
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
   30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
-  the others, the pace's business), down a frame after 8 windows in a row with more than a frame to spare at every
-  copy, and only from windows after the last change took hold. A seat moves up by repeating its last report for the
-  frames in between, and down by leaving out a report the same as the one before it, so no button is lost.
-  `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto, the least that does not stall.
+  the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
+  to a delay that fits the network, not the drop), down by the whole frames it had to spare after 8 windows in a row
+  with more than a frame to spare at every copy, and only from windows after the last change took hold. A seat
+  moves up by repeating its last report for the frames in between, and down by leaving out a report the same as the
+  one before it, so no button is lost. `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto,
+  the least that does not stall.
 - **The pace.** Each packet carries how far through its frames the sender is; a copy that runs ahead of the others
   (a guest ahead of the host, or the host ahead of every guest) slows down until it is level, a tenth of a
   frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
@@ -315,4 +317,68 @@ play, on the machine's steady clock (one clock for every process on the PC). Fro
 | input to screen | from a copy handing over its pad to the last copy playing the frame that carries it: p50, p95, max, in ms and in frames. Add the game's own drawing for what a player sees |
 
 `emu.py` reports them for every run and fails a run past its profile's limits; `np_test.py` reports them for a game.
-The limits are set from measured runs with room for a busy CI runner; the lag card (A7) tightens them as it cuts lag.
+The limits are the lag table's numbers below with room for a busy CI runner.
+
+### The lag table
+
+`python -I tools/netplay/emu.py --emu build/netplay --suite lag --jobs 4 --table` plays every network profile at 2, 3
+and 4 players, 1800 frames (30 s) each, at 60 frames a second, and prints this table. The profiles (`relay.py`) change
+one thing at a time: `rttN` is a steady N ms round trip on every guest's link to the host; `jitterN` is a 60 ms round
+trip with up to N ms more each way, packet by packet; `lossN` is a 60 ms round trip losing N% of packets each way;
+`bad` and `awful` are the CI's (all of it at once). Measured on an 8-core Linux PC, 17 Dec 2026, before the lag card
+(A7, a delay from ping at about 33 ms a frame, frames made by the host) and after it (this core):
+
+| Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- |
+| lan | 2 | 2 → 1 | 0.0 → 51.7 | 0.0 → 5.5 | 35.6 / 36.8 → 17.4 / 19.8 |
+| lan | 3 | 2 → 1-2 | 0.0 → 96.9 | 0.0 → 6.1 | 36.2 / 39.0 → 18.1 / 35.6 |
+| lan | 4 | 2 → 1-2 | 0.0 → 64.6 | 0.0 → 7.4 | 37.6 / 40.1 → 18.3 / 36.3 |
+| rtt30 | 2 | 2 → 2 | 148.1 → 124.4 | 17.6 → 8.4 | 48.9 / 50.4 → 34.2 / 39.1 |
+| rtt30 | 3 | 2 → 2-4 | 273.2 → 48.0 | 16.3 → 5.4 | 45.9 / 50.5 → 50.8 / 70.9 |
+| rtt30 | 4 | 2 → 2-4 | 56.6 → 36.7 | 14.2 → 8.5 | 46.6 / 50.0 → 51.6 / 71.5 |
+| rtt60 | 2 | 3 → 3-4 | 32.9 → 20.9 | 16.4 → 5.8 | 67.8 / 81.8 → 51.6 / 74.4 |
+| rtt60 | 3 | 3 → 3-5 | 128.0 → 53.6 | 16.5 → 12.3 | 63.1 / 86.4 → 83.9 / 91.4 |
+| rtt60 | 4 | 3 → 2-5 | 212.5 → 130.7 | 16.8 → 27.5 | 63.4 / 92.2 → 84.2 / 88.7 |
+| rtt120 | 2 | 5 → 4-6 | 9513.4 → 203.0 | 38.7 → 50.4 | 130.5 / 185.6 → 84.6 / 102.7 |
+| rtt120 | 3 | 5 → 4-9 | 9475.3 → 225.3 | 39.7 → 54.9 | 124.1 / 186.3 → 134.1 / 159.8 |
+| rtt120 | 4 | 5 → 4-9 | 10046.0 → 182.2 | 40.0 → 55.0 | 124.7 / 187.1 → 134.5 / 159.9 |
+| rtt200 | 2 | 7 → 7-8 | 19650.6 → 354.9 | 86.3 → 78.2 | 208.0 / 305.2 → 117.7 / 144.4 |
+| rtt200 | 3 | 7 → 7-14 | 19943.0 → 254.3 | 86.5 → 50.8 | 204.3 / 306.7 → 217.9 / 247.2 |
+| rtt200 | 4 | 7 → 7-14 | 20033.5 → 286.5 | 88.1 → 52.7 | 204.5 / 306.9 → 217.9 / 249.6 |
+| jitter5 | 2 | 3 → 3-4 | 3865.9 → 127.1 | 17.3 → 17.3 | 75.9 / 104.9 → 51.0 / 75.1 |
+| jitter5 | 3 | 3 → 3-6 | 4537.3 → 272.3 | 17.3 → 16.8 | 71.2 / 106.7 → 84.0 / 108.5 |
+| jitter5 | 4 | 3 → 3-6 | 4734.0 → 206.0 | 21.9 → 18.6 | 71.9 / 107.4 → 84.9 / 108.7 |
+| jitter20 | 2 | 4 → 3-5 | 15615.1 → 494.8 | 34.1 → 34.4 | 106.3 / 140.6 → 67.4 / 84.0 |
+| jitter20 | 3 | 4 → 3-7 | 15487.9 → 681.1 | 30.5 → 47.2 | 96.0 / 142.9 → 117.3 / 124.2 |
+| jitter20 | 4 | 4 → 3-7 | 15101.7 → 425.6 | 36.3 → 45.5 | 97.2 / 144.2 → 117.9 / 123.2 |
+| jitter50 | 2 | 5 → 5-6 | 26472.9 → 480.1 | 73.7 → 56.6 | 155.5 / 214.3 → 100.9 / 107.8 |
+| jitter50 | 3 | 5 → 5-10 | 27642.6 → 556.9 | 75.0 → 53.9 | 148.2 / 219.9 → 167.3 / 177.4 |
+| jitter50 | 4 | 5 → 5-11 | 27809.1 → 656.2 | 79.4 → 41.2 | 150.9 / 222.3 → 168.7 / 184.0 |
+| loss1 | 2 | 3 → 3-5 | 1188.6 → 98.9 | 15.4 → 16.4 | 77.3 / 97.1 → 50.7 / 83.8 |
+| loss1 | 3 | 3 → 2-6 | 2124.2 → 111.7 | 20.9 → 45.2 | 65.2 / 97.5 → 83.9 / 93.5 |
+| loss1 | 4 | 3 → 2-6 | 2250.4 → 98.8 | 34.5 → 29.9 | 65.0 / 97.7 → 84.1 / 100.9 |
+| loss5 | 2 | 3 → 3-6 | 5526.6 → 217.1 | 45.1 → 30.2 | 81.8 / 103.6 → 68.0 / 100.5 |
+| loss5 | 3 | 3 → 2-7 | 7713.0 → 252.0 | 50.7 → 27.5 | 68.1 / 104.5 → 85.5 / 117.8 |
+| loss5 | 4 | 3 → 2-6 | 9410.6 → 535.7 | 49.6 → 49.9 | 69.8 / 105.1 → 100.2 / 106.8 |
+| bad | 2 | 9 → 8-10 | 27977.8 → 814.2 | 124.4 → 100.2 | 274.9 / 370.1 → 153.0 / 172.4 |
+| bad | 3 | 9 → 9-18 | 28077.8 → 513.5 | 95.7 → 49.1 | 252.5 / 376.7 → 269.1 / 304.3 |
+| bad | 4 | 8 → 8-18 | 30650.2 → 870.8 | 112.8 → 78.2 | 254.2 / 376.5 → 283.5 / 301.9 |
+| awful | 2 | 17 → 16-20 | 31876.1 → 1055.4 | 243.4 → 147.0 | 584.1 / 776.2 → 304.5 / 335.2 |
+| awful | 3 | 17 → 16-36 | 33700.2 → 1386.7 | 255.1 → 98.7 | 524.7 / 779.5 → 550.7 / 612.6 |
+| awful | 4 | 16 → 16-35 | 35018.1 → 1445.2 | 328.3 → 100.6 | 528.9 / 786.0 → 567.1 / 596.1 |
+
+What it shows:
+
+- **Stalls are nearly gone.** Before, a guest needed a whole round trip but its delay covered about half of one, so
+  from a 120 ms round trip or 20 ms of jitter on, the copies hitched every few frames (10 to 35 seconds of every
+  minute). Now each seat's delay is what its reports need, measured as the match goes, and what is left is under a
+  second a minute even on `bad`: a packet now and then later than the last ones were (jitter, a loss).
+- **Two players: input to screen drops by a quarter to a half.** A report goes straight from one copy to the other,
+  so the delay is about half the round trip: 17 ms on a LAN (one frame), 118 ms at 200 ms (208 before).
+- **Three and four players pay the star.** A guest's report reaches another guest through the host, two links, so the
+  guests' delay is about a whole round trip (the host's, half). The host passes reports on as they come, on its
+  receiving thread, so the hop costs no frame of its own. On a LAN their input to screen halves too. From 30 ms on,
+  it is 5 to 40 ms more than before at p50: the guests' delay used to be too short for the two links, and the copies
+  made up for it by waiting every few frames (the stalls). At p95 it is less from 120 ms on.
+- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (5 to 7 ms at most, under 0.1 s a
+  minute in all; scheduling, mostly); a player who would rather have none sets the room's input delay to 2.
