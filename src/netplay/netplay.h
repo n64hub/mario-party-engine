@@ -105,6 +105,9 @@ struct Config {
     int delay = 0;           // this player's least input delay in frames (0, Auto: the least that doesn't stall)
     uint64_t key = 0;        // packets with another key are dropped
     std::string port_map;    // host: "seat.controller" per game port, "-" for none ("0.0,1.0,-,-")
+    // host: the address each seat's HELLO must come from (a room's: its guests', each checked by a cookie); a seat with
+    // none set is the first free one asked for, whoever asks with the key
+    Addr seat_addr[MAX_SEATS];
     std::string log_dir;     // logs and RDRAM dumps ("": no files)
     std::string record;      // record every agreed frame and sum here
     std::string replay;      // Role::Replay: play this recording back

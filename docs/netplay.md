@@ -55,11 +55,70 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 | --- | --- | --- |
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
-| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
+| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
 | the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, The Online menu), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
 a room joined by address uses no mailbox. UPnP never leaves the home network.
+
+### What the network can and can't do
+
+Every packet path was reviewed before online play shipped (A1's core, A3's room and menu, A5's punch, room codes and
+mailbox). In short: the packets are not encrypted, so anyone who can see them can read them and send their own, but
+anyone who can't see them can't take a seat, move one, end a match or change a frame.
+
+- **What goes in clear.** The core's packets (`MPNP`) and the room's (`MPLB`) are plain UDP: the pads, names, pings,
+  the game check's lines, the save and the room's 64-bit key. Someone on the way (the same Wi-Fi, a router, the
+  internet company) can read all of it and send packets as any player: end the match, or play someone's pads. Only
+  the mailbox's notes are sealed (AES-256-GCM, above). Sealing every packet would close this in room-code rooms only
+  (an address room has no secret to seal with), and it is not done.
+- **The keys.** An address room's key is `room_key(game_id)`, which anyone can work out: it keeps other programs' and
+  other games' packets out, nothing more. A room code's key comes from the code's secret, so nobody can guess it, but
+  it goes in clear, so anyone on the way has it.
+- **A seat is its address and its secret.** HELLO (only ever to the host) and PONG (only ever to a guest) carry the
+  room's key. In its PONG, sent to that address alone, the host gives each seat a random 64-bit secret; every other
+  packet's key is the room's key XOR the seat's secret, either way. So a packet with only the room's key (from any
+  guest, or anyone with the address) can't pass as another seat, move a seat (or the host) to another address, or
+  answer for them. After the start no HELLO gets a seat. A match started from a room gives each seat only to the
+  address the room had for it (`Config::seat_addr`); a match started by `MPNET_JOIN` (tests, the harness) gives a
+  seat to the first HELLO with the key. `netplay_loopback takeover` sends both copies every kind of packet as the
+  other seat, with and without the key, the whole match; the match plays on unharmed.
+- **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
+  from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
+  100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
+  so nobody off the way can close or rewrite a guest's room.
+- **Bounds.** Every count a packet gives is checked before it is used: 2 to 4 seats; frames in a ring of 256, a delay
+  of at most 60; 1400 bytes a datagram; 1 MB a blob (the save, the turn save); 4096 datagrams waiting for the game's
+  thread; a game set of 64 KB, at most 64 items of 64 characters; a name of 24; 900 bytes of difference lines; a
+  repair's pieces only inside the game's RDRAM; a mailbox note of 1 KB; 16 punches at a time and 256 for a room's
+  life. Nothing a packet says grows memory past these.
+- **Nothing runs as code.** No packet carries code or a file to load (the handover's `modfix.c` is not here). The
+  host's save becomes `online.bin`, sized to the game's save; its options reach `apply_options` only for the keys the
+  game lists, each once (the game checks their values); its turn save reaches the game's `restart` hook, which must
+  check its size before using it (`engine_native.h`).
+- **The host is trusted with the game, not the PC.** The host decides every frame, sends the save, the options and
+  the turn save, and a repair writes its RDRAM into the others'. So a host can play anyone's pads and change the
+  game's state on every copy, as a host of a board game can. It can't reach past the game's emulated memory and
+  save. A guest only ever hears the host (the host passes the others' pads on).
+- **The mailbox** (room codes). ntfy.sh sees each player's public IP, when they post and read, the topic, the sealed
+  notes' sizes and the User-Agent `mario-party-engine-netplay`: so which IPs met in one room, but not the notes'
+  addresses, names or anything of the game. The code's 56 random bits can't be guessed through the mailbox, but the
+  topic and the room's key are each a SHA-256 of the secret, so whoever has one (ntfy, or anyone on the way who reads
+  a packet) can find the code offline in about 2^55 SHA-256s: weeks on one graphics card, hours on many. By then the
+  room is long closed, and the code gives no more than they already see.
+- **Punching.** Every holder of the code reads every line. A guest takes the host's probes only from the host's own
+  addresses (its line's), so another holder can't answer as the host. The host probes the addresses in each guest's
+  line, at most 8, never 0.x, multicast or broadcast, each line once and 16 at a time: someone with the code can have
+  the host send a few 22-byte probes a second to 8 addresses of their choosing for 10 s. That stays: it is how
+  punching works, and it is too little to harm anyone.
+- **UPnP.** Any device on the home network can answer the search, so one can pose as the router. Only answers from
+  home (private) addresses are taken; the description, its URLBase and the controlURL are followed only to the
+  address that answered; nothing that would add a line or a header to a request is used; at most 64 services are
+  read. A device posing as the router can still put a false internet address on the room's line, or refuse the
+  forward. A crashed game's forward lasts its hour (or, on a router that keeps only forwards with no time limit,
+  until the next host on that port replaces it).
+- **Randomness.** Seats' secrets, ids, cookies, nonces and room codes come from `std::random_device`, the system's
+  random source with MSVC and with GCC and Clang on Linux.
 
 ### Testing it
 
@@ -369,9 +428,10 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
 - **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
-The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, SET for
-its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
-anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out.
+The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
+to a new one, SET for its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
+anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
+can't do, above).
 
 A game shows it by registering, in its launcher setup, every program that does (Trinity included):
 

@@ -8,10 +8,13 @@
 //   refused   a copy with another ROM is refused, with the line that says so
 //   replay    the recording of a match plays back with every frame's fingerprint the same
 //   aspect    copies with windows of three shapes play by the widest, and so does the match's replay
+//   takeover  a third program that knows the room's key sends both copies every kind of packet as the other seat,
+//             from its own address, from before the start: nobody's seat moves to it, and the match plays on unharmed
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -512,6 +515,61 @@ void test_aspect(const std::string& logs) {
           g.play_aspect);
 }
 
+// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 3, u8 type, u8 seat, u8 0, u64 key, u32 gen.
+std::vector<uint8_t> forged(uint8_t type, uint8_t seat, uint64_t key, uint32_t gen) {
+    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 3, type, seat, 0};
+    for (int i = 0; i < 8; i++) p.push_back(uint8_t(key >> (8 * i)));
+    for (int i = 0; i < 4; i++) p.push_back(uint8_t(gen >> (8 * i)));
+    p.resize(p.size() + 64, 0);  // a body of zeros: a BYE's text, a frame of nothing
+    return p;
+}
+
+void test_takeover() {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.seat = 0;
+    g.seat = 1;
+    g.drop = [](UdpSocket&, const uint8_t*, size_t) { return false; };
+    CHECK(h.sock.open(0) && g.sock.open(0), "sockets");
+    g.cfg = guest_cfg(h.sock.local_addr().port);
+    Addr to_host{0x7F000001u, h.sock.local_addr().port}, to_guest{0x7F000001u, g.sock.local_addr().port};
+    std::atomic<bool> over{false};
+    std::atomic<int> sent{0};
+    // Seat 1 is the guest's address, as a room's match has it (Config::seat_addr): Eve's HELLOs, from before the start
+    // on, get no seat. (A match with no seat_addr, MPNET_JOIN's, gives a seat to the first HELLO with the key.)
+    h.cfg.seat_addr[1] = to_guest;
+    std::thread eve([&] {
+        UdpSocket e;
+        e.open(0);
+        while (!over) {
+            for (uint8_t type = 1; type <= 11; type++) {
+                for (uint32_t gen = 0; gen < 3; gen++) {
+                    for (uint64_t key : {uint64_t(0xC0FFEE), uint64_t(0)}) {
+                        auto p = forged(type, 1, key, gen);  // as the guest, to the host
+                        e.send_to(to_host, p.data(), p.size());
+                        p = forged(type, 0, key, gen);  // as the host, to the guest
+                        e.send_to(to_guest, p.data(), p.size());
+                        sent += 2;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    std::thread a([&] { h.run(); });
+    std::thread b([&] { g.run(); });
+    a.join();
+    b.join();
+    over = true;
+    eve.join();
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.agreed.size() == h.frames && g.agreed.size() == g.frames, "played %zu / %zu of %u frames (%s / %s)",
+          h.agreed.size(), g.agreed.size(), h.frames, h.error.c_str(), g.error.c_str());
+    check_frames(h, g);
+    CHECK(same_ram(h, g), "the copies' RDRAM differs");
+    std::printf("  (%d forged datagrams)\n", sent.load());
+}
+
 // The noise list's lines: the reason after the addresses, or as a comment; a range with no reason is refused.
 void test_noise_list() {
     std::vector<NoiseRange> out;
@@ -551,6 +609,7 @@ int main(int argc, char** argv) {
         {"replay", [&] { test_replay(logs); }},
         {"aspect", [&] { test_aspect(logs); }},
         {"noise", test_noise_list},
+        {"takeover", test_takeover},
     };
     std::filesystem::create_directories(logs + "/repair");
     for (auto& t : tests) {

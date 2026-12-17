@@ -7,6 +7,8 @@
 //   behind     a router whose internet address is a home one: said
 //   ours       a forward of ours already there (a crashed game's) is replaced, not skipped
 //   none       nobody answers the search, or something does that doesn't forward: null, and why
+//   elsewhere  a router whose description sends this PC's requests to another address, or writes into a request's
+//              head (a line of its own, a header): nothing is asked of anyone
 //   parts      the XML and chunked-HTTP reading
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
@@ -54,6 +56,8 @@ public:
     bool permanent_only = false;
     bool no_forwarding = false;  // its description has no WANIPConnection service
     bool chunked = false;        // answers in chunks
+    std::string control = "ctl/IPConn";  // its description's controlURL
+    std::string service = kSvc;          // and the connection service's serviceType
 
     std::mutex m;
     std::map<int, Forward> forwards;
@@ -82,6 +86,7 @@ public:
         std::lock_guard<std::mutex> lock(m);
         return forwards[port];
     }
+    uint16_t http_port() const { return http_.port(); }
     // Waits up to 3 s for the forward on `port` to be gone.
     bool gone(int port) {
         for (int i = 0; i < 300 && has(port); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -113,15 +118,15 @@ private:
     }
 
     std::string description() const {
-        std::string svc = no_forwarding ? "urn:schemas-upnp-org:service:Layer3Forwarding:1" : kSvc;
+        std::string svc = no_forwarding ? "urn:schemas-upnp-org:service:Layer3Forwarding:1" : service;
         return "<?xml version=\"1.0\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device><deviceType>"
                "urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><friendlyName>Pretend Router"
                "</friendlyName><deviceList><device><deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>"
                "<deviceList><device><serviceList>\n<service><serviceType>"
                "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1</serviceType><controlURL>/wancic</controlURL>"
                "</service>\n<service><serviceType>" +
-               svc + "</serviceType><serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId><controlURL>ctl/IPConn"
-                     "</controlURL></service>\n</serviceList></device></deviceList></device></deviceList></device>"
+               svc + "</serviceType><serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId><controlURL>" + control +
+               "</controlURL></service>\n</serviceList></device></deviceList></device></deviceList></device>"
                      "</root>";
     }
 
@@ -297,6 +302,27 @@ void test_none() {
     CHECK(why.find("doesn't offer port forwarding") != std::string::npos, "%s", why.c_str());
 }
 
+void test_elsewhere() {
+    // {controlURL, what follows the service's type}; @ is the router's HTTP port
+    const char* tries[][2] = {
+        {"http://127.0.0.2:@/ctl/IPConn", ""},                                   // another address (the same server)
+        {"ctl/IPConn HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Smuggled: 1", ""},       // a request line of its own
+        {"ctl/IPConn", "\"\r\nX-Smuggled: \"urn:x:WANIPConnection:1"},          // a header in the SOAPAction
+    };
+    for (auto& t : tries) {
+        FakeRouter r;
+        r.control = t[0];
+        size_t at = r.control.find('@');
+        if (at != std::string::npos) r.control.replace(at, 1, std::to_string(r.http_port()));
+        r.service = std::string(kSvc) + t[1];
+        std::string why;
+        auto f = PortForward::open(17100, why, r.options());
+        CHECK(!f, "a forward through %s", t[0]);
+        std::lock_guard<std::mutex> lock(r.m);
+        CHECK(r.actions.empty(), "the router was asked something (%zu actions) through %s", r.actions.size(), t[0]);
+    }
+}
+
 void test_parts() {
     std::string v;
     CHECK(upnp_detail::xml_tag("<a><s:Body><u:X><NewExternalIPAddress> 1.2.3.4\r\n</NewExternalIPAddress>",
@@ -322,7 +348,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"open", test_open}, {"taken", test_taken}, {"permanent", test_permanent}, {"behind", test_behind},
-                 {"ours", test_ours}, {"none", test_none},   {"parts", test_parts}};
+                 {"ours", test_ours}, {"none", test_none},   {"elsewhere", test_elsewhere}, {"parts", test_parts}};
     for (auto& t : tests) {
         bool want = argc == 1;
         for (int i = 1; i < argc; i++) want |= !std::strcmp(argv[i], t.name);

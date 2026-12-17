@@ -5,8 +5,11 @@
 //   match     the started room's copies connect as one match on the host's delay and ports and play frames
 //   leave     a guest that leaves is gone from the host's room; the host closing it closes the guests'
 //   full      a room of two turns a third player away, saying it is full
+//   cookie    an HI gets no seat and no ROOM until it says back the cookie the host sent its address, and the
+//             cookie is smaller than the HI (a made-up sender's address gets nothing bigger than what was sent)
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -181,6 +184,11 @@ void test_match() {
           "the host's match: seats %d delay %d", hm.config.seats, hm.config.delay);
     CHECK(gm.config.role == Role::Join && gm.config.want_seat == 1 && gm.config.port_map == "0.0,1.0,-,-",
           "the guest's: seat %d ports %s", gm.config.want_seat, gm.config.port_map.c_str());
+    // the match's seat 1 is the guest's address alone, and the room had no seat 2
+    CHECK(hm.config.seat_addr[1].ip && hm.config.seat_addr[1].port == gm.socket.local_addr().port &&
+              !hm.config.seat_addr[2].ip,
+          "the host's match takes seat 1 from %s (the guest is on port %u)", to_string(hm.config.seat_addr[1]).c_str(),
+          gm.socket.local_addr().port);
     // the match on the room's sockets
     std::vector<uint8_t> rdram[2] = {std::vector<uint8_t>(1 << 20), std::vector<uint8_t>(1 << 20)};
     bool ok[2] = {};
@@ -252,6 +260,66 @@ void test_full() {
     CHECK(b->view().why == "The room is full.", "why: %s", b->view().why.c_str());
 }
 
+// A room packet by hand: lobby.cpp's head (u32 'MPLB', u8 version 2, u8 type, u16 0, u64 key), then the rest.
+struct Packet {
+    std::vector<uint8_t> b;
+    Packet& u8(uint8_t v) { b.push_back(v); return *this; }
+    Packet& u16(uint16_t v) { return u8(uint8_t(v)).u8(uint8_t(v >> 8)); }
+    Packet& u32(uint32_t v) { return u16(uint16_t(v)).u16(uint16_t(v >> 16)); }
+    Packet& u64(uint64_t v) { return u32(uint32_t(v)).u32(uint32_t(v >> 32)); }
+    Packet(uint8_t type, uint64_t key) { u32(0x424C504Du).u8(2).u8(type).u16(0).u64(key); }
+};
+uint64_t get64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= uint64_t(p[i]) << (8 * i);
+    return v;
+}
+
+void test_cookie() {
+    auto host = open_host(options("Host"));
+    UdpSocket s;
+    CHECK(s.open(0), "a socket");
+    const uint64_t id = 0x5EED5EED12345678ull;
+    auto hi = [&](uint64_t cookie) {
+        Packet p(1, 0x1234);  // HI
+        p.u64(id).u32(0).u32(0).u8(3).u8('E').u8('v').u8('e').u8(0).u32(0).u64(cookie);
+        return p.b;
+    };
+    std::vector<uint8_t> first = hi(0);
+    uint64_t cookie = 0;
+    int cookies = 0, others = 0;
+    size_t biggest = 0;
+    for (int i = 0; i < 10; i++) {
+        s.send_to(local(host->view().port), first.data(), first.size());
+        uint8_t buf[1500];
+        Addr from;
+        int64_t until = now_ms() + 100;
+        for (int n; (n = s.recv_from(buf, sizeof buf, from, int(std::max<int64_t>(0, until - now_ms())))) > 0;) {
+            if (n >= 32 && buf[5] == 5 && get64(buf + 16) == id) {
+                cookies++;
+                cookie = get64(buf + 24);
+                biggest = std::max(biggest, size_t(n));
+            } else {
+                others++;
+            }
+        }
+    }
+    CHECK(cookies >= 5 && others == 0, "%d cookies, %d other packets for 10 HIs with none", cookies, others);
+    CHECK(biggest < first.size(), "a %zu-byte COOKIE for a %zu-byte HI", biggest, first.size());
+    CHECK(host->view().players.size() == 1, "%zu players before the cookie came back", host->view().players.size());
+    std::vector<uint8_t> second = hi(cookie);
+    int rooms = 0;
+    for (int i = 0; i < 10 && !rooms; i++) {
+        s.send_to(local(host->view().port), second.data(), second.size());
+        uint8_t buf[1500];
+        Addr from;
+        int n = s.recv_from(buf, sizeof buf, from, 100);
+        rooms += n >= 24 && buf[5] == 3 && get64(buf + 16) == id;  // ROOM, with the id back
+    }
+    CHECK(rooms > 0, "no ROOM once the cookie came back");
+    CHECK(wait_for([&] { return player(host->view(), "Eve") != nullptr; }), "Eve has a seat with the cookie");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -259,7 +327,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"room", test_room}, {"differs", test_differs}, {"match", test_match}, {"leave", test_leave},
-                 {"full", test_full}};
+                 {"full", test_full}, {"cookie", test_cookie}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;

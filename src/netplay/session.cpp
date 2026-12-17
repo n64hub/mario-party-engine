@@ -23,7 +23,14 @@
 //   BYE       either way      the match is over
 //   RELAY     host -> guest   another guest's reports, passed on by the host's receiving thread the moment its INPUT
 //                             comes (FRAME carries them too, later)
+//
+// The head's key is the room's key (Config::key) on HELLO and PONG only. Every other packet's is the room's key XOR its
+// seat's secret: a random 64-bit number the host makes when it gives a guest its seat, and sends in PONG to that
+// guest's address alone. So a packet for or from a seat is believed only with that seat's secret: another player in
+// the room, or anyone with the room's key who can't see that seat's packets, can't speak for it, move it to another
+// address or play its host (docs/netplay.md, What the network can and can't do).
 #include "netplay.h"
+#include "stun.h"  // random_bytes
 
 #include <algorithm>
 #include <atomic>
@@ -62,7 +69,7 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 2;
+constexpr uint8_t VERSION = 3;  // 3: the seat's secret in the key
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -94,6 +101,8 @@ constexpr uint32_t RS_ASK = 30;          // pieces asked for in one RSYNC
 constexpr uint32_t RS_ASKS_AT_ONCE = 4;  // RSYNCs asking for pieces each resend
 constexpr uint32_t MAX_RESTARTS = 3;
 constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
+constexpr size_t KEY_AT = 8;        // the key's place in the head
+constexpr size_t MAX_INBOX = 4096;  // datagrams waiting for the frame's thread (a stalled game); more are dropped
 
 enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
@@ -405,6 +414,7 @@ int32_t pos_diff(uint32_t a, uint32_t b) { return int32_t(a - b); }
 struct Peer {
     bool known = false;
     Addr addr;
+    uint64_t secret = 0;  // its seat's (on a guest, peers[0]'s is this copy's own seat's)
     int64_t heard = 0;
     // connecting (host)
     std::vector<int64_t> pongs;
@@ -509,6 +519,7 @@ struct Session::State {
     uint32_t fwd_gen = 0;
     bool fwd_known[MAX_SEATS] = {};
     Addr fwd_addr[MAX_SEATS];
+    uint64_t fwd_secret[MAX_SEATS] = {};
     // the fingerprint
     std::vector<NoiseRange> noise;
     std::vector<Range> dynamic;
@@ -626,11 +637,22 @@ struct Session::State {
         w.u32(match_gen);
     }
 
+    // The key a packet of this type to or from seat `to`'s copy carries (on a guest, `to` is 0: the host).
+    uint64_t key_for(uint8_t type, int to) const {
+        return type == HELLO || type == PONG ? cfg.key : cfg.key ^ peers[to].secret;
+    }
+
     void send(int to, const Writer& w) {
-        if (!w.over && peers[to].known) {
+        if (!w.over && peers[to].known && w.n >= KEY_AT + 8) {
+            uint8_t out[MAX_PACKET];
+            std::memcpy(out, w.buf, w.n);
+            uint64_t key = key_for(w.buf[5], to);
+            for (int i = 0; i < 8; i++) {
+                out[KEY_AT + i] = uint8_t(key >> (8 * i));
+            }
             // a punched socket is connected to its one peer, and some systems refuse sendto on it
-            if (!sock.send_to(peers[to].addr, w.buf, w.n) && handed) {
-                sock.send(w.buf, w.n);
+            if (!sock.send_to(peers[to].addr, out, w.n) && handed) {
+                sock.send(out, w.n);
             }
         }
     }
@@ -973,8 +995,12 @@ struct Session::State {
         }
         uint32_t n = r.u32();
         const uint8_t* save = r.take(n);
+        bool ports_ok = true;
+        for (int p = 0; p < PORTS; p++) {
+            ports_ok = ports_ok && (pmap[p] == 0 || (pmap[p] - 1) / 4 < seats);  // a seat in the match
+        }
         if (r.bad || delay < 1 || delay > MAX_DELAY || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats ||
-            (aspect != 0 && play_aspect == 0.0f)) {
+            !ports_ok || (aspect != 0 && play_aspect == 0.0f)) {
             error = "the host's start makes no sense";
             say("%s", error.c_str());
             return false;
@@ -1092,12 +1118,19 @@ struct Session::State {
                     if (drop && drop(sock, buf, size_t(n))) {
                         continue;
                     }
+                    Reader head(buf, size_t(n));
+                    if (head.u32() != MAGIC || head.u8() != VERSION) {
+                        continue;  // not the match's: nothing to keep it for
+                    }
                     if (host) {
                         relay(buf, size_t(n), from);
                     }
                     Datagram d{std::vector<uint8_t>(buf, buf + n), from, at};
                     {
                         std::lock_guard<std::mutex> lock(in_mu);
+                        if (inbox.size() >= MAX_INBOX) {
+                            continue;  // the frame's thread is stopped (a game that hangs); a flood can't grow it
+                        }
                         inbox.push_back(std::move(d));
                     }
                     in_cv.notify_one();
@@ -1130,11 +1163,11 @@ struct Session::State {
         uint32_t gen = r.u32();
         size_t list_at = r.at;
         read_reports(r, nullptr, 0);
-        if (r.bad || key != cfg.key || s < 1 || s >= MAX_SEATS) {
+        if (r.bad || s < 1 || s >= MAX_SEATS) {
             return;
         }
         std::lock_guard<std::mutex> lock(fwd_mu);
-        if (!fwd_on || gen != fwd_gen || !fwd_known[s] || fwd_addr[s] != from) {
+        if (!fwd_on || gen != fwd_gen || !fwd_known[s] || fwd_addr[s] != from || key != (cfg.key ^ fwd_secret[s])) {
             return;
         }
         Writer w;
@@ -1152,6 +1185,10 @@ struct Session::State {
         }
         for (int k = 1; k < MAX_SEATS; k++) {
             if (k != s && fwd_known[k]) {
+                uint64_t to_key = cfg.key ^ fwd_secret[k];  // the seat it goes to's
+                for (int i = 0; i < 8; i++) {
+                    w.buf[KEY_AT + i] = uint8_t(to_key >> (8 * i));
+                }
                 sock.send_to(fwd_addr[k], w.buf, w.n);
             }
         }
@@ -1166,6 +1203,7 @@ struct Session::State {
             fwd_known[s] = s > 0 && s < seats && peers[s].known;
             if (fwd_known[s]) {
                 fwd_addr[s] = peers[s].addr;
+                fwd_secret[s] = peers[s].secret;
             }
         }
     }
@@ -1249,7 +1287,20 @@ struct Session::State {
         r.u8();
         uint64_t key = r.u64();
         uint32_t gen = r.u32();
-        if (r.bad || key != cfg.key) {
+        if (r.bad) {
+            return;
+        }
+        // HELLO and PONG carry the room's key; the rest the room's key and the seat's secret (the head's comment). A
+        // HELLO goes only to the host and a PONG only to a guest: the other way, one with the room's key alone would pass
+        // as a seat's packet, and move that seat (or the host) to its sender's address.
+        if (type == (host ? PONG : HELLO)) {
+            return;
+        }
+        int of = host ? from_seat : 0;
+        bool open = type == HELLO || type == PONG;
+        if (open ? key != cfg.key
+                 : of < 0 || of >= MAX_SEATS || !peers[of].known || !peers[of].secret ||
+                       key != key_for(type, of)) {
             return;
         }
         if (host) {
@@ -1266,7 +1317,13 @@ struct Session::State {
                 return s;
             }
         }
-        auto free = [&](int s) { return !peers[s].known || peers[s].refused; };
+        // a seat the room gave to an address is that address's alone; an address with a seat of its own gets no other
+        for (int s = 1; s < seats; s++) {
+            if (cfg.seat_addr[s].ip && cfg.seat_addr[s] == from) {
+                return s;
+            }
+        }
+        auto free = [&](int s) { return !cfg.seat_addr[s].ip && (!peers[s].known || peers[s].refused); };
         if (want >= 1 && want < seats && free(want)) {
             return want;
         }
@@ -1294,6 +1351,11 @@ struct Session::State {
                 p = Peer{};
                 p.known = true;
                 p.addr = from;
+                while (!p.secret) {
+                    uint8_t b[8];
+                    random_bytes(b, sizeof b);
+                    std::memcpy(&p.secret, b, sizeof b);
+                }
                 say("player at %s takes seat %d", to_string(from).c_str(), got);
             }
             p.heard = now;
@@ -1302,6 +1364,7 @@ struct Session::State {
             w.u32(t);
             w.u8(uint8_t(got));
             w.u8(uint8_t(seats));
+            w.u64(p.secret);  // to this address alone: from now on its packets carry it
             send(got, w);
             return;
         }
@@ -1310,7 +1373,7 @@ struct Session::State {
         }
         Peer& p = peers[s];
         if (p.addr != from) {
-            // A router can give a player a new port in the middle of a match: its packets carry its seat and the key.
+            // A router can give a player a new port in the middle of a match: its packets carry its seat's secret.
             say("seat %d now at %s (was %s)", s, to_string(from).c_str(), to_string(p.addr).c_str());
             p.addr = from;
         }
@@ -1480,24 +1543,32 @@ struct Session::State {
             return;
         }
         Peer& h = peers[0];
+        if (type == PONG) {
+            // the room's key only: believed from the address it asked alone, and it moves nothing
+            uint32_t t = r.u32();
+            uint8_t got = r.u8();
+            uint8_t n = r.u8();
+            uint64_t secret = r.u64();
+            if (r.bad || started || from != h.addr || got < 1 || got >= MAX_SEATS || n < 2 || n > MAX_SEATS ||
+                got >= n || !secret) {
+                return;
+            }
+            h.heard = now_ms();
+            seat = got;
+            seats = n;
+            h.secret = secret;
+            if (h.pongs.size() < size_t(HS_SAMPLES)) {
+                h.pongs.push_back(std::max<int64_t>(0, int64_t(uint32_t(now_ms()) - t)));
+            }
+            return;
+        }
         if (from != h.addr) {
+            // the host's router gave it a new port: its packets carry this seat's secret
             say("the host is now at %s (was %s)", to_string(from).c_str(), to_string(h.addr).c_str());
             h.addr = from;
         }
         h.heard = now_ms();
         switch (type) {
-            case PONG: {
-                uint32_t t = r.u32();
-                uint8_t got = r.u8();
-                uint8_t n = r.u8();
-                if (r.bad || started || got < 1 || got >= MAX_SEATS) {
-                    break;
-                }
-                seat = got;
-                seats = n;
-                h.pongs.push_back(std::max<int64_t>(0, int64_t(uint32_t(now_ms()) - t)));
-                break;
-            }
             case VERDICT: {
                 uint8_t ok = r.u8();
                 if (r.bad || started) {
