@@ -51,7 +51,7 @@ def fine_timer():
         _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
 
     # Version 1, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION controlled and off; ProcessPowerThrottling is 4.
-    state = ThrottlingState(1, 0x1 | 0x4, 0)
+    state = ThrottlingState(1, 0x4, 0)
     k32 = ctypes.windll.kernel32
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]

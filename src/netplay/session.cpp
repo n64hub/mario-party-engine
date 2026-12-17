@@ -1189,28 +1189,20 @@ struct Session::State {
     }
 
     // This copy's frame position at time `at` (us), in thousandths of a frame: the frame asked for last, and how far
-    // into its frame time; a frame that waits stays just short of the next (`late`: it is past its frame time).
-    uint32_t pos_at(int64_t at, bool* late = nullptr) const {
+    // into its frame time; a frame that waits stays just short of the next.
+    uint32_t pos_at(int64_t at) const {
         int64_t base = int64_t(ask_t) * 1000, since = at - ask_us;
         if (at < ask_us && prev_ask_us) {
             base -= 1000;
             since = at - prev_ask_us;
         }
         int64_t part = period_us > 0 ? since * 1000 / period_us : 0;
-        if (late) *late = part > 999;
         return uint32_t(base + std::clamp<int64_t>(part, 0, 999));
     }
 
-    // A packet's lead: how far ahead this copy was when it came of where the sender was when it left. Not while this
-    // copy is past its frame time (waiting for a pad): it stands still then while the sender goes on, so the least
-    // lead (the one kept) came from its waits, the sender looked ahead and its pace slowed the very copy this one was
-    // waiting for. That fed itself: the copies took turns 4 frames ahead, stalling on every frame for seconds.
-    void take_lead(Peer& p, uint32_t their_pos) {
-        bool late = false;
-        int32_t lead = pos_diff(pos_at(cur_at, &late), their_pos);
-        if (!late) {
-            p.lead_in = p.lead_in == NO_LEAD ? lead : std::min(p.lead_in, lead);
-        }
+    // A packet's lead: how far ahead this copy was when it came of where the sender was when it left.
+    static void take_lead(Peer& p, int32_t lead) {
+        p.lead_in = p.lead_in == NO_LEAD ? lead : std::min(p.lead_in, lead);
     }
 
     void handle(const uint8_t* data, size_t size, Addr from) {
@@ -1420,7 +1412,7 @@ struct Session::State {
         if (r.bad) {
             return;
         }
-        take_lead(p, their_pos);
+        take_lead(p, pos_diff(pos_at(cur_at), their_pos));
         p.lead_out = lead_out;
         if (slack_known && (!p.slack_known || int32_t(slack_end - p.slack_end) > 0)) {
             p.slack_known = true;
@@ -1591,7 +1583,7 @@ struct Session::State {
             want = std::clamp<uint32_t>(want_now, 1, MAX_DELAY);
             h.lead_out = lead_out;
         }
-        take_lead(h, their_pos);
+        take_lead(h, pos_diff(pos_at(cur_at), their_pos));
         if (dump && !dump_req) {
             dump_req = dump;
         }
@@ -2287,10 +2279,7 @@ struct Session::State {
 
     // The pace: a copy that runs ahead of the others (on a guest: of the host; on the host: of every guest) adds a
     // little to each frame (frame() hands out a tenth of a frame at most) until it is back in line. Ahead by x is
-    // seen as packets from the others coming x frames later here than its own come there. A window makes up a third
-    // of the lead, not all of it: the lead it sees is a window or two old (the other copy's half comes in its
-    // packets), so making up all of it went past and back, the copies taking turns 4 frames ahead and everyone
-    // stalling on every frame (3 players, bad network: 13-18 s a minute of it, one run in three on Windows).
+    // seen as packets from the others coming x frames later here than its own come there.
     void pace() {
         int32_t ahead = INT32_MAX;
         for (int s = 0; s < (host ? seats : 1); s++) {
