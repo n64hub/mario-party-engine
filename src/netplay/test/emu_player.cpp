@@ -4,11 +4,25 @@
 // with its own noise (on the noise list), so two copies in step have the same fingerprint every frame.
 //
 //   netplay_emu --frames N [--fps 60] [--linger-ms 3000]
+//   netplay_emu --join-room HOST:PORT --room-game GAME_ID [--name NAME] [--room-seconds 120] --frames N ...
+//   netplay_emu --host-code --room-players N [--name NAME] [--room-seconds 120] --frames N ...
+//   netplay_emu --join-code CODE [--name NAME] [--room-seconds 120] --frames N ...
+//
+// --join-room joins a game's Online room (lobby.h, the engine's Online menu) at HOST:PORT as a player does, with the
+// game id's room key (room_key), says it is ready and prints each change of the room on stderr; once the host starts
+// the match it plays it as below, on the room's socket and settings. Its game is this made-up one, so a game's room
+// shows it as a different game, as it must, and its host can't start with it there.
+//
+// --host-code hosts a room by room code (room_code.h: the mailbox, MPNET_MAILBOX, and the hole punch, MPNET_STUN) and
+// prints {"code": "..."} on stdout at once; once --room-players are in it, ready and on the same game, it gives seat s
+// game port s and starts the match. --join-code joins by that code, says it is ready and waits for the start
+// (tools/netplay/test_room_code.py runs them over a stand-in mailbox, or the real one).
 //
 // Pads: MPNET_PADS (pads.h), random:<1000 + seat> by default. It plays N frames at --fps (a frame that had to wait
 // for the others is late, and the next is a frame after it, as a game's would be at its next vblank), then plays on
 // for --linger-ms, so a copy that finishes first does not leave the others waiting, and leaves. MPNET_LAG,
 // MPNET_RECORD and MPNET_LOG work as in a game. Prints one JSON line of results; exits 0 when it played N frames.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -24,8 +38,10 @@
 #include <timeapi.h>
 #endif
 
+#include "../lobby.h"
 #include "../netplay.h"
 #include "../pads.h"
+#include "../room_code.h"
 
 using namespace netplay;
 
@@ -75,6 +91,13 @@ const char* arg(int argc, char** argv, const char* name, const char* def) {
     return def;
 }
 
+bool has(int argc, char** argv, const char* name) {
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], name) == 0) return true;
+    }
+    return false;
+}
+
 std::string json_text(const std::string& s) {
     std::string out = "\"";
     for (char c : s) {
@@ -83,6 +106,94 @@ std::string json_text(const std::string& s) {
         out += c;
     }
     return out + "\"";
+}
+
+std::string room_line(const LobbyView& v) {
+    static const char* stages[] = {"connecting", "in the room", "started", "closed"};
+    static const char* checks[] = {"checking", "same game", "different game"};
+    std::string s = std::string("room: ") + stages[int(v.stage)] + (v.why.empty() ? "" : " (" + v.why + ")");
+    for (auto& p : v.players) {
+        s += "\n  seat " + std::to_string(p.seat) + ": " + p.name + (p.you ? " (you)" : "") + ", " + checks[int(p.check)] +
+             (p.ready ? ", ready" : "") + ", ping " + std::to_string(p.ping_ms) + " ms";
+    }
+    for (auto& d : v.differences) s += "\n  differs: " + d;
+    return s;
+}
+
+// Waits in the room for the match to start: the match's settings and socket, or false. host_players > 0: the host
+// starts it once that many are in, ready and on the same game, seat s on port s.
+bool wait_room(Lobby* room, Lobby::Match& match, std::string& why, int64_t seconds, int host_players = 0) {
+    if (!room) return false;
+    if (!host_players) room->set_ready(true);
+    std::string last;
+    int64_t until = now_ms() + seconds * 1000;
+    while (now_ms() < until) {
+        LobbyView v = room->view();
+        std::string line = room_line(v);
+        if (line != last) {
+            std::fprintf(stderr, "%s\n", line.c_str());
+            last = line;
+        }
+        if (host_players && v.stage == LobbyStage::InRoom && int(v.players.size()) == host_players) {
+            for (int p = 0; p < PORTS; p++) {
+                std::string who = p < host_players ? std::to_string(p) + ".0" : "-";
+                if (v.ports[p] != who) room->set_port(p, who);
+            }
+            room->start();  // false until every guest is ready and the same
+        }
+        if (v.stage == LobbyStage::Started) {
+            match = room->take_match();
+            return true;
+        }
+        if (v.stage == LobbyStage::Closed) {
+            why = v.why;
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    why = "the match didn't start in " + std::to_string(seconds) + " s";
+    room->leave();
+    return false;
+}
+
+// Joins the room at `where` (the game id's room key) and waits for the host to start it.
+bool join_room(const std::string& where, Lobby::Match& match, std::string& why, const std::string& game_id,
+               const std::string& name, int64_t seconds) {
+    size_t colon = where.rfind(':');
+    Addr host;
+    if (colon == std::string::npos ||
+        !resolve(where.substr(0, colon).c_str(), uint16_t(std::atoi(where.c_str() + colon + 1)), host)) {
+        why = "--join-room " + where + " isn't HOST:PORT";
+        return false;
+    }
+    LobbyOptions o;
+    o.name = name;
+    o.set = identity();
+    o.key = room_key(game_id);
+    std::unique_ptr<Lobby> room = Lobby::join(host, o, why);
+    return wait_room(room.get(), match, why, seconds);
+}
+
+// Hosts (code empty) or joins a room by room code and waits for its match.
+bool code_room(const char* code, int players, Lobby::Match& match, std::string& why, const std::string& name,
+               int64_t seconds) {
+    LobbyOptions o;
+    o.name = name;
+    o.set = identity();
+    RoomCodeOptions opt = room_code_options();
+    opt.host_line_ms = int(std::min<int64_t>(opt.host_line_ms, seconds * 1000));
+    std::unique_ptr<Lobby> room;
+    if (code) {
+        room = join_by_code(code, o, why, opt);
+    } else {
+        std::string made;
+        room = host_by_code(o, made, why, opt);
+        if (room) {
+            std::printf("{\"code\": %s}\n", json_text(made).c_str());
+            std::fflush(stdout);
+        }
+    }
+    return wait_room(room.get(), match, why, seconds, code ? 0 : players);
 }
 
 }  // namespace
@@ -99,7 +210,37 @@ int main(int argc, char** argv) {
     timeBeginPeriod(1);  // sleeps to the millisecond, as a game's frame pacing
 #endif
     std::string error;
-    Config cfg = config_from_env(error);
+    Config cfg;
+    Lobby::Match match;
+    bool from_room = false;
+    if (const char* where = arg(argc, argv, "--join-room", nullptr)) {
+        const char* game_id = arg(argc, argv, "--room-game", nullptr);
+        if (!game_id) {
+            std::fprintf(stderr, "netplay_emu: --join-room needs --room-game GAME_ID\n");
+            return 2;
+        }
+        if (!join_room(where, match, error, game_id, arg(argc, argv, "--name", "Emulated player"),
+                       std::strtoll(arg(argc, argv, "--room-seconds", "120"), nullptr, 10))) {
+            std::fprintf(stderr, "netplay_emu: %s\n", error.c_str());
+            std::printf("{\"room\": %s}\n", json_text(error).c_str());
+            return 1;
+        }
+        cfg = match.config;
+        from_room = true;
+    } else if (arg(argc, argv, "--join-code", nullptr) || (argc > 1 && has(argc, argv, "--host-code"))) {
+        const char* code = arg(argc, argv, "--join-code", nullptr);
+        int players = std::atoi(arg(argc, argv, "--room-players", "2"));
+        if (!code_room(code, players, match, error, arg(argc, argv, "--name", "Emulated player"),
+                       std::strtoll(arg(argc, argv, "--room-seconds", "120"), nullptr, 10))) {
+            std::fprintf(stderr, "netplay_emu: %s\n", error.c_str());
+            std::printf("{\"room\": %s}\n", json_text(error).c_str());
+            return 1;
+        }
+        cfg = match.config;
+        from_room = true;
+    } else {
+        cfg = config_from_env(error);
+    }
     if (cfg.role == Role::Off) {
         std::fprintf(stderr, "netplay_emu: %s\n", error.empty() ? "set MPNET_HOST or MPNET_JOIN" : error.c_str());
         return 2;
@@ -122,6 +263,7 @@ int main(int argc, char** argv) {
     };
 
     Session s(g, cfg);
+    if (from_room) s.use_socket(std::move(match.socket), std::move(match.drop));
     bool connected = s.connect();
     uint32_t played = 0;
     std::string why = connected ? "" : s.error();
