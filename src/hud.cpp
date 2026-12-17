@@ -493,12 +493,16 @@
 //   With Me, its vines, leaves and the checkered band between its halves, zooming in on the winner) has some of its
 //   rectangles paired and some not as it grows, so in the frames between the game's some were drawn between the two
 //   sizes and the rest at the new one: the band broke into pieces with a step between them, and a dark line ran down
-//   from the goal ledge. Every tile a rectangle in the span is drawn with that has no mask (wrap
-//   0) has its mirror bit for s (or t) flipped in turn, game frame by game frame of a new scale: neither RT64 nor the
-//   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
-//   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
-//   frame rate while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since
-//   drawn its zoom uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it.
+//   from the goal ledge. Every tile a rectangle in the span is drawn with that has no mask (wrap 0) for s (or t) is
+//   given a mask of 10 and the clamp bit for it, game frame by game frame of a new scale (unpair_tile): the console
+//   clamps such a tile to its size either way, so the picture is the same, and RT64 pairs a rectangle only with one of
+//   the same masks. A tile with masks on both its axes is left as it is. The scene steps at the game's frame rate
+//   while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since drawn its zoom
+//   uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it. This flipped the tile's mirror bit
+//   until N64Recomp-browser v0.333.0, whose RT64 pairs rectangles whatever a mirror bit without a mask says: Mario
+//   Party 3's Toadstool Titan, zooming in on the winner, had some of its room's rectangles paired again and some not,
+//   a step across its walls and a dark band along the screen's bottom in the frames between
+//   (n64hub/mario-party-3-recomp#412).
 // - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
 //   a scene as texture rectangles in its own code and cuts those that reach past the screen's left or top edge at it,
 //   with the address of the display list's pointer it draws through and a key of the caller's (the function's
@@ -1944,13 +1948,37 @@ namespace {
     constexpr uint32_t MASK_T = 0xFu << 14;
 
     // A tile setting's second word (w1) with its mirror bit for s flipped where it has no mask for s, else for t where
-    // it has none for t: the console and RT64 read a mirror bit only with a mask, so it draws the same, and RT64 pairs a
-    // rectangle only with one of the same tile settings. False for a tile with masks on both its axes.
+    // it has none for t: the console and RT64 read a mirror bit only with a mask, so it draws the same. RT64 paired a
+    // rectangle only with one of the same tile settings, mirror bit and all, until N64Recomp-browser v0.333.0 (its RT64
+    // pairs by the fields the RDP samples, and leaves a mirror bit without a mask out): with it, this unpairs nothing
+    // (unpair_tile does). False for a tile with masks on both its axes.
     bool flip_mirror(uint32_t& w1) {
         if ((w1 & MASK_S) == 0) {
             w1 ^= MIRROR_S;
         } else if ((w1 & MASK_T) == 0) {
             w1 ^= MIRROR_T;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // gbi.h's G_TX_CLAMP in cms and cmt, and a mask of 10 (1024 texels) for s and for t.
+    constexpr uint32_t CLAMP_S = 1u << 9;
+    constexpr uint32_t CLAMP_T = 1u << 19;
+    constexpr uint32_t MASK_1024_S = 10u << 4;
+    constexpr uint32_t MASK_1024_T = 10u << 14;
+
+    // A tile setting's second word (w1) that draws the same and that RT64 pairs with no rectangle of w1's own: where it
+    // has no mask for s (else for t), a mask of 10 and the clamp bit, its mirror bit cleared. With no mask the RDP clamps
+    // to the tile whatever the clamp bit says; with the clamp bit it clamps first, to a tile at most 1023.75 texels
+    // wide, and then wraps at 1024, which nothing clamped reaches. RT64 pairs by the masks (and by the mirror bit only
+    // where a mask is set), so the tile no longer looks like the game's. False for a tile with masks on both its axes.
+    bool unpair_tile(uint32_t& w1) {
+        if ((w1 & MASK_S) == 0) {
+            w1 = (w1 & ~MIRROR_S) | CLAMP_S | MASK_1024_S;
+        } else if ((w1 & MASK_T) == 0) {
+            w1 = (w1 & ~MIRROR_T) | CLAMP_T | MASK_1024_T;
         } else {
             return false;
         }
@@ -4814,7 +4842,7 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
             continue;
         }
-        if (!flip_mirror(w1)) {
+        if (!unpair_tile(w1)) {
             continue;
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
