@@ -6,7 +6,8 @@
 # Netplay's core (src/netplay) builds on its own too, without a game: the netplay job builds it on Windows and Linux
 # and runs its loopback test, two copies over UDP on the runner. Then the harness's emulated players (tools/netplay/
 # emu.py): 2, 3 and 4 copies of the core over the network emulator (relay.py) on clean, bad and awful networks, a player
-# dropping and one behind a router, each run judged on sync and on lag (lag_limits.json).
+# dropping and one behind a router, each run judged on sync and on lag (lag_limits.json). Last, room codes: a host and
+# two guests find each other through a stand-in mailbox (tools/netplay/test_room_code.py).
 name: CI
 
 on:
