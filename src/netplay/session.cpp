@@ -470,7 +470,6 @@ struct Session::State {
     uint32_t want_delay[MAX_SEATS] = {};
     uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
     int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
-    bool same_delay = false;   // every seat gets the largest
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
     struct Datagram {
@@ -827,9 +826,6 @@ struct Session::State {
             uint32_t d = uint32_t((need + SLACK_MARGIN_US + period_us - 1) / period_us);
             want_delay[s] = std::clamp(std::max(d, floor_of(s)), 1u, MAX_DELAY);
             start_delay = std::max(start_delay, want_delay[s]);
-        }
-        if (same_delay) {
-            std::fill(want_delay, want_delay + seats, start_delay);
         }
     }
 
@@ -2278,10 +2274,6 @@ struct Session::State {
                 changed_at[r] = t;
                 ok_windows[r] = 0;
             }
-        }
-        if (same_delay) {
-            uint32_t most = *std::max_element(want_delay, want_delay + seats);
-            std::fill(want_delay, want_delay + seats, most);
         }
     }
 
