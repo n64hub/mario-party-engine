@@ -61,7 +61,7 @@ struct LobbyView {
     std::vector<LobbyPlayer> players;  // by seat
     // Port p is "seat.controller" or "-": whose controller plays it (seat as in players).
     std::string ports[PORTS];
-    int delay = 0;           // frames, 0: from the worst ping
+    int delay = 0;           // every player's least input delay, frames (0, Auto: the least that doesn't stall)
     bool new_save = false;   // false: every copy plays on the host's save; true: on a new one
     std::vector<std::string> differences;  // a guest: what differs in its game from the host's
     bool can_start = false;  // the host: every guest ready and the same game, every player on a port

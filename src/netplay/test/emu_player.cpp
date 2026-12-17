@@ -207,7 +207,15 @@ int main(int argc, char** argv) {
         return 2;
     }
 #ifdef _WIN32
-    timeBeginPeriod(1);  // sleeps to the millisecond, as a game's frame pacing
+    // Sleeps to the millisecond, as a game's frame pacing. Windows 11 ignores a process's timer resolution while it
+    // has no visible window (this one never has), so a sleep took a whole 15.6 ms tick and every copy hitched, unless
+    // the process says the resolution matters to it.
+    PROCESS_POWER_THROTTLING_STATE throttling = {};
+    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    throttling.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    throttling.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof throttling);
+    timeBeginPeriod(1);
 #endif
     std::string error;
     Config cfg;
@@ -252,6 +260,7 @@ int main(int argc, char** argv) {
     Game g;
     g.id = "emu";
     g.rdram_size = RDRAM;
+    g.frame_rate = fps;
     g.noise.push_back(NoiseRange{Range{NOISE_AT, NOISE_END}, -1, "each copy's own noise"});
     g.identity = identity;
     g.save = [] { return std::vector<uint8_t>{'s', 'a', 'v', 'e'}; };
@@ -296,8 +305,8 @@ int main(int argc, char** argv) {
             }
         }
         if (clock::now() >= linger_until) break;
-        // the next frame at the next "vblank": a frame late from waiting is not made up for
-        due += period;
+        // the next frame at the next "vblank" (a frame late from waiting is not made up for), later by the pace
+        due += period + std::chrono::microseconds(s.pace_us());  // the pace: a copy ahead slows a little
         auto now = clock::now();
         if (due < now) {
             due = now;

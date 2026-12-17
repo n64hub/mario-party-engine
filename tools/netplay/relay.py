@@ -38,6 +38,27 @@ import time
 from dataclasses import dataclass, field, replace
 
 
+def fine_timer():
+    """Windows: waits to the millisecond, as netplay_emu's. A packet is let go when select() wakes, and Windows wakes it
+    on the system's timer tick: 15.6 ms unless a process asks for 1 ms, and Windows 11 ignores that ask from a process
+    with no visible window (this one) unless it also says the resolution matters to it. Without both, every delayed
+    packet came up to a tick late: jitter the profile never asked for."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    class ThrottlingState(ctypes.Structure):  # PROCESS_POWER_THROTTLING_STATE
+        _fields_ = [("Version", ctypes.c_ulong), ("ControlMask", ctypes.c_ulong), ("StateMask", ctypes.c_ulong)]
+
+    # Version 1, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION controlled and off; ProcessPowerThrottling is 4.
+    state = ThrottlingState(1, 0x4, 0)
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state))
+    ctypes.windll.winmm.timeBeginPeriod(1)
+
+
 @dataclass(frozen=True)
 class Conditions:
     delay_ms: float = 0.0
@@ -55,6 +76,17 @@ PROFILES = {
     "good": Conditions(delay_ms=25, jitter_ms=5),
     "bad": Conditions(delay_ms=90, jitter_ms=40, loss=0.03, dup=0.01, reorder=0.02, reorder_ms=60),
     "awful": Conditions(delay_ms=180, jitter_ms=90, loss=0.10, dup=0.03, reorder=0.05, reorder_ms=120),
+    # The lag table's (docs/netplay.md): one thing at a time. rttN: N ms there and back (half each way), steady.
+    # jitterN and lossN: a 60 ms round trip with up to N ms more each way, or N% of packets lost each way.
+    "rtt30": Conditions(delay_ms=15),
+    "rtt60": Conditions(delay_ms=30),
+    "rtt120": Conditions(delay_ms=60),
+    "rtt200": Conditions(delay_ms=100),
+    "jitter5": Conditions(delay_ms=30, jitter_ms=5),
+    "jitter20": Conditions(delay_ms=30, jitter_ms=20),
+    "jitter50": Conditions(delay_ms=30, jitter_ms=50),
+    "loss1": Conditions(delay_ms=30, loss=0.01),
+    "loss5": Conditions(delay_ms=30, loss=0.05),
 }
 
 
@@ -145,6 +177,7 @@ class Relay:
             }
 
     def start(self):
+        fine_timer()
         self._thread = threading.Thread(target=self.run, name="netplay-relay", daemon=True)
         self._thread.start()
         return self

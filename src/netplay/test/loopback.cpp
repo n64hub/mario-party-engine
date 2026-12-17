@@ -1,7 +1,7 @@
 // Two copies of a made-up game, each a netplay::Session on its own thread, over UDP on this machine: the core's
 // check, without a game. A copy's "game" is RDRAM it changes each frame from the agreed inputs only, plus a range
 // each copy fills with its own noise (listed in the noise list). Checks:
-//   pads      every agreed frame is the same on both copies, carries each seat's pads D frames late, and ORs facts
+//   pads      every agreed frame is the same on both copies, carries each seat's pads its own delay late, ORs facts
 //   loss      the same with a fifth of the datagrams dropped each way
 //   repair    a byte planted on one copy is found, and repair puts it back
 //   restart   with repair off, the planted byte restarts the match from the turn save, on both copies
@@ -10,6 +10,7 @@
 //   aspect    copies with windows of three shapes play by the widest, and so does the match's replay
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -106,7 +107,9 @@ struct Copy {
     std::vector<uint8_t> restarted_from;
     std::vector<std::pair<std::string, std::string>> options;
     std::vector<uint8_t> save_used;
-    int delay = 0;
+    int delay = 0;                       // right after connect: the start delay
+    std::vector<uint32_t> sent_pads, sent_facts;  // a frame each: what this copy reported
+    std::vector<int> delays;              // a frame each: its delay right after the frame
     float aspect = 0.0f;       // this copy's window shape (0: none)
     float play_aspect = -1.0f; // the one the match played by
 
@@ -132,6 +135,9 @@ struct Copy {
                 std::fill(ram.begin(), ram.end(), 0);
                 std::memcpy(ram.data() + 0x200, s.data(), s.size());
                 agreed.clear();
+                sent_pads.clear();
+                sent_facts.clear();
+                delays.clear();
             };
         }
         Session s(g, cfg);
@@ -161,6 +167,9 @@ struct Copy {
                 continue;
             }
             agreed.push_back(a);
+            sent_pads.push_back(local.pads[0][0]);
+            sent_facts.push_back(local.facts);
+            delays.push_back(s.delay());
             play(ram, a, own);
         }
         stats = s.stats();
@@ -228,10 +237,33 @@ bool same_ram(const Copy& a, const Copy& b) {
     return true;
 }
 
+// A copy's reports by the frame they are for: the start reports below its start delay, then each frame's own at the
+// frame + its delay then; a delay that went up repeats the report before for the frames between, one that went down
+// left a report out (one the same as the last).
+struct Report {
+    uint32_t pad = 0, facts = 0xFFFFFFFFu;
+    bool start = true;
+};
+std::vector<Report> reports_of(const Copy& c) {
+    std::vector<Report> w(size_t(std::max(c.delay, 0)));
+    for (size_t k = 0; k < c.delays.size(); k++) {
+        size_t target = k + size_t(c.delays[k]);
+        if (target < w.size()) {
+            continue;
+        }
+        Report last = w.empty() ? Report{} : w.back();
+        while (w.size() < target) {
+            w.push_back(last);
+        }
+        w.push_back(Report{c.sent_pads[k], c.sent_facts[k], false});
+    }
+    return w;
+}
+
 void check_frames(const Copy& h, const Copy& g) {
     size_t n = std::min(h.agreed.size(), g.agreed.size());
     CHECK(n >= 300, "only %zu frames played (%s / %s)", n, h.error.c_str(), g.error.c_str());
-    int d = h.delay;
+    std::vector<Report> want[2] = {reports_of(h), reports_of(g)};
     int bad = 0;
     for (size_t t = 0; t < n && bad < 5; t++) {
         const Inputs& a = h.agreed[t];
@@ -240,27 +272,33 @@ void check_frames(const Copy& h, const Copy& g) {
             bad++;
             continue;
         }
-        if (t < size_t(d)) {
-            if (a.facts != 0xFFFFFFFFu || a.pads[0][0] || a.pads[1][0]) {
-                std::printf("  frame %zu (before the delay): not the start frame\n", t);
-                bad++;
-            }
-            continue;
+        if (t >= want[0].size() || t >= want[1].size()) {
+            continue;  // the last frames: reported by the frames after the ones kept
         }
+        uint32_t facts = 0;
         for (int s = 0; s < 2; s++) {
-            if (a.pads[s][0] != pad_of(s, uint32_t(t - d))) {
-                std::printf("  frame %zu: port %d has 0x%08X, not seat %d's pad of frame %zu\n", t, s, a.pads[s][0], s,
-                            t - d);
+            const Report& r = want[s][t];
+            facts |= r.facts;
+            if (a.pads[s][0] != r.pad) {
+                std::printf("  frame %zu: port %d has 0x%08X, not seat %d's report 0x%08X%s\n", t, s, a.pads[s][0], s,
+                            r.pad, r.start ? " (a start report)" : "");
                 bad++;
             }
         }
-        uint32_t want = ((t - d) % 7 == 0) ? 3u : 0u;
-        if (a.facts != want || a.err[2] != NO_CONTROLLER || a.err[3] != NO_CONTROLLER || a.err[0] || a.err[1]) {
-            std::printf("  frame %zu: facts 0x%X (want 0x%X) or a port's error is wrong\n", t, a.facts, want);
+        bool started = !want[0][t].start && !want[1][t].start;
+        if (a.facts != facts ||
+            (started && (a.err[2] != NO_CONTROLLER || a.err[3] != NO_CONTROLLER || a.err[0] || a.err[1]))) {
+            std::printf("  frame %zu: facts 0x%X (want 0x%X) or a port's error is wrong\n", t, a.facts, facts);
             bad++;
         }
     }
     CHECK(bad == 0, "the agreed frames are wrong");
+    for (const Copy* c : {&h, &g}) {
+        int least = std::max(1, c->cfg.delay);
+        int low = c->delays.empty() ? least : *std::min_element(c->delays.begin(), c->delays.end());
+        CHECK(c->delay >= least && low >= least, "seat %d: start delay %d, least %d, below its floor %d", c->seat,
+              c->delay, low, least);
+    }
 }
 
 void test_pads() {
@@ -268,7 +306,7 @@ void test_pads() {
     h.cfg = host_cfg();
     run_pair(h, g);
     CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
-    CHECK(h.delay == 3 && g.delay == 3, "delay %d / %d", h.delay, g.delay);
+    CHECK(h.delay == 3 && g.delay == 3, "start delay %d / %d (the host's floor is everyone's start)", h.delay, g.delay);
     check_frames(h, g);
     CHECK(h.stats.mismatches == 0, "%u frames differed, first %u", h.stats.mismatches, h.stats.first_difference);
     CHECK(same_ram(h, g), "the copies' RDRAM differs");
@@ -280,11 +318,20 @@ void test_pads() {
 void test_ping_delay() {
     Copy h, g;
     h.cfg = host_cfg();
-    h.cfg.delay = 0;  // from the ping: 2 on one machine
+    h.cfg.delay = 0;  // from the ping: 1 on one machine, and it stays there
     h.frames = g.frames = 100;
     run_pair(h, g);
     CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
-    CHECK(h.delay == 2 && g.delay == 2, "delay %d / %d", h.delay, g.delay);
+    CHECK(h.delay == 1 && g.delay == 1, "start delay %d / %d", h.delay, g.delay);
+    int most = 0;
+    for (const Copy* c : {&h, &g}) {
+        for (int d : c->delays) {
+            most = std::max(most, d);
+        }
+    }
+    // these copies play unpaced (a frame as soon as the last is in), so a frame or two more is fair; the delays of
+    // paced players are emu.py's business (its lag suite)
+    CHECK(most <= 4, "the delay went up to %d on one machine", most);
 }
 
 void test_loss() {

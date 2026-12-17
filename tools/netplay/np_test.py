@@ -25,8 +25,8 @@ so that the first differing frame is saved everywhere, for rdiff.
 --every MS: a screenshot of each copy's window every MS ms (0: none), into seatN\\frames.
 --noise FILE: the game's noise list (MPNET_NOISE; lines "0xSTART 0xEND [when=N] reason"). --no-noise: no file
 (the game's built-in list still applies).
---delay D: input delay of D frames (MPNET_DELAY): what a seat reports at frame N is used at frame N + D. Without it
-(or with --delay auto) the host picks it from the measured ping.
+--delay D: every player's least input delay, D frames (MPNET_DELAY): what a seat reports at frame N is used at frame
+N + D or later. Without it (or with --delay auto) each seat gets the least that does not stall.
 --ports MAP: which seat's controller plays each game port (MPNET_PORTS, "seat.controller" per port, "-" none,
 e.g. 0.0,1.0,-,-).
 --break-at F[@ADDR]: checker test: seat 1 changes a byte of its memory at frame F (MPNET_BREAK_AT, at ADDR if
