@@ -125,7 +125,9 @@ zeroing and the test tools are his; the credit lines in each file say which part
   the least that does not stall.
 - **The pace.** Each packet carries how far through its frames the sender is; a copy that runs ahead of the others
   (a guest ahead of the host, or the host ahead of every guest) slows down until it is level, a tenth of a
-  frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
+  frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). Each 30-frame window
+  makes up a third of the lead it measured: that lead is a window or two old, and making up all of it overshot,
+  so the copies took turns running ahead and every frame stalled. The harness's players
   take it; a game's VI timer does not yet.
 - **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
