@@ -30,6 +30,10 @@
 #include "udp.h"
 
 namespace netplay {
+class PortForward;
+}
+
+namespace netplay {
 
 enum class Check : uint8_t { Waiting, Same, Different };
 
@@ -110,6 +114,9 @@ public:
         UdpSocket socket;
         std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop;
         bool new_save = false;
+        // The router's forward of the room's port (upnp.h), when UPnP opened it: kept until the match ends. The menu
+        // puts it here; the room itself knows nothing of it.
+        std::shared_ptr<PortForward> forward;
     };
     Match take_match();
 
