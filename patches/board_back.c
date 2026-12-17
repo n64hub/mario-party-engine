@@ -142,6 +142,8 @@ typedef struct {
     s32 set;
 } PickedView;
 static PickedView picked_latest, picked_before;
+// The next view cuts, whatever its move (board_back_cut).
+static s32 cut_next;
 // The process scheduler's frames, the last one a background said the picture is 4:3 in, and what src/hud.cpp was told.
 static s32 frame;
 static s32 frame_4x3 = -2;
@@ -350,7 +352,7 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
     if (blended && (map_width > 0)) {
         black_beside(gfx, map_left, map_right);
     }
-    if (pans(left, top, scale, mirrored)) {
+    if (!cut_next && pans(left, top, scale, mirrored)) {
         gEXMatrixGroupDecomposed((*gfx)++, SCROLL_GROUP, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_COMPONENT_INTERPOLATE,
                                  G_EX_COMPONENT_SKIP, G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_SKIP,
                                  G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR,
@@ -362,7 +364,16 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
     last_top = top;
     last_scale = scale;
     last_mirrored = mirrored;
+    cut_next = FALSE;
     gSPMatrix((*gfx)++, scroll, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH);
+}
+
+s32 board_back_pans(f32 left, f32 top, f32 scale, s32 mirrored) {
+    return pans(left, top, scale, mirrored);
+}
+
+void board_back_cut(void) {
+    cut_next = TRUE;
 }
 
 static void corner(Vtx* v, s32 x, s32 y, s32 s, s32 t) {
