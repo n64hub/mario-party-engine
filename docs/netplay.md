@@ -138,6 +138,96 @@ The host sends its save with the start. Every copy, the host too, then plays the
 a copy of the host's save, so no one's own save is touched and every copy starts from the same one. The connect, and so
 the save, has to happen before the game reads its save; each game places that.
 
+### Window shapes in a match
+
+Players keep their own window shapes: a 4:3 player, a 16:9 one and a 21:9 one can play one match, each picture filling
+its own window. A game's widescreen patches read the window's shape for two different things, and a match keeps them
+apart:
+
+- **Play**: what stays in the game's memory. That covers a camera's clamp on a board's map, a stage's model made wider,
+  a model hidden or loaded past 4:3, an item or a player placed out at the window's side, and the tiles a background
+  reserves. These read `mp_play_aspect_ratio()` (src/netplay/engine_native.cpp). In a match it returns the one shape
+  every copy agreed at connect. Out of a match it returns the window's own, as `mp_aspect_ratio()` does.
+- **Picture**: what only draws. That covers a scissor, a viewport, a projection, a command in a display list, and
+  the HUD's and wipes' places. These read `mp_aspect_ratio()` (src/aspect_ratio.cpp), the window's own, in a match too.
+
+The play aspect is the widest in the room. Each guest's JOIN carries its picture's shape (`Game::window_aspect`,
+`mp_display_list::picture_aspect()`: the window's, or 4:3 with Aspect Ratio Original). The host takes the widest of
+its own and theirs, and sends it in the start. It goes as the float's bits, so every copy plays by the same float. It
+stays for the whole match, restarts included, and a recording keeps it. A shape outside 4:3 to 4:1 reads as none (0).
+`Session::play_aspect()` gives it; 0 means not in a match.
+
+The cost of taking the widest is that a narrower player's window shows less than the game was placed for. The board
+camera stops short of the map's sides by the widest window's margin, and a 4:3 player sees the map's edge spaces at the
+window's edge. Players or items placed out to a 21:9 window's sides are cut off in a 4:3 one. A stage made wider shows
+stretched. The game stays the same on every copy, and that is what a match needs. A game may still keep a reader on the
+picture when it changes only what is drawn.
+
+An engine patch must not call a new native (Hooking a game in, below), so `mp_play_aspect_ratio` is the game's to
+list in its `syms.ld` and call. An engine helper whose result stays in memory takes the aspect from its caller:
+`board_back_stage_widened_at(widest, aspect)`. `board_back_stage_widened(widest)` stays as it was, on the window's
+shape, so a game that doesn't play online builds unchanged.
+
+**The engine's readers** (src/, patches/):
+
+| Reader | Kind | Why |
+| --- | --- | --- |
+| `board_back_stage_widened_at` (patches/board_back.c) | play | Its result is a stage model's scale in x, kept in the game's heap. The caller passes the play aspect. |
+| `board_back_stage_widened` (patches/board_back.c) | window | The same on the window's shape (`mp_aspect_ratio`): for a game out of online play only. |
+| `picture_x` (patches/board_back.c) | picture | x of a G_EX command in the background's own list. |
+| camera_view.c `split_times`, `split_edge`, `split_centre_x`, `split_picture`, the viewport | picture | Scissors, viewports and projections of a split screen's pieces, written to the frame's list and to the patch's own draw buffers (`centred_viewports`, `shifted_projections`). |
+| `mp_hud_sprite_left`, `mp_hud_sprite_right` (src/hud.cpp) | play | Where a game's sprite manager drops a sprite wholly off the screen, so what its frame's buffer and its sprites' places hold. By `mp_display_list::play_aspect()` (src/aspect_ratio.cpp, the match's through engine_native.cpp). On the window's, a 4:3 copy dropped Mario Party 3's title-screen sprites past 4:3 that 16:9 and 21:9 copies drew. |
+| src/hud.cpp (the sides' zoom, `picture_short_half`, `zoom_to_sides`, the front pictures, a reaching sprite's move) and src/wipe.cpp | picture | The HUD's and the wipes' commands in the frame's display list, rewritten on the way to RT64. |
+| `mp_aspect_ratio`, `mp_picture_widening` (src/aspect_ratio.cpp) | picture | The window's own, for a game's draw-only readers. |
+
+**A board's tiles.** A wider window does not make the tile picker reserve more tiles: `board_back_area` always picks
+under a 21:9 picture (the game's `WIDE_SIDE`, 120 pixels past each side of 320), and the extra slots
+(`board_back_archive`) are the same at every shape. Two things still made the tiles picked, and so the order the
+game's heap takes them in, follow the window:
+
+- the board camera's clamp, which is the game's play reader (below);
+- the last frame's view, which `board_back_area` adds to this one's while the map pans. It took the view the game's
+  patch passed to `board_back_view`, and Mario Party 2 and 3 zoom that view by the window for a map no wider than
+  320 (and by the 2D Backgrounds setting). `board_back_area` now keeps its own history of the views the game picked
+  tiles for, so the picture's zoom no longer reaches the heap.
+
+`board_back_4x3()` follows the view passed to `board_back_view` too, so a play write gated on it follows the window
+wherever the game zooms that view by the window's shape. Mario Party 2 has five such gates; Mario Party's Mini-Game
+Island HUD is one.
+
+**Memory that only draws** differs between copies with different windows, and stays out of the checker through each
+game's noise list:
+
+- the frame's display lists and `gMainGfxPos`, which hud.cpp's `mp_hud_list_picture_start`/`end` and camera_view.c
+  write into, as do Mario Party 3's display-list rewriters in src/game/recomp_api.cpp (the snowball sea, the pump
+  flash, whose list is kept at 0x80107738, the popgun house, the fowl sky);
+- the game's camera viewports per frame in flight (Mario Party 2's Camera + 0x58), which `vscale`/`vtrans` zoom, and
+  Mario Party's Face Lift camera `vtrans`;
+- the projection matrices `camera_view_projection` writes, if a game keeps them in its camera;
+- Mario Party 3's Game Guy's Magic Boxes mask buffers and Mario's Puzzle Party cloud sprite x, and Mario Party 2's
+  Dungeon Dash haze sprite and the clear colour;
+- the scheduler's swap-chain message ring and `D_800BD810` (Mario Party 3's names), which follow when RT64 presents.
+
+The ranges and their names are each game's. They go in its noise list with these reasons, on its online card.
+
+**The games' readers** are marked play or picture on each game's online card. A game changes only its play readers
+to `mp_play_aspect_ratio`:
+
+- **Mario Party** already keeps them apart (patches/determinism.c `play_aspect_ratio()`, 23 play readers). It only
+  has to return the native. Three are still on the window: `widen_object`/`widen_model` (widescreen.c), which take
+  `board_back_stage_widened_at(widest, play_aspect_ratio())`; the results screen's row slide (us.toml); and the
+  instructions' cloud step (src/game/instructions.cpp, `mp_picture_widening`).
+- **Mario Party 2**: 19 play readers, among them the board camera's clamp (background.c), Crazy Cutters' layout, the
+  stage widenings, the parade, Blooper and Honeycomb places, the Cake Factory items and the Bowser Space text box. Its
+  five `board_back_stage_widened` calls (widescreen.c) become `board_back_stage_widened_at` with the play aspect. Its
+  five `board_back_4x3()` gates need the view zoomed by the play aspect. The 2D Backgrounds setting
+  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match checks.
+- **Mario Party 3**: the board's and the duel board's camera clamps (`map_past_4x3` in background.c and
+  duel_background.c), the backdrop model's widening (backdrops.c), Cheep Cheep Chase's water, props and braziers (its
+  patch and us.toml's hooks), the Tidal Toss wall's radius, the board's hide test and the Lakitu's x in us.toml. The
+  rest only draw: the 2D background's zoom, the split screens' edges (widescreen.c) and recomp_api.cpp's list
+  rewriters.
+
 ### The desync checker
 
 Each agreed frame every copy hashes RDRAM in 256 buckets of 32 KB (8 MB; a 4 MB game uses the first 128), with the
@@ -171,7 +261,8 @@ A difference is repaired before anyone sees it, when it is small:
 
 ### Recording and replay (a test tool)
 
-`MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 1, seat, seats, delay, the game's id),
+`MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 2, seat, seats, delay, the play aspect
+as an `f32`, the game's id; version 1 had no aspect),
 then per frame `u32` frame, the 13 agreed input words and the `u64` digest; `u32 0xFFFFFFFF` marks a restart.
 The save the match started from goes beside it as `<file>.save`. `MPNET_REPLAY=<file>` plays a recording back alone,
 on that save, and reports the first frame whose digest is not the recorded one. The host's play options are not in the
@@ -215,6 +306,9 @@ The game's own patch calls the native `mp_netplay_flush(io)` from its once-a-fra
 game's `syms.ld` (an engine patch must not call a new native, or every game that has not listed it fails to build):
 `io` holds this frame's facts, two reads and an error word per controller; the native swaps in the agreed frame by game
 port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged.
+
+Its play readers (Window shapes in a match, above) call `f32 mp_play_aspect_ratio(void)`. The game lists that in
+its `syms.ld` too, and passes it to `board_back_stage_widened_at`.
 
 When it returns non-zero the patch also sets `prc_zero_dead_stack = 1` (`patches/process.c`): a process that yields
 then zeroes the stack below its stack pointer. The bytes left there from deeper calls differ between copies (a
@@ -280,14 +374,15 @@ ports, starting a match on the room's socket, leaving and a full room.
 fake RDRAM, no game. It checks that pads arrive by port, that the delay is set from ping, that a match survives 20%
 packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
-that a recording replays with no difference from the match's save, and that a noise list reads its reasons. `netplay_lobby` tests
+that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
+all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
 the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
 a started match playing frames, leaving, a full room). Engine CI builds and runs both on Linux and Windows (`ctest`).
 
 ```sh
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
-build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay noise
+build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
 build/netplay/netplay_lobby             # or: room differs match leave full
 ```
 
@@ -323,8 +418,8 @@ lag numbers:
 
 2. **The game itself, through gpu-queue.** `tools/netplay/np_test.py` starts a copy of a real game per player on one
    machine. `--profile bad --seed 7` puts the same network emulator between them (`--outage`, `--nat` as above),
-   `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` gives copies different window
-   shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
+   `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` and `--seat-window SEAT:WxH` (the
+   window's size, e.g. `--seat-window 2:1680x720` for 21:9) give copies different window shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
    rdiff.py's account of the memory, and the lag. Several copies of a game on one GPU are heavy: bots run it as a
    gpu-queue job at their card's priority.
 
