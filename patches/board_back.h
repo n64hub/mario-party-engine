@@ -28,6 +28,11 @@ Gfx** board_back_begin_blended(Gfx** game_gfx);
 // The map's (left, top) at the picture's left edge (or its right edge, mirrored), the map drawn at scale times its size.
 // map_width is the whole map's width in its pixels, the tiles not loaded yet included.
 void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 map_width);
+// Whether board_back_view's map panned from the frame before's, so RT64 draws it moved partway in a frame between (1),
+// or cut (0), or -1 where it can't tell (no map drawn the frame before, or drawn twice this frame). A game whose camera
+// tells the engine its cuts (src/model_ids.cpp's mp_model_camera) hands it on (mp_model_camera_backdrop), so that the
+// board's 3D cuts where the map does and pans where it does.
+s32 board_back_panned(void);
 // A 64x48 tile of 16-bit RGBA texels at (x, y) on the map, and the tiles to its right, below it and below and to its
 // right on the map (NULL where there is none), whose edge texels it is filtered with.
 void board_back_tile(Gfx** gfx, s32 x, s32 y, void* tile, void* right, void* below, void* below_right);

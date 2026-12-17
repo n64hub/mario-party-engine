@@ -1090,12 +1090,17 @@ namespace {
     // its near plane's distances, and how far it moved in the world since the setup before, infinitely far where that
     // isn't known or it jumped), and whether it cut to another shot there. And what takes a point of its view back
     // into the world (where its view can be inverted), and how many times it was set up since the frame's first part.
+    // And, for a picture drawn behind its models that tells a cut its own way (mp_model_camera_backdrop), whether the
+    // view turned too far to be anything but a cut, and the step and the move it would keep were it no cut.
     struct View {
         bool known;
         float eye[3];
         float forward[3];
         float step;
         float moved;
+        bool turned;
+        float step_on;
+        float moved_on;
         bool world;
         float t[3];
         float to_world[3][3];
@@ -1173,6 +1178,7 @@ namespace {
         bool known = last.known;
         last.known = false;
         last.moved = INFINITY;
+        last.turned = false;
 
         // The near plane's distance, from a perspective that sets w from z (w = z * m23): m32 / (m22 + m23).
         float m22 = element(rdram, projection, 10);
@@ -1236,8 +1242,11 @@ namespace {
             last.eye[c] = eye[c];
             last.forward[c] = forward[c];
         }
-        last.step = jumped ? 0.0f : step;
-        last.moved = (known && !jumped && std::isfinite(step)) ? (step * near_distance) : INFINITY;
+        last.turned = known && std::isfinite(turn) && (turn < MAX_TURN_COSINE);
+        last.step_on = step;
+        last.moved_on = (known && std::isfinite(step)) ? (step * near_distance) : INFINITY;
+        last.step = jumped ? 0.0f : last.step_on;
+        last.moved = jumped ? INFINITY : last.moved_on;
         return jumped;
     }
 
@@ -1971,6 +1980,28 @@ extern "C" void mp_model_camera(uint8_t* rdram, recomp_context* ctx) {
     read_world(rdram, ctx->r5, views[camera]);
     views[camera].setups++;
     drawing_camera = camera;
+}
+
+// mp_model_camera_backdrop(verdict), a native a game's patch calls as it draws a picture behind the models of the
+// camera it set up last, a picture that moves with that camera and tells a cut of its own way: 1 where the picture
+// panned from the frame before's, so RT64 draws it moved partway in a frame between, 0 where it cut, and -1 where it
+// can't tell (no picture the frame before). The camera's parts are interpolated as the picture is, since the two are
+// one picture: Mario Party 2's board map (lib/mario-party-engine's board_back.c), whose 3D spaces and characters
+// stand on it. The camera cut all the same where its view turned more than 45 degrees.
+extern "C" void mp_model_camera_backdrop(uint8_t* rdram, recomp_context* ctx) {
+    int32_t verdict = (int32_t)ctx->r4;
+    int32_t camera = drawing_camera;
+    if ((verdict < 0) || (camera < 0) || (camera >= CAMERAS) || !views[camera].known) {
+        return;
+    }
+    View& v = views[camera];
+    bool now = (verdict == 0) || v.turned;
+    if (now == cut[camera]) {
+        return;
+    }
+    cut[camera] = now;
+    v.step = now ? 0.0f : v.step_on;
+    v.moved = now ? INFINITY : v.moved_on;
 }
 
 extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) {
