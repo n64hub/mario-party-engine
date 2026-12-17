@@ -9,6 +9,7 @@
 //     gfx = board_back_begin(&game_gfx);           its own list, black behind it, a scissor to the window's edges
 //                                                  (board_back_begin_blended for see-through tiles)
 //     ...the game's own modes and combiner...
+//     board_back_cut();                            where the camera whose 3D stands on the map cut (board_back_pans)
 //     board_back_view(gfx, left, top, scale, mirrored, map_width);
 //     ...for each tile: board_back_tile (or the game's texture load, then board_back_quad)...
 //     board_back_end(gfx);
@@ -28,6 +29,13 @@ Gfx** board_back_begin_blended(Gfx** game_gfx);
 // The map's (left, top) at the picture's left edge (or its right edge, mirrored), the map drawn at scale times its size.
 // map_width is the whole map's width in its pixels, the tiles not loaded yet included.
 void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 map_width);
+// Whether the map at this view pans from board_back_view's last one, so RT64 draws it moved partway in a frame between
+// (1), or cuts (0): moved more than a tile or zoomed more than 25% in a frame. And the next board_back_view cutting
+// whatever its move. The map and the 3D standing on it are one picture, so they cut together: a game whose camera
+// tells the engine its cuts (src/model_ids.cpp's mp_model_camera) hands the map's verdict to the camera and takes the
+// camera's back (mp_model_camera_backdrop) before board_back_view, and calls board_back_cut where the camera cut.
+s32 board_back_pans(f32 left, f32 top, f32 scale, s32 mirrored);
+void board_back_cut(void);
 // A 64x48 tile of 16-bit RGBA texels at (x, y) on the map, and the tiles to its right, below it and below and to its
 // right on the map (NULL where there is none), whose edge texels it is filtered with.
 void board_back_tile(Gfx** gfx, s32 x, s32 y, void* tile, void* right, void* below, void* below_right);
