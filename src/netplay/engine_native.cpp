@@ -33,6 +33,10 @@
 #include "pads.h"
 #include "sha256.h"
 
+namespace mp_display_list {
+float picture_aspect();  // src/display_list.h: the window's picture's shape (src/aspect_ratio.cpp)
+}
+
 namespace mp_netplay {
 
 namespace {
@@ -205,6 +209,7 @@ netplay::Game make_game() {
         mp_netplay_menu::message(title, text);
         if (show) show(title, text);
     };
+    g.window_aspect = mp_display_list::picture_aspect;
     return g;
 }
 
@@ -309,4 +314,16 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         MEM_W((1 + netplay::PORTS * netplay::READS + p) * 4, io) = int32_t(agreed.err[p]);
     }
     _return<uint32_t>(ctx, result == netplay::Result::Restarted ? 2 : 1);
+}
+
+// f32 mp_play_aspect_ratio(void): the window shape the game plays by, for a game's patch whose result stays in the
+// game's memory (a camera's clamp, a stage's width, what is loaded or hidden past 4:3): in a match the one every copy
+// agreed at connect (the widest window in the room, Session::play_aspect), the same float everywhere, so that windows
+// of different shapes keep the same game; out of one, the window's own, as mp_aspect_ratio. A patch that only draws
+// (a scissor, a viewport, a list's command) reads mp_aspect_ratio, the window's, so that each player's picture still
+// fills their own window. docs/netplay.md lists every reader of either.
+extern "C" void mp_play_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
+    netplay::Session* s = mp_netplay::session();
+    float play = s ? s->play_aspect() : 0.0f;
+    _return(ctx, play > 0.0f ? play : mp_display_list::picture_aspect());
 }
