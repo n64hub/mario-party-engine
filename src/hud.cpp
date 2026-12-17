@@ -559,6 +559,14 @@
 //   its outline and a notch in the middle cloud's top edge. Unpairing such a game frame instead stepped its sprites at
 //   the game's frame rate, and as the Lakitus carrying the clouds glided on every frame, a few pixels of sky opened
 //   between each and its cloud in the frames between. mp_hud_reset forgets every sprite's pairing.
+//   The pairing goes into the sprite's tile sizes too (shift_tile_sizes): each tile size set in it moved on by as
+//   many texels as its pairing, and each rectangle drawn with it its texture coordinates as far, so it samples the
+//   texels it did, while RT64 pairs a rectangle only with one of the same tile size. RT64 has compared neither the
+//   mirror bits nor, but for 4-bit colour indices through the TLUT, the palette since N64Recomp-browser v0.334 (Mario
+//   Party 3 v0.2.99), and so paired the sprites with their look-alikes again: Mario's Puzzle Party's Lakitus, each
+//   over its own board, were drawn in the frames between partway over the next board, two over one board and none over
+//   the one beside it, and a sky cloud put back in at the left, past the window's edge, slid there from the middle of
+//   the sky where its sprite was a small cloud the game frame before (n64hub/mario-party-3-recomp#414).
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor more than a row from where it was the last time (wrapped from the last row to the first) leapt, and every
@@ -2653,6 +2661,87 @@ namespace {
     // with or without the one for t (pairing 0 is a sprite as the game draws it).
     constexpr uint32_t PAIRINGS = 64;
 
+    // Moves on by texels texels each tile size (gDPSetTileSize) the commands from start to *gfx set for a tile of tiles,
+    // and the texture coordinates at the upper left of each texture rectangle (the three commands gSPTextureRectangle
+    // and its flipped kin write) drawn with a tile so moved, as far: the RDP samples a rectangle's texel from its
+    // coordinate less its tile's upper left (wrapped or clamped from there), so it draws the same, and RT64 pairs a
+    // rectangle only with one of the same tile size (see the header: the tile bits the console reads for nothing,
+    // which own_sprite sets, it no longer compares). After the span, each tile so moved has
+    // its last size set again as the game set it, for whatever the game draws with it next. A tile the game shifts the
+    // coordinates of (its shift for s not 0) is left as it is, and the whole span is, if one of tiles's sizes can't be
+    // moved (such a shift, or the size or a coordinate past its field) or a rectangle isn't in three commands: one
+    // tile moved and another not would sample apart in two-cycle mode.
+    void shift_tile_sizes(uint8_t* rdram, gpr gfx, gpr start, uint32_t tiles, uint32_t texels) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((texels == 0) || (tiles == 0) || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
+            return;
+        }
+        int count = (int)((end - start) / 8);
+        // A tile's shift for s as the span last set it (gDPSetTile), -1 before it sets one; whether its size is moved
+        // now; and the last size the span set it to, as the game set it.
+        int32_t shifts[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+        bool moved[8] = {};
+        uint32_t last_w0[8] = {}, last_w1[8] = {};
+        const uint32_t size_step = texels * 4;  // 10.2
+        const int32_t coord_step = (int32_t)texels * 32;  // s10.5
+        std::vector<std::pair<int, uint32_t>> words;  // (word's offset in the span, its new value)
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
+            uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
+            uint32_t op = w0 >> 24;
+            if (op == 0xF5) {
+                shifts[(w1 >> 24) & 7] = (int32_t)(w1 & 0xF);
+            } else if (op == 0xF2) {
+                uint32_t tile = (w1 >> 24) & 7;
+                if ((tiles & (1u << tile)) == 0) {
+                    continue;
+                }
+                uint32_t uls = (w0 >> 12) & 0xFFF, lrs = (w1 >> 12) & 0xFFF;
+                if ((shifts[tile] != 0) || (uls + size_step > 0xFFF) || (lrs + size_step > 0xFFF)) {
+                    return;
+                }
+                moved[tile] = true;
+                last_w0[tile] = w0;
+                last_w1[tile] = w1;
+                words.push_back({i * 8, (w0 & ~(0xFFFu << 12)) | ((uls + size_step) << 12)});
+                words.push_back({i * 8 + 4, (w1 & ~(0xFFFu << 12)) | ((lrs + size_step) << 12)});
+            } else if ((op == 0xE4) || (op == 0xE5)) {
+                if (!moved[(w1 >> 24) & 7]) {
+                    continue;
+                }
+                if ((i + 2 >= count) || (((uint32_t)MEM_W(i * 8 + 8, start) >> 24) != 0xE1)) {
+                    return;
+                }
+                uint32_t st = (uint32_t)MEM_W(i * 8 + 12, start);
+                int32_t s = (int16_t)(st >> 16) + coord_step;
+                if (s > INT16_MAX) {
+                    return;
+                }
+                words.push_back({i * 8 + 12, (st & 0xFFFFu) | ((uint32_t)(uint16_t)s << 16)});
+                i += 2;
+            }
+        }
+        for (const auto& [offset, word] : words) {
+            MEM_W(offset, start) = (int32_t)word;
+        }
+        GfxCommand commands[8];
+        int restored = 0;
+        for (uint32_t tile = 0; tile < 8; tile++) {
+            if (moved[tile]) {
+                commands[restored].values.word0 = last_w0[tile];
+                commands[restored].values.word1 = last_w1[tile];
+                restored++;
+            }
+        }
+        emit(rdram, gfx, commands, restored);
+    }
+
+    // The tiles a span's texture rectangles are drawn with (drawn) and those after them, which two-cycle mode samples
+    // too, for shift_tile_sizes: but the load tile (7), which no rectangle of it draws with.
+    uint32_t sampled_tiles(uint32_t drawn) {
+        return (drawn | ((drawn << 1) & 0x7Fu)) & 0xFFu;
+    }
+
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
     // rectangles are drawn with takes the sprite's pairing in the bits RT64 compares and the console doesn't read (the
     // palette of a tile that isn't 4-bit colour indices; the mirror bit for an axis with no mask), so RT64 pairs its
@@ -2733,6 +2822,7 @@ namespace {
             }
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
         }
+        shift_tile_sizes(rdram, gfx, start, sampled_tiles(drawn), own.pairing);
     }
 }
 
