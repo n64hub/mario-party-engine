@@ -27,6 +27,7 @@
 #include "room_code.h"
 #include "stun.h"
 #include "udp.h"
+#include "upnp.h"
 
 namespace mp_netplay_menu {
 
@@ -117,6 +118,34 @@ std::string ip_text(uint32_t ip) {
     return s.substr(0, s.rfind(':'));
 }
 
+// The host's line on the room page: where players join, and whether the router was made to send the port here (UPnP:
+// `forward`, or why not in upnp_why; neither when it is off).
+std::string address_line(uint16_t port, uint32_t ip, uint32_t lan, const netplay::PortForward* forward,
+                         const std::string& upnp_why) {
+    uint16_t outside = forward ? forward->external_port() : port;  // the router's port: another PC may have had ours
+    std::string line;
+    if (ip) line = "Players join at " + ip_text(ip) + ":" + std::to_string(outside);
+    if (lan && lan != ip) {
+        line += std::string(line.empty() ? "Players join at " : ", or on this network at ") + ip_text(lan) + ":" +
+                std::to_string(port);
+    }
+    if (!line.empty()) line += ". ";
+    std::string p = "UDP port " + std::to_string(port);
+    if (forward && forward->behind_another_router()) {
+        line += "Your router opened UDP port " + std::to_string(outside) +
+                " (UPnP), but another router is in front of it (or your internet company's), and that one must send "
+                "the port on to it too.";
+    } else if (forward) {
+        line += "Your router opened UDP port " + std::to_string(outside) + " (UPnP)";
+        line += outside != port ? std::string(", as another PC has ") + p + "." : ".";
+    } else if (!upnp_why.empty()) {
+        line += "UPnP could not open the port: " + upnp_why + ". Forward " + p + " to this PC on your router by hand.";
+    } else {
+        line += "Your router must send " + p + " to this PC.";
+    }
+    return line;
+}
+
 // ---- the page ----
 
 struct Page {
@@ -137,6 +166,7 @@ struct Page {
 
     // the room
     std::unique_ptr<netplay::Lobby> lobby;
+    std::shared_ptr<netplay::PortForward> forward;  // the router's forward of a hosted room's port (UPnP)
     std::string address_line;  // the host's: where players join
     std::string room_code;
     std::string shape;         // what the room page was built from: rebuilt when it changes
@@ -152,6 +182,7 @@ struct Page {
     std::thread worker;
     bool working = false, worker_done = false;
     std::unique_ptr<netplay::Lobby> made;
+    std::shared_ptr<netplay::PortForward> made_forward;
     std::string made_why, made_address, made_code;
 };
 
@@ -194,6 +225,7 @@ void close_page() {
     Page& p = page();
     if (p.lobby) p.lobby->leave();
     p.lobby.reset();
+    p.forward.reset();
     if (is_context_shown(p.ctx)) hide_context(p.ctx);  // the launcher shows itself again
 }
 
@@ -242,21 +274,26 @@ void host_pressed() {
         netplay::UdpSocket sock;
         std::string why, where;
         std::unique_ptr<netplay::Lobby> lobby;
+        std::shared_ptr<netplay::PortForward> forward;
         if (!sock.open(uint16_t(port))) {
             why = "Port " + std::to_string(port) + " can't be opened: another program may be using it.";
         } else {
-            uint32_t ip = public_ip(sock);
-            uint32_t lan = netplay::local_ip_toward(netplay::Addr{0x08080808u, 53});
-            if (ip) where = "Players join at " + ip_text(ip) + ":" + std::to_string(port);
-            if (lan && lan != ip) {
-                where += std::string(where.empty() ? "Players join at " : ", or on this network at ") + ip_text(lan) +
-                         ":" + std::to_string(port);
+            // the router is asked (UPnP) while STUN is
+            std::string upnp_why;
+            std::thread upnp;
+            if (netplay::upnp_enabled()) {
+                upnp = std::thread([&] { forward = netplay::PortForward::open(uint16_t(port), upnp_why); });
             }
-            if (!where.empty()) where += ". Your router must send UDP port " + std::to_string(port) + " to this PC.";
+            uint32_t ip = public_ip(sock);
+            if (upnp.joinable()) upnp.join();
+            if (!ip && forward && !forward->behind_another_router()) ip = forward->external_ip();
+            where = address_line(uint16_t(port), ip, netplay::local_ip_toward(netplay::Addr{0x08080808u, 53}),
+                                 forward.get(), upnp_why);
             lobby = netplay::Lobby::host(std::move(sock), options());
         }
         std::lock_guard<std::mutex> lock(q.m);
         q.made = std::move(lobby);
+        q.made_forward = q.made ? std::move(forward) : nullptr;
         q.made_why = why;
         q.made_address = where;
         q.made_code.clear();
@@ -511,6 +548,7 @@ void update_room(const netplay::LobbyView& v) {
 void start_match() {
     Page& p = page();
     netplay::Lobby::Match m = p.lobby->take_match();
+    m.forward = std::move(p.forward);
     p.lobby.reset();
     mp_netplay::play_match(std::move(m));
     later([game_id = p.game_id, mod_game_id = p.mod_game_id] {
@@ -537,6 +575,7 @@ void tick() {
             return;
         }
         p.lobby = std::move(p.made);
+        p.forward = std::move(p.made_forward);
         p.address_line = p.made_address;
         p.room_code = p.made_code;
         p.ready = false;
@@ -545,6 +584,7 @@ void tick() {
     if (p.leaving) {
         p.leaving = false;
         p.lobby.reset();  // says goodbye
+        p.forward.reset();
         show_home("");
         return;
     }
@@ -552,6 +592,7 @@ void tick() {
     netplay::LobbyView v = p.lobby->view();
     if (v.stage == netplay::LobbyStage::Closed) {
         p.lobby.reset();
+        p.forward.reset();
         show_home(v.why);
         return;
     }

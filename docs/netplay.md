@@ -19,7 +19,7 @@ connectivity checks for the punch itself. No other project's punch code was read
    probe from a peer still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
-   UPnP). The Online menu shows it on its page, where Join by address is (UPnP is not in the engine yet).
+   UPnP). The Online menu shows it on its page, where Join by address is.
 
 ### Room codes and the mailbox
 
@@ -56,9 +56,10 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
 | `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
+| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, The Online menu), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
-a room joined by address uses no mailbox.
+a room joined by address uses no mailbox. UPnP never leaves the home network.
 
 ### Testing it
 
@@ -78,7 +79,10 @@ sudo tools/netplay/test_punch.sh      # from the engine's root
 
 `punch_cli selftest` checks the STUN parsing against RFC 5769's sample response, the candidate line, and malformed
 input, with no network; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors, the codes and their
-typos, and reading ntfy's lines.
+typos, and reading ntfy's lines. `netplay_upnp` (a ctest) runs UPnP against a stand-in router on 127.0.0.1
+(the SSDP answer, the description file, the SOAP calls with a real router's error codes): the forward added as it
+should be and removed when it goes, a port another PC has, a router that keeps only permanent forwards, a router
+behind another one, a forward of ours left by a crash, no router, a router without forwarding, chunked answers.
 
 `tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
 guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
@@ -342,7 +346,18 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
   one). Start is open only when every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
-  above), and the page says the router must send the port to the PC.
+  above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
+  the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
+- **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
+  its description file names its WANIPConnection (or WANPPPConnection) service, and SOAP calls to it ask for its
+  internet address and add a UDP forward of the room's port to this PC (described `Mario Party online play`, for an
+  hour, renewed every 20 minutes). A port another PC already has moves the forward to one of the next nine (the line
+  then names that port); a router that keeps only forwards with no time limit gets one; a router whose own internet
+  address is a home or shared one (another router, or the internet company's, in front of it) is named on the line,
+  as that one won't forward. The forward goes with the room's socket into the match (`Lobby::Match::forward`) and is
+  removed when the match ends, or when the room closes without one; a crashed game's lasts until its hour is up, and
+  the next host on that port replaces it. `MPNET_UPNP=0` turns it off; `MPNET_UPNP_SSDP=<ip:port>` sends the search
+  to a stand-in router instead of the whole home network.
 - **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
@@ -358,7 +373,7 @@ menu->add_start_game_or_load_rom_option();
 mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
 ```
 
-and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,engine_native,menu}.cpp`
+and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
 in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register shows no Online. The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.

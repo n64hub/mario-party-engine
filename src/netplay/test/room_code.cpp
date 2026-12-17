@@ -171,7 +171,7 @@ void ntfy() {
               msg == "abc",
           "spaced JSON: %s", msg.c_str());
     // A note of ours is base64url, which JSON never escapes: a message with an escape is someone else's.
-    // (a variable: an older MSVC's preprocessor misreads a raw string holding \" in a macro's argument)
+    // In a variable: MSVC 19.44 cannot stringize a raw string holding \" in CHECK's #cond.
     const char* escaped = R"({"event":"message","id":"q","message":"a\"b"})";
     CHECK(!mailbox_parse_line(escaped, id, msg), "an escape");
     CHECK(!mailbox_parse_line(R"({"id":"x","time":1,"event":"open","topic":"t"})", id, msg), "open");

@@ -20,6 +20,7 @@ add_library(netplay_core STATIC
     sha256.cpp
     stun.cpp
     udp.cpp
+    upnp.cpp
 )
 target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if (WIN32)
@@ -58,3 +59,8 @@ add_test(NAME netplay_lobby COMMAND netplay_lobby)
 add_executable(netplay_room_code test/room_code.cpp)
 target_link_libraries(netplay_room_code PRIVATE netplay_core)
 add_test(NAME netplay_room_code COMMAND netplay_room_code)
+
+# UPnP against a stand-in router on 127.0.0.1 (upnp.h).
+add_executable(netplay_upnp test/upnp.cpp)
+target_link_libraries(netplay_upnp PRIVATE netplay_core)
+add_test(NAME netplay_upnp COMMAND netplay_upnp)
