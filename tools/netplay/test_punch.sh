@@ -19,8 +19,9 @@
 #   symmetric   router A gives every destination its own port: the punch fails, and says it was A's router
 #   roomcode-symmetric   a guest behind it joining by code is refused with that sentence
 #
-# Needs root in a Linux box with network namespaces (a container: --cap-add NET_ADMIN --cap-add SYS_ADMIN), ip,
-# iptables, python3 and a C++17 compiler (CXX, c++ by default). From the engine's root:
+# Needs root in a Linux box with network namespaces (a container: --cap-add NET_ADMIN --cap-add SYS_ADMIN
+# --security-opt apparmor=unconfined, as Docker's AppArmor profile refuses ip netns's mount), ip, iptables, python3,
+# libcurl (the mailbox's HTTP) and a C++20 compiler (CXX, c++ by default). From the engine's root:
 #   sudo tools/netplay/test_punch.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."

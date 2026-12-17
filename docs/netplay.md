@@ -69,7 +69,8 @@ unasked, that the punch gets through two port-keeping routers and carries 100 da
 behind one router find each other by LAN address, and that a symmetric router fails with the lobby's sentence naming
 it. Its room code cases run `netplay_emu` as a host behind one router and two guests behind the other, joining by code
 through a stand-in mailbox (`tools/netplay/mailbox_server.py`) on the emulated internet and playing a match in step, and
-a guest behind the symmetric router refused with that sentence. It needs root where network namespaces work (a container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN`):
+a guest behind the symmetric router refused with that sentence. It needs root where network namespaces work (a
+container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined`) and libcurl:
 
 ```sh
 sudo tools/netplay/test_punch.sh      # from the engine's root
