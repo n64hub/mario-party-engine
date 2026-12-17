@@ -132,7 +132,11 @@ zeroing and the test tools are his; the credit lines in each file say which part
   frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
   take it, and a game's frames by its VI clock: the engine's `mp_netplay_flush` moves the runtime's VI clock later by it
   (`ultramodern::delay_vis`, N64ModernRuntime-web; a game whose N64Recomp-browser is older keeps its clock). A sleep
-  in the flush would not do: the VIs stay on their times and the game only waits less for the next.
+  in the flush would not do: the VIs stay on their times and the game only waits less for the next. Two Mario Party 3
+  copies on Linux, one with its clock 1% fast (`MPNET_FAST_US=330` at 30 frames a second), 3 minutes each: without the
+  pace (`MPNET_NO_PACE=1`) the fast copy missed a frame 10 times (once every ~18 s) and the other 5, the longest hitch
+  69 ms; with it, 1 and 2, the longest 26 ms. lag.py's stall ms a minute only went from 181 to 103: a paced frame is
+  up to 3.3 ms longer (a tenth of a frame), and a little jitter takes it past the 4 ms of slack, so it counts too.
 - **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest

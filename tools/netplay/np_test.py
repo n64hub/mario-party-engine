@@ -382,7 +382,7 @@ def main():
                                       to_target=relay.PROFILES[opt(args, '--profile')],
                                       outages=[outages[s]] if s in outages else [], nat_timeout=nats.get(s))
                            for s in range(1, seats)], seed=int(opt(args, '--seed', '1'))).start()
-        say('network: %s (seed %s) on every guest's link%s%s' % (
+        say("network: %s (seed %s) on every guest's link%s%s" % (
             opt(args, '--profile'), opt(args, '--seed', '1'),
             ''.join('; seat %d out %g-%g s' % (s, a, b) for s, (a, b) in sorted(outages.items())),
             ''.join('; seat %d behind a router (%g s)' % (s, t) for s, t in sorted(nats.items()))))
