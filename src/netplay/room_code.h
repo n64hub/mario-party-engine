@@ -12,7 +12,9 @@
 //
 // A code is 12 characters in three groups of four, like K7PM-4XQ2-HT9C: 56 random bits (the secret) and a 4-bit check,
 // so most typos are caught at once, from an alphabet without 0, O, 1 and I, which are easy to mix up read aloud. 56
-// random bits can't be guessed: every guess is a request to the mailbox's server. The format follows drwienerful's
+// random bits can't be guessed through the mailbox (every guess a request to its server), but the topic's name and the
+// room's key, which goes in clear, are each a hash of them: whoever has one can find the code offline, in weeks on one
+// graphics card (docs/netplay.md, What the network can and can't do). The format follows drwienerful's
 // room codes (mario-party-netplay-handover, roomcode.h, Copyright (C) 2026 drwienerful, GPL-3.0-or-later).
 #pragma once
 
