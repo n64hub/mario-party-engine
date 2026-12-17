@@ -150,7 +150,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   green pipe (its inner walls) and across a character under the claw (a leg's through the shoe in front of it).
   A model whose texture the game scrolls (`mp_model_scrolled`, with the texture's size) has its texture coordinates
   interpolated too, the step wrapped at the texture's size: Mario Party 1's green-screen intro scrolls its backdrop,
-  and untagged, every frame between drew it where the frame before had it, the whole picture held.
+  and untagged, every frame between drew it where the frame before had it, the whole picture held. A model linked to
+  a scrolled one (another slot drawing the same data) takes its scroll too: Mario Party 3's Cheep Cheep Chase
+  scrolls one water tile and draws the other three as copies linked to it.
 - `src/model_tiles.cpp`: a 3D model's texture clamped where its triangles' part of it ends, so the bilinear filter
   mixes in nothing of the picture past it on a sheet of pictures: drawn above the console's resolution, the row past a
   picture's edge showed as a thin line along it (Mario Party 3's castle windows on the Mode Select screen). It reads the
