@@ -35,6 +35,8 @@
 
 namespace mp_display_list {
 float picture_aspect();  // src/display_list.h: the window's picture's shape (src/aspect_ratio.cpp)
+float play_aspect();     // the match's, or picture_aspect out of one
+void set_play_aspect_source(float (*source)());
 }
 
 namespace mp_netplay {
@@ -200,6 +202,7 @@ netplay::Game make_game() {
     g.use_save = play_on_save;
     g.turn_save = h.turn_save;
     g.restart = h.restart;
+    g.window_aspect = mp_display_list::picture_aspect;
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {
         mp_netplay_menu::hold(waiting);
@@ -209,7 +212,6 @@ netplay::Game make_game() {
         mp_netplay_menu::message(title, text);
         if (show) show(title, text);
     };
-    g.window_aspect = mp_display_list::picture_aspect;
     return g;
 }
 
@@ -323,7 +325,15 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
 // (a scissor, a viewport, a list's command) reads mp_aspect_ratio, the window's, so that each player's picture still
 // fills their own window. docs/netplay.md lists every reader of either.
 extern "C" void mp_play_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
-    netplay::Session* s = mp_netplay::session();
-    float play = s ? s->play_aspect() : 0.0f;
-    _return(ctx, play > 0.0f ? play : mp_display_list::picture_aspect());
+    _return(ctx, mp_display_list::play_aspect());
+}
+
+// mp_display_list::play_aspect's match aspect, for the engine's own play readers (src/hud.cpp's sprite drop bounds),
+// set as the program starts: a game that doesn't build this file plays by its picture's.
+namespace {
+const bool play_aspect_source_set = (mp_display_list::set_play_aspect_source([] {
+                                         netplay::Session* s = mp_netplay::session();
+                                         return s ? s->play_aspect() : 0.0f;
+                                     }),
+                                     true);
 }

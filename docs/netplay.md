@@ -172,7 +172,8 @@ shape, so a game that doesn't play online builds unchanged.
 | `board_back_stage_widened` (patches/board_back.c) | window | The same on the window's shape (`mp_aspect_ratio`): for a game out of online play only. |
 | `picture_x` (patches/board_back.c) | picture | x of a G_EX command in the background's own list. |
 | camera_view.c `split_times`, `split_edge`, `split_centre_x`, `split_picture`, the viewport | picture | Scissors, viewports and projections of a split screen's pieces, written to the frame's list and to the patch's own draw buffers (`centred_viewports`, `shifted_projections`). |
-| src/hud.cpp (the sides' zoom, `picture_short_half`, `zoom_to_sides`, the front pictures) and src/wipe.cpp | picture | The HUD's and the wipes' commands in the frame's display list, rewritten on the way to RT64. |
+| `mp_hud_sprite_left`, `mp_hud_sprite_right` (src/hud.cpp) | play | Where a game's sprite manager drops a sprite wholly off the screen, so what its frame's buffer and its sprites' places hold. By `mp_display_list::play_aspect()` (src/aspect_ratio.cpp, the match's through engine_native.cpp). On the window's, a 4:3 copy dropped Mario Party 3's title-screen sprites past 4:3 that 16:9 and 21:9 copies drew. |
+| src/hud.cpp (the sides' zoom, `picture_short_half`, `zoom_to_sides`, the front pictures, a reaching sprite's move) and src/wipe.cpp | picture | The HUD's and the wipes' commands in the frame's display list, rewritten on the way to RT64. |
 | `mp_aspect_ratio`, `mp_picture_widening` (src/aspect_ratio.cpp) | picture | The window's own, for a game's draw-only readers. |
 
 **A board's tiles.** A wider window does not make the tile picker reserve more tiles: `board_back_area` always picks
