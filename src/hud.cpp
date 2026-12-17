@@ -497,9 +497,7 @@
 //   0) has its mirror bit for s (or t) flipped in turn, game frame by game frame of a new scale: neither RT64 nor the
 //   console reads a mirror bit without a mask, so the picture is the same, and RT64 pairs a rectangle only with one
 //   of the same tile settings. A tile with masks on both its axes is left as it is. The scene steps at the game's
-//   frame rate while it zooms, as on the console, and is paired again once the scale holds. Its tile sizes take the
-//   turn too, moved on by 64 texels in the game frames whose mirror bits are flipped (shift_tile_sizes, as
-//   mp_hud_sprite_unpair_moved's below), since RT64 no longer compares the mirror bits. Vine With Me has since
+//   frame rate while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since
 //   drawn its zoom uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it.
 // - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
 //   a scene as texture rectangles in its own code and cuts those that reach past the screen's left or top edge at it,
@@ -2668,7 +2666,7 @@ namespace {
     // and its flipped kin write) drawn with a tile so moved, as far: the RDP samples a rectangle's texel from its
     // coordinate less its tile's upper left (wrapped or clamped from there), so it draws the same, and RT64 pairs a
     // rectangle only with one of the same tile size (see the header: the tile bits the console reads for nothing,
-    // which own_sprite and mp_hud_rescaled_end set, it no longer compares). After the span, each tile so moved has
+    // which own_sprite sets, it no longer compares). After the span, each tile so moved has
     // its last size set again as the game set it, for whatever the game draws with it next. A tile the game shifts the
     // coordinates of (its shift for s not 0) is left as it is, and the whole span is, if one of tiles's sizes can't be
     // moved (such a shift, or the size or a coordinate past its field) or a rectangle isn't in three commands: one
@@ -4821,8 +4819,6 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         }
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
     }
-    // Past any pairing own_sprite gave a sprite of the span (1 to PAIRINGS - 1 texels).
-    shift_tile_sizes(rdram, gfx, start, sampled_tiles(drawn), PAIRINGS);
 }
 
 namespace {
