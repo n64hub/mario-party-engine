@@ -341,7 +341,7 @@ std::unique_ptr<PortForward> PortForward::open(uint16_t port, std::string& why, 
     int err;
     Addr a;
     if (s->soap("GetExternalIPAddress", "", out, err) == 200 && xml_tag(out, "NewExternalIPAddress", ip) &&
-        parse_addr(ip + ":0", a))
+        parse_addr(ip + ":1", a))  // (a port is needed, and 0 is refused)
         s->ext_ip = a.ip;
     if (!s->open(why)) return nullptr;
     std::thread([s] { s->run(); }).detach();
