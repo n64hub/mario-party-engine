@@ -514,7 +514,11 @@
 // backdrop where the frame before had it, and frame_check read the scene as the frame before again, the whole picture,
 // in runs of 20 to 71 frames. On the first map plan (1280x720, 60 Hz, 2D backgrounds at 4:3), the picture held
 // amid motion in 139 frames before and 33 after, a part held in 175 and 22, a part off the rest in 8 and 3; the
-// backdrop moved 15 pixels a frame (of 640) in each of a game frame's two frames, evenly, as the scene ran.
+// backdrop moved 15 pixels a frame (of 640) in each of a game frame's two frames, evenly, as the scene ran. A model
+// the game links to a scrolled one (Hu3DModelLink: another slot drawing the same data, so the same vertices) takes
+// its scroll too, as its texture moves with it: Mario Party 3's Cheep Cheep Chase scrolls one water tile and draws
+// the other three as copies linked to it. Its Treadmill Grill scrolls its four belts' 32x64 texture (func_8001E65C_main),
+// and untagged, the belts stepped once a game frame while the players and flames on them moved smoothly.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -593,21 +597,43 @@ namespace {
     // How many frames after its last scroll a slot's parts still interpolate their texture coordinates: a frame may come
     // where the slot's walk draws and its scroll is skipped.
     constexpr int32_t SCROLL_FRAMES = 2;
+    bool scrolling(const Scroll& scroll) {
+        return (scroll.width > 0) && ((uint32_t)(push_frame - scroll.frame) <= (uint32_t)SCROLL_FRAMES);
+    }
+    // The slots scrolled lately, which a slot drawing the same data looks through.
+    int32_t scrolled[SLOTS];
+    int32_t scrolled_count = 0;
+
+    // What each slot last held, and how many times it changed, which goes into its parts' IDs.
+    gpr slot_data[SLOTS];
+    uint32_t slot_generation[SLOTS];
+
+    // The scroll a part's texture coordinates take: its slot's, or that of a slot scrolled lately that holds the same
+    // data, a copy the game linked to the scrolled model (its vertices are the same, so the game's scroll moves its
+    // texture too: Mario Party 3's Cheep Cheep Chase scrolls one water tile, and its others are linked to it).
     const Scroll* scroll_of(uint32_t id) {
         id &= ~AGAIN_ID;
         if ((id >> 30) != (ID_BASE >> 30)) {
             return nullptr;
         }
-        const Scroll& scroll = scrolls[(id >> MODEL_SHIFT) & (SLOTS - 1)];
-        if ((scroll.width <= 0) || ((uint32_t)(push_frame - scroll.frame) > (uint32_t)SCROLL_FRAMES)) {
-            return nullptr;
+        int32_t slot = (int32_t)((id >> MODEL_SHIFT) & (SLOTS - 1));
+        if (scrolling(scrolls[slot])) {
+            return &scrolls[slot];
         }
-        return &scroll;
+        gpr data = slot_data[slot];
+        for (int32_t i = 0; i < scrolled_count;) {
+            int32_t other = scrolled[i];
+            if (!scrolling(scrolls[other])) {
+                scrolled[i] = scrolled[--scrolled_count];
+                continue;
+            }
+            if ((data != 0) && (slot_data[other] == data)) {
+                return &scrolls[other];
+            }
+            i++;
+        }
+        return nullptr;
     }
-
-    // What each slot last held, and how many times it changed, which goes into its parts' IDs.
-    gpr slot_data[SLOTS];
-    uint32_t slot_generation[SLOTS];
     // The parts each slot's walk queued (a sum of their numbers mixed, and how many), of the walk going on and of the
     // last one done. And a slot whose data changed, until its first part drawn tells whether it is the same model loaded
     // again (the header says how): the generation it had, and what its last walk with the old data queued.
@@ -2447,12 +2473,16 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
     return at + STAND_IN_BYTES;
 }
 
-// The game scrolled a model's texture (Mario Party 1's func_80027C1C, its vertices' texture coordinates moved on by an
-// offset wrapped at the texture's width and height): its slot and the texture's size, in texels.
+// The game scrolled a model's texture (Mario Party 1's func_80027C1C, Mario Party 3's func_8001E65C_main, its vertices'
+// texture coordinates moved on by an offset wrapped at the texture's width and height): its slot and the texture's
+// size, in texels.
 extern "C" void mp_model_scrolled(uint8_t* rdram, int32_t slot, int32_t width, int32_t height) {
     (void)rdram;
     if ((slot < 0) || (slot >= SLOTS) || (width <= 0) || (height <= 0)) {
         return;
+    }
+    if (!std::count(scrolled, scrolled + scrolled_count, slot)) {
+        scrolled[scrolled_count++] = slot;
     }
     scrolls[slot] = { width, height, push_frame };
 }
