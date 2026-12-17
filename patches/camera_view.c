@@ -70,7 +70,8 @@
 //   4:3's right edge, in a pass RT64 did not fit to 4:3 without it. A scene whose right half slides in from the
 //   screen's right side to its middle has that piece go without too (SPLIT_BARE_SLIDING): Mario Party 2's Dungeon
 //   Dash's right view, from x 320 down to 160 as its chain slides in, drew its Thwomps as dark rings with the triangle,
-//   whole only once the chain reached the middle. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   whole only once the chain reached the middle; that piece, in a pass RT64 does not fit, keeps its origins, as does
+//   the left view's edge beside it, so the two meet. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
 //   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does, as are its inner
 //   edges away from the screen's middle (Aces High's winner's quarter, growing); edges on the middle are origins
@@ -361,6 +362,7 @@ static s32 bottom_edge(s32 bottom) {
 
 static s32 right_edge(s32 right);
 static s32 split_bare(s32 left, s32 right);
+static s32 split_beside_bare(s32 left, s32 right);
 static f32 split_times(void);
 static s32 split_centre_x(s32 x, f32 times);
 
@@ -617,7 +619,11 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         left_origin = G_EX_ORIGIN_CENTER;
         left_x = split_centre_x(left, times);
     }
-    if (fitted && split_inner_off_middle(right)) {
+    // The left half beside a right half sliding in with no triangle keeps its inner edge's origin, as that half's left
+    // edge is one (in its pass, not fitted), so the two meet: Mario Party 2's Dungeon Dash, the left view's edge from the
+    // centre, truncated to 4:3's pixels, and the right view's an origin, had 3 to 7 pixels of the clear colour between
+    // them at 1600x900 as the chain slid in.
+    if (fitted && split_inner_off_middle(right) && !split_beside_bare(left, right)) {
         right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
     }
@@ -642,6 +648,13 @@ static s32 split_bare(s32 left, s32 right) {
         return TRUE;
     }
     return (split_right_bare == SPLIT_BARE_SLIDING) && (left > SCREEN_W / 2) && (right_edge(right) == SCREEN_W);
+}
+
+// Whether a piece is the left half beside a right half sliding in with no triangle (SPLIT_BARE_SLIDING): from the
+// screen's left side to inside its right half.
+static s32 split_beside_bare(s32 left, s32 right) {
+    return (split_right_bare == SPLIT_BARE_SLIDING) && (left == 0) && (right_edge(right) > SCREEN_W / 2 + 1) &&
+           (right_edge(right) < SCREEN_W);
 }
 
 void camera_view_frame_end(void) {
