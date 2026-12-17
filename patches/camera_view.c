@@ -587,6 +587,13 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     split_camera = projection_camera;
     fitted = split_fitted_pass(left, top, right, bottom) ||
              ((split_camera >= 0) && (split_camera == split_camera_before));
+    // A half sliding in with no triangle (SPLIT_BARE_SLIDING), its left edge inside the screen's right half, is in a pass
+    // RT64 does not fit, last or not, and keeps its origins: Mario Party 2's Dungeon Dash's right view, its left edge
+    // from the centre, was drawn that much further right again, the clear colour between it and the chain (at 1600x900,
+    // from x 1160 to 1280 with the left view's side at 1155).
+    if (split_bare(left, right) && split_inner_off_middle(left)) {
+        fitted = FALSE;
+    }
     left_origin = split_edge(left, times);
     right_origin = split_edge(right, times);
     // An edge inside the screen keeps its origin, which a fitted pass draws only a fraction of a pixel nearer the centre
