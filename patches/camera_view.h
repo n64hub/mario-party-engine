@@ -65,5 +65,10 @@ void camera_view_split_picture(Gfx** gfx, Gfx* start, s32 band);
 #define SPLIT_BARE_MIDDLE 1
 #define SPLIT_BARE_SLIDING 2
 void camera_view_split_right_bare(s32 bare);
+// How far toward the window's sides RT64 draws an origin under the HUD placement, from 0 (all at the window's centre) to
+// 1 (at its sides), as mp_hud_share returns it: a game's patch sets it before camera_view_split_scissor, which places a
+// piece's inner edges so they land where they should whether RT64 fits the piece's pass to 4:3 or not. Until it is set
+// they are placed for a fitted pass.
+void camera_view_hud_share(f32 share);
 
 #endif

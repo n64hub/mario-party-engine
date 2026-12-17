@@ -66,7 +66,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   some of its pieces at the size before and the rest at the new one (`mp_hud_rescaled_start`, `mp_hud_rescaled_end`).
   Strips whose rectangles stop short of the rows or columns they load (Vine With Me's leaves, Picking Panic's bushes)
   are clamped at the last row and column they draw, so a high resolution doesn't filter in a line of what lies past
-  them (`mp_hud_spanned_start`, `mp_hud_spanned_end`).
+  them (`mp_hud_spanned_start`, `mp_hud_spanned_end`). One drawn smaller than its texels is clamped at the texel its
+  last pixel samples, as far as the console shows it (Messy Memory's glove cursors as FINISH shrinks them, sized a
+  texel past their picture).
 - `src/wipe.cpp`: a screen wipe past 4:3, its colour (an iris's black around the shape, a fade) drawn out to the
   window's left and right edges, through hooks in the wipe module, whose code is the decompilations' asm. A shape
   wipe's shape (a star, a circle) is made as many times larger as the picture is wider than 4:3, so it sweeps past the
