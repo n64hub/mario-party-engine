@@ -43,6 +43,12 @@ s32 camera_view_split(s32 left, s32 right);
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
 void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom);
+// Where a point the game puts at x in a piece of a split screen widened with camera_view_split_scissor, in the console's
+// pixels as projected on the piece's own viewport (its middle at middle), is drawn in a HUD's 4:3 pixels: the piece's
+// middle as far from the screen's middle as it is drawn (times how much wider than 4:3 the pieces are), x as far from it
+// as the piece drew it. For a sprite a game places on a 3D point in a piece (Mario Party's Desert Dash's stick bubbles
+// over each team), which otherwise stays where the 4:3 piece had the point, nearer the window's middle than its 3D.
+f32 camera_view_split_x(f32 middle, f32 x);
 // The frame is drawn: the camera of its last piece of a split screen is taken to draw the next one's last too, whose
 // pass the HUD after it fits (camera_view.c). Called as the frame's last task is sent (gfx_tasks.c).
 void camera_view_frame_end(void);

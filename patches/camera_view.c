@@ -80,6 +80,10 @@
 //   origin at the window's centre), so its 3D ends there, with black past it. A scissor that closes the border, as a
 //   wipe does, is kept for board_back.c (camera_view_wipe): on a console the game draws a board's background under it
 //   too, and the wipe takes the board's map away with its 3D.
+//   A sprite the game places on a 3D point of a widened piece, from the point's place on the piece's 4:3 viewport, is
+//   moved to where the piece now draws that point (camera_view_split_x, which the game's patch calls): Mario Party's
+//   Desert Dash put each team's stick bubble at that point's 4:3 place, toward the window's middle from the team at 16:9
+//   (27 of the console's pixels; 133 at 32:9).
 // - The 3D past 4:3 alone. RT64 skips a task (a display list the game hands the RSP) whose triangles together cover
 //   nothing it counts as drawn: each triangle's box, in the console's pixels, cut to the screen's 4:3 and the scissor.
 //   Mario Party 3 draws a board's layers as tasks of their own, each calling the camera's list first, and its View Map
@@ -485,6 +489,10 @@ static f32 split_times(void) {
         return widest / WIDEST_4X3;
     }
     return times;
+}
+
+f32 camera_view_split_x(f32 middle, f32 x) {
+    return x + (middle - SCREEN_W / 2) * (split_times() - 1.0f);
 }
 
 // An edge of a split screen's piece as gEXSetScissor takes it: the origin as far across the window (its x from there
