@@ -99,7 +99,7 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   halfway between (a player the hammer hit in Coin Block Bash, which the game hides by moving them near the eye every
   other frame). A camera that cuts to another shot, told by its view's jump (`mp_model_camera`, which a game's patch calls with the
   camera's view and projection as it sets it up), has its parts drawn at the new shot, not swept partway to it (Mario
-  Party 2's opening). So is a part turned more than 75 degrees in a frame, which is the game putting it somewhere,
+  Party 2's opening), and a board's camera cuts where its map does (`mp_model_camera_backdrop`), the two one picture. So is a part turned more than 75 degrees in a frame, which is the game putting it somewhere,
   not a turn, and with it every part at its place, so what the game draws as one thing in two models stays in one
   piece (Mario Party 3's party setup: its spinning star, and the BONUS dial it swaps in for the star's back). Where
   most of a camera's parts turned in a frame, the camera turned, and every part of it is moved partway in the frames

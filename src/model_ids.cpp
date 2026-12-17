@@ -281,7 +281,12 @@
 // plane's distances and 4 times as far as it moved the frame before, as RT64 tells a cut of a camera with no group of a
 // game's own (RT64_SKIP_CAMERA_CUTS, which can't see this one: the projection holds no view). Mario Party 2's two cuts
 // jump 11.5 near planes after moving under 0.1, and its opening's camera otherwise moves at most 1.5 and turns at most
-// 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before.
+// 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before. A picture
+// drawn behind a camera's models that moves with it and tells a cut its own way has the last word
+// (mp_model_camera_backdrop), but for a turn past 45 degrees: Mario Party 2's board map (board_back.c), which counts a
+// zoom of up to 25% a frame a pan, while as a player's turn opened the game stepped the board's zoom 7.6% in a frame
+// and the eye jumped far enough for a cut, so a frame between drew the spaces and characters at the new view on the
+// map partway to it, the board moved about 10 px for a frame.
 // A loose part (a minigame's own, queued outside a model's walk) is of the camera last set up, and so drawn at its own
 // matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Where a game's patch sets no camera
 // up (Mario Party 1), it is of the camera whose models were walked last: Mario Party 1 walks a camera's models, has the
