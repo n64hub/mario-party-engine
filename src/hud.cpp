@@ -667,6 +667,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -1490,6 +1491,7 @@ extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, i
 // the members' order), where a group has one member over each piece: Mario Party 2's Dungeon Dash, a stick's prompt over
 // each team's half, both teams' in one group. Called again for the member, it takes the new middle.
 extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t middle) {
+    { static int n = 0; static FILE* f = getenv("MP_SPLIT_LOG") ? fopen("split_log.txt", "a") : nullptr; if (f && (n++ < 8)) { fprintf(f, "member %08X %d %d count %d m0 %08X\n", (uint32_t)group, member, middle, (group != 0) ? MEM_HU(GROUP_COUNT, group) : -1, (group != 0) ? (uint32_t)MEM_W(members, group) : 0); fflush(f); } }
     split_members = members;
     if (group == 0) {
         return;
@@ -3259,6 +3261,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
+    static FILE* dbg_f = getenv("MP_SPLIT_LOG") ? fopen("split_log.txt", "a") : nullptr; float dbg_m = 0.0f; bool dbg = (dbg_f != nullptr) && split_of(rdram, sprite, dbg_m);
     // A sprite that glided in its last draw (mp_hud_sprite_fraction) is placed between whole pixels in this one.
     auto glide = glides.find(sprite);
     sprite_gliding = (glide != glides.end()) && ((glide->second.still < GLIDE_STILL) || glide->second.between);
@@ -3340,6 +3343,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         sprite_zoom = scene_zoom();
     }
     if (sprite_zoom > 1.0f) {
+        if (dbg) { fprintf(dbg_f, "%08X %s\n", (uint32_t)sprite, "zoom"); fflush(dbg_f); }
         sprite_picture = false;
         return;
     }
@@ -3364,6 +3368,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     if ((window != nullptr) && tinted_across(*window, tint_left, tint_right)) {
         // A scissor from the tints' left edge to their right, stretched as they are: from a fraction of the window to
         // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
+        if (dbg) { fprintf(dbg_f, "%08X %s\n", (uint32_t)sprite, "window"); fflush(dbg_f); }
         sprite_picture = false;
         sprite_clipped = true;
         sprite_stepped = window_stepped(*window, sprite_step_moved);
@@ -3392,6 +3397,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_front = front_pictures && !picture_4x3 && sprite_picture && (width >= SCREEN_W);
     sprite_sides = picture_4x3 && (picture_sides == SIDES_CARRIED) && sprite_picture && (width >= SCREEN_W);
     if (sprite_picture) {
+        if (dbg) { fprintf(dbg_f, "%08X %s\n", (uint32_t)sprite, "picture"); fflush(dbg_f); }
         GfxCommand commands[2];
         gEXEnable(&commands[0]);
         gEXSetRectAspect(&commands[1],
@@ -3411,6 +3417,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
 
     // A message's letter, drawn in the 4:3 middle under a scissor of the whole window.
     if (!picture_4x3 && is_message(rdram, sprite)) {
+        if (dbg) { fprintf(dbg_f, "%08X %s\n", (uint32_t)sprite, "message"); fflush(dbg_f); }
         reach_start(rdram, gfx);
         return;
     }
@@ -3419,6 +3426,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // stops short of the window's edges the bar stays 4:3, with what is over it.
     OnBar with_bar = (picture_4x3 || (picture_short_half() > 0.0f)) ? OnBar::Off : on_bar(rdram, sprite);
     if (with_bar == OnBar::Piece) {
+        if (dbg) { fprintf(dbg_f, "%08X bar\n", (uint32_t)sprite); fflush(dbg_f); }
         sprite_bar = true;
         if (bar_float && (width > 0.0f)) {
             // A piece starting near the screen's left edge or stopping near its right: from or to it, as much wider as
@@ -3496,6 +3504,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // split_times: the window's, or the picture's widest where that is narrower) less the distance it already has.
     float split_middle = 0.0f;
     bool split = (panel < 0) && (side == 0) && !picture_4x3 && split_of(rdram, sprite, split_middle);
+    if (dbg) { fprintf(dbg_f, "%08X reached panel %d side %d 4x3 %d split %d middle %.0f\n", (uint32_t)sprite, panel, side, (int)picture_4x3, (int)split, split_middle); fflush(dbg_f); }
     bool over_bar = (panel < 0) && (side == 0) && !split && (with_bar == OnBar::Over);
     if (over_bar) {
         float x = bar_sprite_x(rdram, sprite);
