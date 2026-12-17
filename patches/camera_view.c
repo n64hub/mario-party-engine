@@ -178,6 +178,9 @@ static s32 border_bottom;
 // Which right half of a split screen draws no triangle in its pass (camera_view_split_right_bare): SPLIT_BARE_MIDDLE,
 // SPLIT_BARE_SLIDING or none.
 static s32 split_right_bare;
+// How far toward the window's sides RT64 draws an origin, under the HUD placement (camera_view_hud_share), below 0 while
+// no game's patch has said.
+static f32 split_hud_share = -1.0f;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
@@ -256,6 +259,10 @@ void camera_view_border_bottom(s32 kept) {
 
 void camera_view_split_right_bare(s32 bare) {
     split_right_bare = bare;
+}
+
+void camera_view_hud_share(f32 share) {
+    split_hud_share = share;
 }
 
 s32 camera_view_wipe(u16 origins[2], s32 edges[4]) {
@@ -556,6 +563,41 @@ static s32 split_centre_x(s32 x, f32 times) {
     return from;
 }
 
+// An inner edge of a split screen's piece, in a pass it is taken as fitted to 4:3, as gEXSetScissor takes it (origin and
+// x), placed where it lands as far across the window as the edge is across the screen, times how much wider than 4:3 the
+// pieces are drawn, whether RT64 fits the pass or not; FALSE where the HUD placement is not known, or draws every origin
+// at the window's centre. RT64 judges a pass fitted by the scissors it keeps, each cut to the console's screen, and an
+// edge from the centre (split_centre_x) keeps it as far from the screen's middle as it is drawn from the window's: a
+// piece as wide for its height as the screen, its edge 150 right of the middle, was kept 213 right of it, and RT64 fitted
+// the pass only while that was within a tenth of the piece's shape. Mario Party 3's Aces High grows the winner's
+// quarter to the whole screen, and at 2340x1234 under the HUD placement 16:9 the bottom left one's right edge, from the
+// centre, ran up to 311 pixels past the black line beside it while it was 211 to 291 of the screen's 320 across, drawn
+// stretched to the window's in a pass RT64 did not fit. An x from an origin is drawn at x itself in a pass RT64 fits,
+// the origin as far across the window as RT64 places it under the HUD placement (as computeOrigin does, a whole pixel
+// of the screen), and stretched to the window's with the origin in one it does not: an origin as far toward the side as
+// the edge, over the HUD's share, keeps the edge where it is wanted with an x of a pixel or two either way, and kept as
+// far across the screen as the piece is, its pass is fitted as its shape is. Past the HUD's side the origin stops at the
+// window's side and the x is the fitted pass's.
+static s32 split_inner_edge(s32 x, f32 times, u16* origin, s32* from) {
+    f32 share = split_hud_share;
+    f32 widening = mp_aspect_ratio() / WIDEST_4X3;
+    f32 kept, placed, stored, across;
+    s32 at;
+
+    if (!(share > 0.0f) || !(widening > 1.0f)) {
+        return FALSE;
+    }
+    kept = SCREEN_W / 2 + (right_edge(x) - SCREEN_W / 2) * times / widening;
+    across = 0.5f + (kept - SCREEN_W / 2) / (SCREEN_W * share);
+    at = (s32)(across * G_EX_ORIGIN_RIGHT + 0.5f);
+    at = (at < G_EX_ORIGIN_LEFT) ? G_EX_ORIGIN_LEFT : (at > G_EX_ORIGIN_RIGHT) ? G_EX_ORIGIN_RIGHT : at;
+    placed = (f32)((s32)(((SCREEN_W * at) / G_EX_ORIGIN_RIGHT) * share + (SCREEN_W / 2) * (1.0f - share) + 0.5f));
+    stored = kept * widening - placed * (widening - 1.0f) - (f32)((SCREEN_W * 4 * at) / G_EX_ORIGIN_RIGHT) / 4.0f;
+    *origin = (u16)at;
+    *from = (s32)(stored + ((stored < 0.0f) ? -0.5f : 0.5f));
+    return TRUE;
+}
+
 // Whether a split screen's piece's edge is inside the screen and more than a pixel from its middle: an edge on the
 // middle (or a pixel off it, as a quarter's) is at the window's centre whatever the HUD placement, and keeps its origin
 // (camera_view_split_scissor).
@@ -615,7 +657,8 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     // Mario Party 3's Aces High grows the winner's quarter to the whole screen, its inner edges sliding to the far
     // side; at 32:9 under the HUD placement 16:9, Luigi's quarter, 42 to 320 by 0 to 206 and so fitted, started at
     // x 181 of 569 in place of 75, plain sky between it and the quarter beside it.
-    if (fitted && split_inner_off_middle(left)) {
+    // Where the HUD placement is known, one that lands there whether RT64 fits the pass or not (split_inner_edge).
+    if (fitted && split_inner_off_middle(left) && !split_inner_edge(left, times, &left_origin, &left_x)) {
         left_origin = G_EX_ORIGIN_CENTER;
         left_x = split_centre_x(left, times);
     }
@@ -623,7 +666,8 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     // edge is one (in its pass, not fitted), so the two meet: Mario Party 2's Dungeon Dash, the left view's edge from the
     // centre, truncated to 4:3's pixels, and the right view's an origin, had 3 to 7 pixels of the clear colour between
     // them at 1600x900 as the chain slid in.
-    if (fitted && split_inner_off_middle(right) && !split_beside_bare(left, right)) {
+    if (fitted && split_inner_off_middle(right) && !split_beside_bare(left, right) &&
+        !split_inner_edge(right, times, &right_origin, &right_x)) {
         right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
     }
