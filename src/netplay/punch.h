@@ -22,6 +22,7 @@
 #include "udp.h"
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -82,5 +83,33 @@ bool punch_is_probe(const uint8_t* p, size_t n);
 // For each datagram the connected socket gets after punch(): true when it is a probe, which the caller drops. A
 // probe from the peer (its nonces) is answered from `sock`, saying it was heard, so a peer still punching is done too.
 bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, const Candidates& mine, const Candidates& theirs);
+
+// The host of a room punching to its guests from the room's one socket while the room reads it (lobby.h: every guest
+// talks to the host's socket). Its public port is the same toward each guest whenever a punch can work at all (a cone
+// NAT), so the one line it gathered serves them all, and each guest still has a punch, and a socket, of its own.
+// add() a guest's line as it comes through the mailbox; the room calls tick() on each pass and hands take() each
+// datagram that is not its own. The guest runs punch() as ever and is done when this side says it heard it.
+class PunchHost {
+public:
+    explicit PunchHost(Candidates mine, PunchOptions opt = {});
+    const Candidates& mine() const { return mine_; }
+    void add(const Candidates& theirs);
+    // Sends the probes that are due (any thread).
+    void tick(UdpSocket& sock);
+    // True when the datagram is a probe, which the caller drops; a guest's is answered, to where it came from.
+    bool take(UdpSocket& sock, const uint8_t* p, size_t n, Addr from);
+
+private:
+    struct Peer {
+        Candidates c;
+        int64_t until = 0, next = 0;
+        bool heard = false, done = false; // heard: a probe of theirs came (from `at`); done: they hear us too
+        Addr at;
+    };
+    Candidates mine_;
+    PunchOptions opt_;
+    std::mutex m_;
+    std::vector<Peer> peers_;
+};
 
 } // namespace netplay
