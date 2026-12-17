@@ -474,6 +474,12 @@
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
 //   desert, Archer-ival's wall).
+// - recomp_hud_scene_centre, from a game's patch as a scene starts, with the line of the 4:3 screen (0 to 239) its
+//   scene zoomed whole (recomp_hud_scene_zoom) is zoomed about, 0 for the screen's middle: that line stays where it is,
+//   and the zoom cuts as much less off the side of the picture it is nearer, as much more off the other. The game's
+//   3D is the game's to zoom about the same line (its camera's viewport). Mario Party 2's Balloon Burst draws each
+//   pair's pressure gauges on lines 200 to 222, below its platforms, and zoomed 1.34 times about the middle in a 16:9
+//   window the lines from 210 were cut, the gauges' lower halves with them (#349 in that game).
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -884,6 +890,9 @@ namespace {
     // How wide the pattern is that repeats across the sides of the picture of a scene zoomed whole, in quarter pixels
     // of the 4:3 screen (recomp_hud_scene_pattern), 0 for none.
     int32_t scene_pattern = 0;
+    // The line of the 4:3 screen a scene zoomed whole is zoomed about, in quarter pixels (recomp_hud_scene_centre): the
+    // screen's middle unless a game's patch says another.
+    int32_t scene_centre = SCREEN_H * 2;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
@@ -3165,6 +3174,13 @@ extern "C" void recomp_hud_scene_pattern(uint8_t* rdram, recomp_context* ctx) {
     scene_pattern = std::clamp((int32_t)ctx->r4, 0, SCREEN_W / 2) * 4;
 }
 
+// recomp_hud_scene_centre(line), a native the patches call, its int in a0, a line of the 4:3 screen (0 for its middle):
+// see the header.
+extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
+    int32_t line = (int32_t)ctx->r4;
+    scene_centre = ((line > 0) && (line < SCREEN_H)) ? line * 4 : SCREEN_H * 2;
+}
+
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
@@ -3911,7 +3927,8 @@ namespace {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
     }
 
-    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom, a picture's
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom (a scene's
+    // about the line recomp_hud_scene_centre names, which is its middle unless a game says another), a picture's
     // until the screen's width reaches the window's (see the header): its edges as far from the centre as zoom times as
     // far, its texture stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that
     // met still meet. The whole under a scissor out to the window's sides and the screen's top and bottom, its rectangles
@@ -3930,6 +3947,9 @@ namespace {
             return false;
         }
         int count = (end - start) / 8;
+        // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
+        // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
+        int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
@@ -3992,7 +4012,7 @@ namespace {
             int32_t step = copy ? STEP_ONE : dsdx;
             int32_t past = copy ? 4 : 0;
             int32_t left = zoomed(ulx, HALF * 4, zoom);
-            int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
+            int32_t top = zoomed(uly, centre_y, zoom);
             int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
             // One ending a pixel short of the screen's right edge, its last pixel left out in 1-cycle mode (x 0 to
             // 319), reaches it zoomed, its texture stepped on into that pixel: the scene's black starts at the zoomed
@@ -4006,11 +4026,11 @@ namespace {
             if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4)) {
                 right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
-            int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
+            int32_t bottom = zoomed(lry + past, centre_y, zoom) - past;
             // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
             // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
             float from_x = HALF * 4 + (left - HALF * 4) / zoom;
-            float from_y = SCREEN_H * 2 + (top - SCREEN_H * 2) / zoom;
+            float from_y = centre_y + (top - centre_y) / zoom;
             int32_t new_s = (int32_t)std::lround(s + (from_x - ulx) * step / 128.0f);
             int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
             int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
