@@ -10,8 +10,8 @@ connectivity checks for the punch itself. No other project's punch code was read
    router from. Two servers' answers tell whether the router keeps one port for every destination (most home routers:
    the punch works) or gives each destination its own (a symmetric NAT: it cannot). The socket's LAN address is added,
    for two players in the same home.
-2. **Swap.** The two exchange one line each, `mpp1 <nonce> <nat> <address:port>...`, through the room's mailbox. The
-   nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
+2. **Swap.** The two exchange one line each, `mpp1 <nonce> <nat> <address:port>...`, through the room's mailbox (room
+   codes, below). The nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
 3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
    through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
    side is done when the other says it heard it; the socket is then connected to the address the peer's probes came
@@ -19,7 +19,35 @@ connectivity checks for the punch itself. No other project's punch code was read
    probe from a peer still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
-   UPnP).
+   UPnP). The Online menu shows it on its page, where Join by address is (UPnP is not in the engine yet).
+
+### Room codes and the mailbox
+
+A room hosted with a room code (`src/netplay/room_code.h`) is joined with the code alone, like `K7PM-4XQ2-HT9C`: 12
+characters from an alphabet without 0, O, 1 and I, holding 56 random bits (the room's secret) and a 4-bit check, so
+most typos are refused at once. Everything comes from the secret: the room's mailbox, the key its notes are sealed with,
+and the room's key (`LobbyOptions::key`, the match's too). The format and the mailbox follow drwienerful's handover
+(`roomcode.h`, `mailbox.c`; GPL-3.0-or-later), written anew for the engine.
+
+The mailbox (`src/netplay/mailbox.h`) is a topic on a public [ntfy](https://ntfy.sh) server. Its name is
+`mpnet-` and 24 hex digits of SHA-256(secret, `mpnet-topic`), so it says nothing about the room or the code. A note is
+one POST of a base64url text: a fresh 12-byte nonce, the note sealed with AES-256-GCM under SHA-256(secret,
+`mpnet-aes`), and its 16-byte tag. A note that does not open under the key (anyone else's, or damaged) is dropped.
+Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its own. The HTTP is the system's
+(WinHTTP on Windows, libcurl elsewhere, loaded only when a room code is used) and the AES-GCM is the engine's own
+(NIST SP 800-38D, checked against its test vectors), so no library is added.
+
+- **Hosting.** The host opens the room's UDP socket, gathers on it (step 1), makes the secret and posts `h <its line>`,
+  then opens the room on that socket and shows the code. While the room is open it reads the mailbox: for each guest's
+  `g <line>` it probes that guest from the room's socket (`PunchHost`) and answers the guest's probes, so a room of
+  four is one socket on the host, one on each guest and one punch per guest. A match that starts closes the mailbox.
+- **Joining.** The guest reads the code, opens a socket, gathers, posts `g <its line>`, waits up to 15 s for the host's
+  line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
+- **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
+  host's line came); or the punch's sentence (step 4). Each points to hosting or joining by address and port.
+
+`MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
+`MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
 
 ### Outside services it talks to
 
@@ -27,9 +55,10 @@ connectivity checks for the punch itself. No other project's punch code was read
 | --- | --- | --- |
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
-| `ntfy.sh` | the room's mailbox (the swap, step 2) | the room's messages, encrypted, and the player's IP address |
+| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
 
-Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected.
+Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
+a room joined by address uses no mailbox.
 
 ### Testing it
 
@@ -38,14 +67,27 @@ conntrack) in network namespaces, with two STUN servers (`tools/netplay/stun_ser
 `tools/netplay/punch_cli` as each player, a file standing in for the mailbox. It checks that a router takes nothing in
 unasked, that the punch gets through two port-keeping routers and carries 100 datagrams each way after, that two players
 behind one router find each other by LAN address, and that a symmetric router fails with the lobby's sentence naming
-it. It needs root where network namespaces work (a container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN`):
+it. Its room code cases run `netplay_emu` as a host behind one router and two guests behind the other, joining by code
+through a stand-in mailbox (`tools/netplay/mailbox_server.py`) on the emulated internet and playing a match in step, and
+a guest behind the symmetric router refused with that sentence. It needs root where network namespaces work (a
+container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined`) and libcurl:
 
 ```sh
 sudo tools/netplay/test_punch.sh      # from the engine's root
 ```
 
 `punch_cli selftest` checks the STUN parsing against RFC 5769's sample response, the candidate line, and malformed
-input, with no network.
+input, with no network; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors, the codes and their
+typos, and reading ntfy's lines.
+
+`tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
+guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
+that the server got only sealed notes on a topic that isn't the code; and the typo and no-room refusals. `--real` plays
+a host and a guest over ntfy.sh and the public STUN servers:
+
+```sh
+python -I tools/netplay/test_room_code.py --emu build/netplay [--real]
+```
 
 ## The core: lockstep, the desync checker, repair and restart
 
@@ -180,8 +222,9 @@ different path to the same state leaves different garbage) and would read as a d
 `src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
 outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
 
-- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; with
-  room codes set (`set_room_codes`, the mailbox's), Host with a room code and Join by one too. The name, port and last
+- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; Host
+  with a room code and Join by one too (room codes, above; none with `MPNET_MAILBOX=off`, and `set_room_codes`
+  replaces them). The name, port and last
   address are kept in `online.txt` in the game's config folder. Text fields need a keyboard (recompui has no
   on-screen one).
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
@@ -205,8 +248,8 @@ menu->add_start_game_or_load_rom_option();
 mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
 ```
 
-and listing `src/netplay/{digest,game_set,lobby,pads,punch,session,sha256,stun,udp,engine_native,menu}.cpp` in its
-CMake (with `ws2_32` on Windows). A program that doesn't register shows no Online. The match starts from the room's
+and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,engine_native,menu}.cpp`
+in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register shows no Online. The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.
 

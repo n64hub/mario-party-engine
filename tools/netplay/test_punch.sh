@@ -12,10 +12,16 @@
 #   cone        both routers keep one port per socket (most home routers): the punch gets through, and 100
 #               datagrams each way after it over the connected socket
 #   samelan     two players behind router A (no hairpin): through their LAN addresses
+#   roomcode    the Online menu's way (room_code.h): a host behind router B opens a room by room code, and two guests
+#               behind router A join with the code alone, their lines swapped through a stand-in mailbox
+#               (mailbox_server.py) on the internet; the host punches both from its room's one socket, and all three
+#               play a match in step (netplay_emu)
 #   symmetric   router A gives every destination its own port: the punch fails, and says it was A's router
+#   roomcode-symmetric   a guest behind it joining by code is refused with that sentence
 #
-# Needs root in a Linux box with network namespaces (a container: --cap-add NET_ADMIN --cap-add SYS_ADMIN), ip,
-# iptables, python3 and a C++17 compiler (CXX, c++ by default). From the engine's root:
+# Needs root in a Linux box with network namespaces (a container: --cap-add NET_ADMIN --cap-add SYS_ADMIN
+# --security-opt apparmor=unconfined, as Docker's AppArmor profile refuses ip netns's mount), ip, iptables, python3,
+# libcurl (the mailbox's HTTP) and a C++20 compiler (CXX, c++ by default). From the engine's root:
 #   sudo tools/netplay/test_punch.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -32,6 +38,9 @@ trap cleanup EXIT
 $CXX -std=c++17 -O1 -Wall -Wextra -Werror -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp \
     src/netplay/punch.cpp tools/netplay/punch_cli.cpp -o "$work/punch_cli"
 "$work/punch_cli" selftest
+# The netplay core as CMake builds it (src/netplay/CMakeLists.txt) and the emulated player, for the room code cases.
+$CXX -std=c++20 -O1 -Wall -Wextra -Isrc/netplay src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp}.cpp \
+    src/netplay/test/emu_player.cpp -o "$work/netplay_emu" -pthread -ldl
 
 # /proc/sys is read-only in a container; each namespace's ip_forward lives under it.
 mount -o remount,rw /proc/sys 2>/dev/null || true
@@ -138,6 +147,61 @@ pair samelan a1 a2 0 0
 expect samelan x.log "punch: ok 10.0.0.3:"
 expect samelan y.log "punch: ok 10.0.0.2:"
 
+ip netns exec wan python3 -I tools/netplay/mailbox_server.py --host 203.0.113.1 --port 8080 > "$work/mailbox.log" 2>&1 &
+for _ in $(seq 50); do grep -q mailbox_server "$work/mailbox.log" && break; sleep 0.1; done
+export MPNET_MAILBOX=http://203.0.113.1:8080 MPNET_STUN=$STUN
+
+# room <case> <host ns> <players>: hosts a room by code in the background, its pid in $room_pid and its code in $code
+room() {
+    local d="$work/$1"
+    mkdir -p "$d"
+    ip netns exec "$2" "$work/netplay_emu" --host-code --room-players "$3" --name Host --room-seconds 40 --frames 300 \
+        > "$d/host.out" 2> "$d/host.log" &
+    room_pid=$!
+    for _ in $(seq 100); do grep -q '"code"' "$d/host.out" && break; sleep 0.1; done
+    code=$(sed -n 's/.*"code": "\([^"]*\)".*/\1/p' "$d/host.out")
+    echo "== $1: room $code"
+}
+
+# guest <case> <ns> <n>: joins the case's room by code in the background, its pid in $guest_pid
+guest() {
+    local d="$work/$1"
+    ip netns exec "$2" "$work/netplay_emu" --join-code "$code" --name "Guest $3" --room-seconds 40 --frames 300 \
+        > "$d/guest$3.out" 2> "$d/guest$3.log" &
+    guest_pid=$!
+}
+
+# show <case> <name> <exit> <want exit>
+show() {
+    echo "== $1 $2: exit $3"
+    sed "s/^/   $2 | /" "$work/$1/$2.log" "$work/$1/$2.out"
+    if [ "$3" != "$4" ]; then echo "   FAIL: wanted exit $4"; failed=1; fi
+}
+
+room roomcode b1 3
+host_pid=$room_pid
+guest roomcode a1 1
+g1=$guest_pid
+guest roomcode a2 2
+g2=$guest_pid
+eh=0 e1=0 e2=0
+wait "$host_pid" || eh=$?
+wait "$g1" || e1=$?
+wait "$g2" || e2=$?
+show roomcode host $eh 0
+show roomcode guest1 $e1 0
+show roomcode guest2 $e2 0
+expect roomcode host.out '"played": 300,'
+expect roomcode host.out '"mismatches": 0,'
+expect roomcode guest1.out '"played": 300,'
+expect roomcode guest1.out '"mismatches": 0,'
+expect roomcode guest2.out '"played": 300,'
+expect roomcode guest2.out '"mismatches": 0,'
+# No latency on the emulated internet: a ping of 100 ms or more is the room's start holding up the match's first pings.
+expect roomcode guest1.out '"ping_ms": [0-9][0-9]\?}'
+expect roomcode guest1.log "joining 203.0.113.20:"
+expect roomcode guest2.log "joining 203.0.113.20:"
+
 # Router A turns symmetric: a fresh port for every destination.
 ip netns exec ra iptables -t nat -F POSTROUTING
 ip netns exec ra iptables -t nat -A POSTROUTING -o ra-w -j MASQUERADE --random-fully
@@ -146,6 +210,16 @@ pair symmetric a1 b1 1 1
 expect symmetric x.log "gather: mpp1 [0-9a-f]* symmetric "
 expect symmetric x.log "punch: failed Your router gives each connection its own port"
 expect symmetric y.log "punch: failed The other player's router gives each connection its own port"
+
+room roomcode-symmetric b1 2
+host_pid=$room_pid
+guest roomcode-symmetric a1 1
+e1=0
+wait "$guest_pid" || e1=$?
+kill "$host_pid" 2>/dev/null || true
+wait "$host_pid" 2>/dev/null || true
+show roomcode-symmetric guest1 $e1 1
+expect roomcode-symmetric guest1.out '"room": "Your router gives each connection its own port'
 
 if [ "$failed" = 0 ]; then echo "test_punch: all cases passed"; else echo "test_punch: FAILED"; fi
 exit "$failed"
