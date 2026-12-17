@@ -150,7 +150,7 @@ ip netns exec wan python3 -I tools/netplay/mailbox_server.py --host 203.0.113.1 
 for _ in $(seq 50); do grep -q mailbox_server "$work/mailbox.log" && break; sleep 0.1; done
 export MPNET_MAILBOX=http://203.0.113.1:8080 MPNET_STUN=$STUN
 
-# room <case> <host ns> <players>: hosts a room by code in the background (its pid in $room_pid) and prints its code
+# room <case> <host ns> <players>: hosts a room by code in the background, its pid in $room_pid and its code in $code
 room() {
     local d="$work/$1"
     mkdir -p "$d"
@@ -158,7 +158,8 @@ room() {
         > "$d/host.out" 2> "$d/host.log" &
     room_pid=$!
     for _ in $(seq 100); do grep -q '"code"' "$d/host.out" && break; sleep 0.1; done
-    sed -n 's/.*"code": "\([^"]*\)".*/\1/p' "$d/host.out"
+    code=$(sed -n 's/.*"code": "\([^"]*\)".*/\1/p' "$d/host.out")
+    echo "== $1: room $code"
 }
 
 # guest <case> <ns> <n>: joins the case's room by code in the background, its pid in $guest_pid
@@ -176,7 +177,7 @@ show() {
     if [ "$3" != "$4" ]; then echo "   FAIL: wanted exit $4"; failed=1; fi
 }
 
-code=$(room roomcode b1 3)
+room roomcode b1 3
 host_pid=$room_pid
 guest roomcode a1 1
 g1=$guest_pid
@@ -207,7 +208,7 @@ expect symmetric x.log "gather: mpp1 [0-9a-f]* symmetric "
 expect symmetric x.log "punch: failed Your router gives each connection its own port"
 expect symmetric y.log "punch: failed The other player's router gives each connection its own port"
 
-code=$(room roomcode-symmetric b1 2)
+room roomcode-symmetric b1 2
 host_pid=$room_pid
 guest roomcode-symmetric a1 1
 e1=0
