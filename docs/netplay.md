@@ -130,7 +130,9 @@ zeroing and the test tools are his; the credit lines in each file say which part
 - **The pace.** Each packet carries how far through its frames the sender is; a copy that runs ahead of the others
   (a guest ahead of the host, or the host ahead of every guest) slows down until it is level, a tenth of a
   frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
-  take it; a game's VI timer does not yet.
+  take it, and a game's frames by its VI clock: the engine's `mp_netplay_flush` moves the runtime's VI clock later by it
+  (`ultramodern::delay_vis`, N64ModernRuntime-web; a game whose N64Recomp-browser is older keeps its clock). A sleep
+  in the flush would not do: the VIs stay on their times and the game only waits less for the next.
 - **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
@@ -310,6 +312,8 @@ For a test, set these before the game starts:
 | `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
 | `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
 | `MPNET_LAG=<file>` | test: a line per frame, `<frame> <asked_us> <played_us> <delay>`, for the harness's lag numbers |
+| `MPNET_FAST_US=<us>` | test: this copy's VI clock runs that many microseconds a frame fast, as a PC whose clock is a little fast |
+| `MPNET_NO_PACE=1` | test: the game's clock does not take the pace (the stalls without it) |
 
 ### Hooking a game in
 
