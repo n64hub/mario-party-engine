@@ -212,7 +212,6 @@ netplay::Game make_game() {
         mp_netplay_menu::message(title, text);
         if (show) show(title, text);
     };
->>>>>>> origin/feature/online-play-the-engine-s-netplay-lockste-17974486755160000
     return g;
 }
 
