@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -53,6 +55,21 @@ std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (U
 bool new_save = false;                           // the room's: the match plays on a new save
 uint32_t repairs_seen = 0;
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
+int64_t fast_us = 0;      // MPNET_FAST_US: test, this copy's clock runs this much fast a frame
+bool paced = true;        // MPNET_NO_PACE=1: test, the pace is not taken (the numbers before it was)
+
+// The pace (Session::pace_us) moves the runtime's VI clock, which paces the game's frames: a copy ahead of the others
+// has its next frames come that much later. A sleep here would not: the VIs stay on their times, and the game just
+// waits less for the next. A runtime without delay_vis (an N64Recomp-browser before it) keeps its clock.
+void move_clock(int64_t us) {
+#ifdef ULTRAMODERN_DELAY_VIS
+    if (us != 0) {
+        ultramodern::delay_vis(std::chrono::microseconds(us));
+    }
+#else
+    (void)us;
+#endif
+}
 
 std::filesystem::path own_program() {
 #ifdef _WIN32
@@ -264,6 +281,12 @@ bool start() {
             std::fprintf(stderr, "[netplay] %s\n", why.c_str());
         }
     }
+    if (const char* us = std::getenv("MPNET_FAST_US")) {
+        fast_us = std::strtoll(us, nullptr, 10);
+    }
+    if (const char* no = std::getenv("MPNET_NO_PACE")) {
+        paced = std::strcmp(no, "1") != 0;
+    }
     return true;
 }
 
@@ -312,6 +335,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         local.err[0] = 0;
     }
     netplay::Result result = current->frame(rdram, local, agreed);
+    move_clock((paced ? current->pace_us() : 0) - fast_us);
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
         forward.reset();     // the router stops forwarding the port

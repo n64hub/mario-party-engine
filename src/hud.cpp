@@ -621,7 +621,13 @@
 //   tile clamps there. A rectangle's last column is the same at its right edge: Mario Party 3's Picking Panic draws
 //   the last columns of a picture of bushes 115 columns wide at the left of the winners' screen, its last strip
 //   loaded to column 115, a column past the picture, so with its texture filtered (Texture Filtering at Original) a
-//   dark line ran down the bushes' right edge there. Cut to column 114, the tile clamps there. An edge where another
+//   dark line ran down the bushes' right edge there. Cut to column 114, the tile clamps there. A rectangle drawn
+//   smaller than its texels (a step of more than a texel a pixel) reaches on the console only the texel its last
+//   pixel samples, a pixel short of its far edge, and is cut to that: Mario Party 3's Messy Memory sizes each
+//   player's glove cursor (a picture 32 texels square) 33 texels each way, and as FINISH shrinks the gloves their
+//   rectangles, cut to whole pixels, reached into texel 32 at their far edges, though the console's last pixel stays
+//   on texel 31: above 320x240 RT64 sampled texel 32, the next row's first texel at the right and whatever TMEM held
+//   below, a thin dashed line down each glove's right edge and a fainter one under it. An edge where another
 //   strip of the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or
 //   the next is a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to
 //   filter across into the next.
@@ -5646,8 +5652,14 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
                         continue;
                     }
                     // The texels from the first coordinate to where the rectangle's far edge reaches, its last the
-                    // one that edge is in (or the one before, where it falls on a texel's start).
+                    // one that edge is in (or the one before, where it falls on a texel's start). A rectangle drawn
+                    // smaller than its texels (a step of more than a texel a pixel) reaches on the console only the
+                    // texel its last pixel samples, a pixel short of its far edge: past that RT64 samples texels the
+                    // console never shows.
                     int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                    if ((step[axis] > 1024) && (edge[axis] - first[axis] > 4)) {
+                        far = coord[axis] * 128 + (edge[axis] - first[axis] - 4) * step[axis] + 1;
+                    }
                     int64_t texel =
                         (far > coord[axis] * 128) ? spanned_texel(far - 1) : spanned_texel(coord[axis] * 128);
                     if (last[axis] != INT64_MAX) {

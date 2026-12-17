@@ -62,3 +62,28 @@ extern "C" void mp_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
 extern "C" float mp_picture_widening() {
     return mp_display_list::picture_aspect() / (4.0f / 3.0f);
 }
+
+// mp_hud_share(): how far toward the window's sides RT64 draws what is placed from an origin (G_EX_ORIGIN_*) under the
+// HUD placement, from 0, all at the window's centre, to 1, at its sides: its extAspectPercentage, which the runtime sets
+// from the HUD placement (Original none, 16:9 as far as 16:9's sides, Full the window's). For a game's patch to pass to
+// camera_view_hud_share.
+extern "C" void mp_hud_share(uint8_t* rdram, recomp_context* ctx) {
+    constexpr float ORIGINAL = 4.0f / 3.0f;
+    const float past = mp_display_list::picture_aspect() - ORIGINAL;
+    float share = 0.0f;
+
+    switch (ultramodern::renderer::get_graphics_config().hr_option) {
+    case ultramodern::renderer::HUDRatioMode::Full:
+        share = 1.0f;
+        break;
+    case ultramodern::renderer::HUDRatioMode::Clamp16x9:
+        if (past > 0.0f) {
+            share = std::clamp((16.0f / 9.0f - ORIGINAL) / past, 0.0f, 1.0f);
+        }
+        break;
+    case ultramodern::renderer::HUDRatioMode::Original:
+    default:
+        break;
+    }
+    _return(ctx, share);
+}
