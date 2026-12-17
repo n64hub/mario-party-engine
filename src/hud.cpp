@@ -45,6 +45,8 @@
 //   sprite group over one of its pieces, with the x of that piece's middle: in a wider window each piece is drawn
 //   wider and its middle moves out from the window's, so the group is moved as far, and stays over its piece's scene
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
+//   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
+//   Dungeon Dash, each team's stick prompt).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -472,6 +474,12 @@
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
 //   desert, Archer-ival's wall).
+// - recomp_hud_scene_centre, from a game's patch as a scene starts, with the line of the 4:3 screen (0 to 239) its
+//   scene zoomed whole (recomp_hud_scene_zoom) is zoomed about, 0 for the screen's middle: that line stays where it is,
+//   and the zoom cuts as much less off the side of the picture it is nearer, as much more off the other. The game's
+//   3D is the game's to zoom about the same line (its camera's viewport). Mario Party 2's Balloon Burst draws each
+//   pair's pressure gauges on lines 200 to 222, below its platforms, and zoomed 1.34 times about the middle in a 16:9
+//   window the lines from 210 were cut, the gauges' lower halves with them (#349 in that game).
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -480,6 +488,13 @@
 //   the scene's widest, and the game's patch draws no black there. Mario Party 2's Speed Hockey's stadium walls, two
 //   columns of bricks (14 pixels) at each side of the rink, were black past 1.55, where the lights along the rink's top
 //   wall are still in view. A copy is three commands more in the game's display list for each rectangle, each side.
+// - recomp_hud_scene_sides, from a game's patch after recomp_hud_scene_pattern, for a pattern that doesn't go on as
+//   copies of itself: whether its copies alternate mirrored, each odd one turned about its edge with the one before it,
+//   and a floor under it, from its first row on: the address of a table of the floor's squares, a row of it for each
+//   of the screen's rows from that one down, and of FLOOR_LISTS lists of FLOOR_COMMANDS commands the game's patch
+//   holds for the floor's pieces (zoom_to_sides and floor_pieces, below). Mario Party 2's Toad in the Box's stage, past
+//   1.5: its curtains' folds and the drape above them stepped at each copy of a fold, and its floor's checker, a
+//   floor in perspective, went on as a sawtooth (#354). recomp_hud_scene_pattern turns both off.
 // - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
@@ -788,9 +803,10 @@ namespace {
     int32_t side_members = 0;
     int sides_next = 0;
     // The groups drawn over a piece of a split screen (mp_hud_split_group), 0 for none, with the x of that piece's
-    // middle on the screen.
+    // middle on the screen, and the one member over it (mp_hud_split_member), -1 for all of them.
     struct Split {
         gpr group;
+        int32_t member;
         float middle;
     };
     Split splits[SIDES];
@@ -881,6 +897,17 @@ namespace {
     // How wide the pattern is that repeats across the sides of the picture of a scene zoomed whole, in quarter pixels
     // of the 4:3 screen (recomp_hud_scene_pattern), 0 for none.
     int32_t scene_pattern = 0;
+    // The line of the 4:3 screen a scene zoomed whole is zoomed about, in quarter pixels (recomp_hud_scene_centre): the
+    // screen's middle unless a game's patch says another.
+    int32_t scene_centre = SCREEN_H * 2;
+    // From recomp_hud_scene_sides: whether the pattern's copies alternate mirrored, the first row of a floor under it
+    // (0 for none), the address of the floor's table of rows, and that of the lists its pieces are drawn in, and the
+    // one of those lists drawn in last.
+    bool scene_mirror = false;
+    int32_t scene_floor_top = 0;
+    gpr scene_floor_rows = 0;
+    gpr scene_floor_lists = 0;
+    int32_t scene_floor_list = 0;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
@@ -1252,7 +1279,14 @@ namespace {
     // piece's middle on the screen in middle.
     bool split_of(uint8_t* rdram, gpr sprite, float& middle) {
         for (const Split& known : splits) {
-            if ((known.group != 0) && has_member(rdram, known.group, split_members, sprite)) {
+            if (known.group == 0) {
+                continue;
+            }
+            bool over = (known.member < 0) ?
+                has_member(rdram, known.group, split_members, sprite) :
+                ((known.member < MEM_HU(GROUP_COUNT, known.group)) &&
+                 ((gpr)(int32_t)MEM_W(split_members + known.member * 4, known.group) == sprite));
+            if (over) {
                 middle = known.middle;
                 return true;
             }
@@ -1465,19 +1499,28 @@ extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, in
     }
 }
 
+extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t middle);
+
 // mp_hud_split_group(group, members, middle): the group at group, its members' addresses at members bytes into it, is
 // drawn over a piece of a split screen (a camera's view drawn as CAMERA_VIEW_SPLIT, patches/camera_view.c) whose middle
 // is at x middle on the screen: in a wider window it is moved as far as that piece's middle is (split_times), so it
 // stays over the piece's scene (Mario Party's Face Lift, each player's hand over their face, a quarter of the screen).
 // Until the group is killed; called again for a group, it takes the new middle.
 extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, int32_t middle) {
+    mp_hud_split_member(rdram, group, members, -1, middle);
+}
+
+// mp_hud_split_member(group, members, member, middle): as mp_hud_split_group, for one member of the group (its index,
+// the members' order), where a group has one member over each piece: Mario Party 2's Dungeon Dash, a stick's prompt over
+// each team's half, both teams' in one group. Called again for the member, it takes the new middle.
+extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t middle) {
     split_members = members;
     if (group == 0) {
         return;
     }
     Split* slot = nullptr;
     for (Split& known : splits) {
-        if (known.group == group) {
+        if ((known.group == group) && (known.member == member)) {
             slot = &known;
         }
     }
@@ -1491,6 +1534,7 @@ extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, i
         splits_next = (splits_next + 1) % SIDES;
     }
     slot->group = group;
+    slot->member = member;
     slot->middle = (float)middle;
 }
 
@@ -3143,6 +3187,25 @@ extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
 // screen: see the header.
 extern "C" void recomp_hud_scene_pattern(uint8_t* rdram, recomp_context* ctx) {
     scene_pattern = std::clamp((int32_t)ctx->r4, 0, SCREEN_W / 2) * 4;
+    scene_mirror = false;
+    scene_floor_top = 0;
+}
+
+// recomp_hud_scene_sides(mirror, floor_top, floor_rows, floor_lists), a native the patches call after
+// recomp_hud_scene_pattern, its ints in a0 to a3: see the header.
+extern "C" void recomp_hud_scene_sides(uint8_t* rdram, recomp_context* ctx) {
+    scene_mirror = ((int32_t)ctx->r4 != 0);
+    scene_floor_rows = ctx->r6;
+    scene_floor_lists = ctx->r7;
+    int32_t top = (int32_t)ctx->r5;
+    scene_floor_top = ((top > 0) && (top < SCREEN_H) && (scene_floor_rows != 0) && (scene_floor_lists != 0)) ? top : 0;
+}
+
+// recomp_hud_scene_centre(line), a native the patches call, its int in a0, a line of the 4:3 screen (0 for its middle):
+// see the header.
+extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
+    int32_t line = (int32_t)ctx->r4;
+    scene_centre = ((line > 0) && (line < SCREEN_H)) ? line * 4 : SCREEN_H * 2;
 }
 
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
@@ -3886,12 +3949,171 @@ namespace {
     // 14 pixels of bricks, zoomed 1.16 times, reach a 32:9 window's side in 15.
     constexpr int32_t PATTERN_MOST = 32;
 
+    // A floor's pieces past the picture's sides (recomp_hud_scene_sides) are drawn in lists of the game's patch, not
+    // the game's display list, which has room for the game's own: this many lists, one a picture drawn, in turn, so one
+    // RT64 hasn't drawn yet isn't written over, each of this many commands. A picture whose pieces don't fit in what is
+    // left of one has those past it left out.
+    constexpr int32_t FLOOR_LISTS = 4;
+    constexpr int32_t FLOOR_COMMANDS = 1024;
+    // Past the picture's sides, the floor's squares take their colour from the picture's own in their row this far in
+    // from its side at most, where its stage lights don't reach (Toad in the Box's floor, 42 pixels in).
+    constexpr int32_t FLOOR_SOURCE = 42;
+
+    // A texture rectangle zoom_to_sides zooms: its corners in quarter pixels of the 4:3 screen, its tile, its texel at
+    // its upper left (s10.5), its steps (s5.10), and past, how far its lower right edge takes in beyond lrx and lry (4
+    // in copy mode, which takes in the pixel that edge is on).
+    struct TextureRect {
+        int32_t ulx, uly, lrx, lry, tile, s, t, dsdx, dtdy, past;
+    };
+
+    // The texture rectangle whose three commands start at commands[i], as the game's (G_TEXRECT and its two halves) or
+    // RT64's extended one placed where it is written (both its origins G_EX_ORIGIN_NONE), as mp_hud_uncut_end draws a
+    // rectangle the game cut at the screen's left or top edge: Mario Party 2's Toad Bandstand draws its jungle uncut and
+    // zoomed, and its strips at the screen's left edge stayed at 4:3's. Whether there is one there.
+    bool texture_rect(const std::vector<Command>& commands, int i, TextureRect& r) {
+        if (i + 2 >= (int)commands.size()) {
+            return false;
+        }
+        const Command* rect = &commands[i];
+        if (((rect[0].w0 >> 24) == G_TEXRECT) && ((rect[1].w0 >> 24) == G_RDPHALF_1) &&
+            ((rect[2].w0 >> 24) == G_RDPHALF_2)) {
+            r.lrx = (rect[0].w0 >> 12) & 0xFFF;
+            r.lry = rect[0].w0 & 0xFFF;
+            r.tile = (rect[0].w1 >> 24) & 0x7;
+            r.ulx = (rect[0].w1 >> 12) & 0xFFF;
+            r.uly = rect[0].w1 & 0xFFF;
+            r.s = (int16_t)(rect[1].w1 >> 16);
+            r.t = (int16_t)(rect[1].w1 & 0xFFFF);
+            r.dsdx = (int16_t)(rect[2].w1 >> 16);
+            r.dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+        } else if ((rect[0].w0 == EX_TEXRECT) &&
+                   (((rect[0].w1 >> 3) & 0xFFFFFF) == ((G_EX_ORIGIN_NONE << 12) | G_EX_ORIGIN_NONE))) {
+            r.tile = rect[0].w1 & 0x7;
+            r.ulx = (int16_t)(rect[1].w0 >> 16);
+            r.uly = (int16_t)(rect[1].w0 & 0xFFFF);
+            r.lrx = (int16_t)(rect[1].w1 >> 16);
+            r.lry = (int16_t)(rect[1].w1 & 0xFFFF);
+            r.s = (int16_t)(rect[2].w0 >> 16);
+            r.t = (int16_t)(rect[2].w0 & 0xFFFF);
+            r.dsdx = (int16_t)(rect[2].w1 >> 16);
+            r.dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
+        } else {
+            return false;
+        }
+        // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel its
+        // lower right edge is on.
+        r.past = (r.dsdx == 4 * STEP_ONE) ? 4 : 0;
+        return true;
+    }
+
     // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
     int32_t zoomed(int32_t at, int32_t centre, float zoom) {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
     }
 
-    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom, a picture's
+    // The pieces of a floor (recomp_hud_scene_sides) past the sides of a picture zoomed by zoom about the line centre_y
+    // (quarter pixels), half quarter pixels either side of the window's centre, in the rows of its rectangle r, those
+    // it draws: in each row, the squares the floor's table puts past the screen's sides, each a texture rectangle a row
+    // tall of one texel stretched, the colour of its square's in that row in from the side, every other one the
+    // other's. The table has a row for each of the screen's from floor_top down, four ints a row in sixteenths of a
+    // pixel: where the square the row's first pixel is in ends and how wide the squares there are, and where the one
+    // its last pixel is in starts and how wide those are. A floor in perspective, its squares are as wide all along a
+    // row, so they go on so past the sides, and a pattern's copies drew a row's squares as wide as the pattern, a
+    // sawtooth (Toad in the Box's floor, #354). Each source texel is one of the rectangle's own, the only ones loaded
+    // as it is drawn, and its pieces are drawn after it, in the floor's list for this picture (list, 0 for none yet,
+    // used commands of it so far), called from out.
+    void floor_pieces(uint8_t* rdram, std::vector<Command>& out, const TextureRect& r, float zoom, int32_t centre_y,
+                      float half, int32_t floor_top, gpr& list, int32_t& used) {
+        // The window's sides, unzoomed, and a pixel past them.
+        float far_left = HALF * 4 - half / zoom - 4, far_right = HALF * 4 + half / zoom + 4;
+        // The pixel a square's edge at at starts on: a pixel is in a square where its middle is.
+        auto edge = [](float at) { return (int32_t)std::ceil(at - 0.5f); };
+        std::vector<Command> pieces;
+        int32_t first = std::max(floor_top, (r.uly + 3) / 4), last = std::min(SCREEN_H, r.lry / 4);
+        for (int32_t y = first; y < last; y++) {
+            int32_t top = zoomed(y * 4, centre_y, zoom);
+            if (top >= SCREEN_H * 4) {
+                break;
+            }
+            int32_t bottom = zoomed(y * 4 + 4, centre_y, zoom);
+            gpr row = scene_floor_rows + (gpr)((y - floor_top) * 16);
+            float left_end = (int32_t)MEM_W(0, row) / 16.0f, left_width = (int32_t)MEM_W(4, row) / 16.0f,
+                  right_start = (int32_t)MEM_W(8, row) / 16.0f, right_width = (int32_t)MEM_W(12, row) / 16.0f;
+            if (!(left_width >= 1.0f) || !(right_width >= 1.0f)) {
+                continue;
+            }
+            // Its rows stepped as the rectangle's own, zoomed, from the texel at its zoomed top. Held to one texel down
+            // too, the floor's rows past the sides were a row off the picture's every eighth row in a window of 1.9
+            // (zoomed 1.125 times), with a line of black between the first and the copies above it.
+            float from_y = centre_y + (top - centre_y) / zoom;
+            int32_t t = (int32_t)std::lround(r.t + (from_y - r.uly) * r.dtdy / 128.0f);
+            int32_t dtdy = (int32_t)std::lround(r.dtdy / zoom);
+            auto piece = [&](int32_t x0, int32_t x1, int32_t source) {
+                if ((x0 >= x1) || (source * 4 < r.ulx) || (source * 4 + 4 > r.lrx)) {
+                    return;
+                }
+                int32_t left = zoomed(x0 * 4, HALF * 4, zoom), right = zoomed(x1 * 4, HALF * 4, zoom);
+                if (left >= right) {
+                    return;
+                }
+                int32_t s = (int32_t)std::lround(r.s + ((source * 4 + 2) - r.ulx) * r.dsdx / 128.0f);
+                GfxCommand rect[3];
+                gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right, bottom, r.tile, s, t,
+                                    0, dtdy);
+                add(pieces, rect, 3);
+            };
+            // Right: the square the last pixel is in, its colour from its middle, and the one before it, from its
+            // middle no further in than FLOOR_SOURCE.
+            int32_t start = edge(right_start);
+            if (start < SCREEN_W) {
+                int32_t low = std::max(edge(right_start - right_width), SCREEN_W - FLOOR_SOURCE);
+                int32_t sources[2] = {(start + SCREEN_W - 1) / 2, (low <= start - 1) ? (low + start - 1) / 2 : -1};
+                for (int32_t k = 0; k < PATTERN_MOST; k++) {
+                    int32_t x0 = std::max(edge(right_start + k * right_width), SCREEN_W);
+                    if (x0 * 4 >= far_right) {
+                        break;
+                    }
+                    piece(x0, edge(right_start + (k + 1) * right_width), sources[k % 2]);
+                }
+            }
+            // Left, likewise.
+            int32_t end = edge(left_end);
+            if (end > 0) {
+                int32_t high = std::min(edge(left_end + left_width), FLOOR_SOURCE) - 1;
+                int32_t sources[2] = {(end - 1) / 2, (high >= end) ? (end + high) / 2 : -1};
+                for (int32_t k = 0; k < PATTERN_MOST; k++) {
+                    int32_t x1 = std::min(edge(left_end - k * left_width), 0);
+                    if (x1 * 4 <= far_left) {
+                        break;
+                    }
+                    piece(edge(left_end - (k + 1) * left_width), x1, sources[k % 2]);
+                }
+            }
+        }
+        if (pieces.empty()) {
+            return;
+        }
+        if (list == 0) {
+            scene_floor_list = (scene_floor_list + 1) % FLOOR_LISTS;
+            list = scene_floor_lists + (gpr)(scene_floor_list * FLOOR_COMMANDS * 8);
+            used = 0;
+        }
+        if (used + (int32_t)pieces.size() + 1 > FLOOR_COMMANDS) {
+            return;
+        }
+        gpr at = list + (gpr)(used * 8);
+        for (size_t i = 0; i < pieces.size(); i++) {
+            MEM_W((int32_t)(i * 8), at) = (int32_t)pieces[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), at) = (int32_t)pieces[i].w1;
+        }
+        MEM_W((int32_t)(pieces.size() * 8), at) = (int32_t)0xDF000000;
+        MEM_W((int32_t)(pieces.size() * 8 + 4), at) = 0;
+        used += (int32_t)pieces.size() + 1;
+        out.push_back({0xDE000000u, (uint32_t)at});
+    }
+
+    // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom (a scene's
+    // about the line recomp_hud_scene_centre names, which is its middle unless a game says another), a picture's
     // until the screen's width reaches the window's (see the header): its edges as far from the centre as zoom times as
     // far, its texture stepped as much less a pixel, each edge's texel where the rectangle had it before, so strips that
     // met still meet. The whole under a scissor out to the window's sides and the screen's top and bottom, its rectangles
@@ -3900,9 +4122,12 @@ namespace {
     // the window on top of its zoom (Mario Party 2's Looney Lumberjacks' river bank, zoomed 1.42 times in a 17:9 window,
     // drawn 2 times as wide, its tree and the cabin's left wall past the window's sides). pattern, in quarter pixels of
     // the 4:3 screen (0 for none), is how wide a pattern repeats across the picture's sides (recomp_hud_scene_pattern):
-    // each rectangle from the screen's left edge is drawn again as far left as the window reaches, as many times as
-    // reach it, each copy its first pattern's width zoomed, and one reaching the screen's right edge likewise with its
-    // last, so the pattern goes on past the zoomed picture's sides where the window is wider than its widest. Whether
+    // the pattern's width in from the picture's left edge is drawn again as far left as the window reaches, as many
+    // times as reach it, and its width in from the right edge likewise to the right, so the pattern goes on past the
+    // zoomed picture's sides where the window is wider than its widest. Each rectangle with a part in that width is
+    // drawn again with that part alone, where the part is in each copy: a rectangle narrower than the pattern at the
+    // edge, its copies the pattern's width each, took in texels left of its own, which its tile doesn't hold (Mario
+    // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
     // there was one.
     bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -3910,6 +4135,9 @@ namespace {
             return false;
         }
         int count = (end - start) / 8;
+        // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
+        // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
+        int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
@@ -3927,52 +4155,37 @@ namespace {
         // sides after it: Mario Party 2's Give Me a Brake! calls one that sets the 4:3 screen's (D_80108800), which cut
         // its zoomed desert back to 4:3's width.
         constexpr uint32_t G_DL = 0xDE;
+        bool mirror = (pattern > 0) && scene_mirror;
+        int32_t floor_top = (pattern > 0) ? scene_floor_top : 0;
+        // The list of the floor's pieces this picture's are drawn in (0 till the first), and its commands so far.
+        gpr floor_list = 0;
+        int32_t floor_used = 0;
+        // The rectangles first, each at the command it starts at, so a rectangle's copies can find the edges the
+        // rectangles in its rows reach.
+        std::vector<TextureRect> rects(count);
+        std::vector<bool> is_rect(count, false);
         for (int i = 0; i < count; i++) {
-            const Command* rect = &commands[i];
-            bool game_rect = ((rect[0].w0 >> 24) == G_TEXRECT) && (i + 2 < count) &&
-                             ((rect[1].w0 >> 24) == G_RDPHALF_1) && ((rect[2].w0 >> 24) == G_RDPHALF_2);
-            // RT64's extended one placed where it is written (both its origins G_EX_ORIGIN_NONE), as
-            // mp_hud_uncut_end draws a rectangle the game cut at the screen's left or top edge: Mario Party 2's Toad
-            // Bandstand draws its jungle uncut and zoomed, and its strips at the screen's left edge stayed at 4:3's.
-            bool ex_rect = (rect[0].w0 == EX_TEXRECT) && (i + 2 < count) &&
-                           (((rect[0].w1 >> 3) & 0xFFFFFF) == ((G_EX_ORIGIN_NONE << 12) | G_EX_ORIGIN_NONE));
-            if (!game_rect && !ex_rect) {
+            if (texture_rect(commands, i, rects[i])) {
+                is_rect[i] = true;
+                i += 2;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (!is_rect[i]) {
                 out.push_back(commands[i]);
                 if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
                     add(out, &open[2], 2);
                 }
                 continue;
             }
+            const TextureRect& r = rects[i];
             i += 2;
-            int32_t lrx, lry, tile, ulx, uly, s, t, dsdx, dtdy;
-            if (game_rect) {
-                lrx = (rect[0].w0 >> 12) & 0xFFF;
-                lry = rect[0].w0 & 0xFFF;
-                tile = (rect[0].w1 >> 24) & 0x7;
-                ulx = (rect[0].w1 >> 12) & 0xFFF;
-                uly = rect[0].w1 & 0xFFF;
-                s = (int16_t)(rect[1].w1 >> 16);
-                t = (int16_t)(rect[1].w1 & 0xFFFF);
-                dsdx = (int16_t)(rect[2].w1 >> 16);
-                dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
-            } else {
-                tile = rect[0].w1 & 0x7;
-                ulx = (int16_t)(rect[1].w0 >> 16);
-                uly = (int16_t)(rect[1].w0 & 0xFFFF);
-                lrx = (int16_t)(rect[1].w1 >> 16);
-                lry = (int16_t)(rect[1].w1 & 0xFFFF);
-                s = (int16_t)(rect[2].w0 >> 16);
-                t = (int16_t)(rect[2].w0 & 0xFFFF);
-                dsdx = (int16_t)(rect[2].w1 >> 16);
-                dtdy = (int16_t)(rect[2].w1 & 0xFFFF);
-            }
-            // In copy mode a rectangle steps 4 texels a pixel (as the game writes it) for 1, and takes in the pixel
-            // its lower right edge is on.
-            bool copy = (dsdx == 4 * STEP_ONE);
+            int32_t lrx = r.lrx, lry = r.lry, tile = r.tile, ulx = r.ulx, uly = r.uly, s = r.s, t = r.t, dsdx = r.dsdx,
+                    dtdy = r.dtdy, past = r.past;
+            bool copy = (past != 0);
             int32_t step = copy ? STEP_ONE : dsdx;
-            int32_t past = copy ? 4 : 0;
             int32_t left = zoomed(ulx, HALF * 4, zoom);
-            int32_t top = zoomed(uly, SCREEN_H * 2, zoom);
+            int32_t top = zoomed(uly, centre_y, zoom);
             int32_t right = zoomed(lrx + past, HALF * 4, zoom) - past;
             // One ending a pixel short of the screen's right edge, its last pixel left out in 1-cycle mode (x 0 to
             // 319), reaches it zoomed, its texture stepped on into that pixel: the scene's black starts at the zoomed
@@ -3986,11 +4199,11 @@ namespace {
             if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4)) {
                 right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
-            int32_t bottom = zoomed(lry + past, SCREEN_H * 2, zoom) - past;
+            int32_t bottom = zoomed(lry + past, centre_y, zoom) - past;
             // The texel at the zoomed left and top edges: the one the game's rectangle drew at the place they are
             // zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
             float from_x = HALF * 4 + (left - HALF * 4) / zoom;
-            float from_y = SCREEN_H * 2 + (top - SCREEN_H * 2) / zoom;
+            float from_y = centre_y + (top - centre_y) / zoom;
             int32_t new_s = (int32_t)std::lround(s + (from_x - ulx) * step / 128.0f);
             int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
             int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
@@ -4003,36 +4216,97 @@ namespace {
             if (pattern <= 0) {
                 continue;
             }
-            // The copies of the pattern at its sides, each pattern zoom times wide, out to the window's sides: those
-            // left of the rectangle all its texels at its left edge on, those right of it from its last pattern's
-            // start, in the game's rectangle (at the screen's right edge, pattern back from its lower right). A
-            // rectangle may end a pixel short of the screen's right edge, its last pixel left out in 1-cycle mode, as
-            // Speed Hockey's rink's do (x 0 to 319): the copies go on from where it ends, the pattern unbroken.
+            // The copies of the pattern at the picture's sides, each the pattern's width zoomed, out to the window's
+            // sides: the pattern's width in from the left edge the rectangles in these rows reach (x 0, or left of it
+            // drawn uncut) drawn again to the left, and in from the right edge they reach to the right, of which this
+            // rectangle draws its own part, where it is in each copy. That edge may be a pixel short of the screen's
+            // right edge, its last pixel left out in 1-cycle mode, as Speed Hockey's rink's (x 0 to 319): the copies go
+            // on from where it ends, the pattern unbroken. One past the screen's right edge is taken as there: Mario
+            // Party 2's Toad in the Box lays its stage in 41-pixel tiles 40 apart, the right column's to x 321, and the
+            // copies of the column past the screen showed as a line of the floor's other colour at each join
+            // (n64hub/mario-party-2-recomp#354). The rectangle itself is drawn whole, that column under its first copy:
+            // drawn cut short, RT64 stepped its texels a window pixel off where they fall at 4:3.
+            int32_t edge_left = 0, edge_right = (SCREEN_W - 1) * 4;
+            bool on_left = (ulx < pattern), on_right = (lrx + past > edge_right - pattern);
+            bool reach_left = false, reach_right = false;
+            if (on_left || on_right) {
+                for (int j = 0; j < count; j++) {
+                    if (!is_rect[j]) {
+                        continue;
+                    }
+                    const TextureRect& q = rects[j];
+                    if ((q.uly >= lry + past) || (uly >= q.lry + q.past)) {
+                        continue;
+                    }
+                    if (q.ulx <= 0) {
+                        edge_left = reach_left ? std::min(edge_left, q.ulx) : q.ulx;
+                        reach_left = true;
+                    }
+                    if (q.lrx + q.past >= (SCREEN_W - 1) * 4) {
+                        int32_t q_right = std::min(q.lrx + q.past, SCREEN_W * 4);
+                        edge_right = reach_right ? std::max(edge_right, q_right) : q_right;
+                        reach_right = true;
+                    }
+                }
+            }
             float half = SCREEN_H * 2.0f * picture_aspect();
             float across = pattern * zoom;
-            int32_t s_last = (int32_t)std::lround(s + (float)(lrx + past - pattern - ulx) * step / 128.0f);
-            int32_t on_left = (ulx <= 0) ? std::clamp((int32_t)std::ceil((left - (HALF * 4 - half)) / across), 0,
-                                                      PATTERN_MOST)
-                                         : 0;
-            int32_t on_right = (lrx + past >= (SCREEN_W - 1) * 4)
-                                   ? std::clamp((int32_t)std::ceil((HALF * 4 + half - (right + past)) / across), 0,
-                                                PATTERN_MOST)
-                                   : 0;
-            for (int32_t k = 1; k <= on_left; k++) {
-                GfxCommand copy_rect[3];
-                gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE,
-                                    left - (int32_t)std::lround(k * across),
-                                    top, left - (int32_t)std::lround((k - 1) * across) - past, bottom, tile, new_s,
-                                    new_t, new_dsdx, new_dtdy);
-                add(out, copy_rect, 3);
+            // Each copy k of the part of this rectangle from x from to x to (quarter pixels of the 4:3 screen, in the
+            // pattern's width at an edge), shift quarter pixels across from where it is, zoomed with the picture.
+            // Over a floor (recomp_hud_scene_sides), the copies stop at its first row.
+            int32_t copy_bottom = bottom;
+            if (floor_top > 0) {
+                copy_bottom = std::min(bottom, zoomed(floor_top * 4, centre_y, zoom));
             }
-            for (int32_t k = 1; k <= on_right; k++) {
-                GfxCommand copy_rect[3];
-                gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE,
-                                    right + past + (int32_t)std::lround((k - 1) * across), top,
-                                    right + (int32_t)std::lround(k * across), bottom, tile, s_last, new_t, new_dsdx,
-                                    new_dtdy);
-                add(out, copy_rect, 3);
+            // Each copy k of the part of this rectangle from x from to x to (quarter pixels of the 4:3 screen, in the
+            // pattern's width at the edge at x edge), shift quarter pixels across from where it is, zoomed with the
+            // picture. Mirrored, each odd copy is turned about the edge between it and the one before it, its texture
+            // run backwards, so the pattern goes on as in a mirror from the picture's side (Toad in the Box's curtains,
+            // folds that stepped at each copy's join, #354): the copies' edge 2 edge + (k - 1) shift from the part's.
+            auto draw_copies = [&](int32_t from, int32_t to, int32_t edge, int32_t shift, int32_t copies) {
+                if ((from >= to) || (copies <= 0) || (top >= copy_bottom)) {
+                    return;
+                }
+                for (int32_t k = 1; k <= copies; k++) {
+                    GfxCommand copy_rect[3];
+                    if (mirror && !copy && ((k % 2) == 1)) {
+                        // Its texel at its zoomed left edge: the one left of the place that edge is turned from, the
+                        // texel a pixel's step in from it, as a rectangle turned samples it.
+                        int32_t turn = 2 * edge + (k - 1) * shift;
+                        int32_t copy_left = zoomed(turn - to, HALF * 4, zoom);
+                        float copy_from = turn - (HALF * 4 + (copy_left - HALF * 4) / zoom);
+                        int32_t copy_s =
+                            (int32_t)std::lround(s + (copy_from - ulx) * step / 128.0f - new_dsdx / 32.0f);
+                        gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, copy_left, top,
+                                            zoomed(turn - from, HALF * 4, zoom), copy_bottom, tile, copy_s, new_t,
+                                            -new_dsdx, new_dtdy);
+                    } else {
+                        // Its texel at its zoomed left edge, as the rectangle's own (new_s): the one at the place that
+                        // edge is zoomed from, shifted back.
+                        int32_t copy_left = zoomed(from + k * shift, HALF * 4, zoom);
+                        float copy_from = HALF * 4 + (copy_left - HALF * 4) / zoom - k * shift;
+                        int32_t copy_s = (int32_t)std::lround(s + (copy_from - ulx) * step / 128.0f);
+                        gEXTextureRectangle(copy_rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, copy_left, top,
+                                            zoomed(to + k * shift, HALF * 4, zoom) - past, copy_bottom, tile, copy_s,
+                                            new_t, new_dsdx, new_dtdy);
+                    }
+                    add(out, copy_rect, 3);
+                }
+            };
+            if (on_left && reach_left) {
+                int32_t at = zoomed(edge_left, HALF * 4, zoom);
+                int32_t copies = std::clamp((int32_t)std::ceil((at - (HALF * 4 - half)) / across), 0, PATTERN_MOST);
+                draw_copies(std::max(ulx, edge_left), std::min(lrx + past, edge_left + pattern), edge_left, -pattern,
+                            copies);
+            }
+            if (on_right && reach_right) {
+                int32_t at = zoomed(edge_right, HALF * 4, zoom);
+                int32_t copies = std::clamp((int32_t)std::ceil((HALF * 4 + half - at) / across), 0, PATTERN_MOST);
+                draw_copies(std::max(ulx, edge_right - pattern), std::min(lrx + past, edge_right), edge_right, pattern,
+                            copies);
+            }
+            if ((floor_top > 0) && !copy) {
+                floor_pieces(rdram, out, r, zoom, centre_y, half, floor_top, floor_list, floor_used);
             }
         }
         if (!zoomed_any) {
