@@ -26,6 +26,12 @@ namespace mp_display_list {
     float picture_short_half();
     // The aspect ratio the picture is drawn at, the window's with Aspect Ratio Expand (src/aspect_ratio.cpp).
     float picture_aspect();
+    // The aspect ratio the game plays by: in an online match the one every copy agreed (mp_play_aspect_ratio, the
+    // widest window in the room), out of one picture_aspect. For what stays in the game's memory, which each player's
+    // window shape must not change (src/aspect_ratio.cpp's header).
+    float play_aspect();
+    // Where play_aspect reads the match's from (0 out of one): src/netplay/engine_native.cpp's register_game.
+    void set_play_aspect_source(float (*source)());
 
     // Writes commands at *gfx, the display list's next command, and moves it past them.
     inline void emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int count) {

@@ -36,6 +36,21 @@ float mp_display_list::picture_aspect() {
     return aspect;
 }
 
+namespace {
+    // The match's play aspect, 0 out of one: set by src/netplay/engine_native.cpp for a game that takes part in online
+    // play, which a game without it doesn't build.
+    float (*play_source)() = nullptr;
+}
+
+void mp_display_list::set_play_aspect_source(float (*source)()) {
+    play_source = source;
+}
+
+float mp_display_list::play_aspect() {
+    float play = (play_source != nullptr) ? play_source() : 0.0f;
+    return (play > 0.0f) ? play : picture_aspect();
+}
+
 // mp_aspect_ratio(): the picture's width over its height, 4:3 at least.
 extern "C" void mp_aspect_ratio(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, mp_display_list::picture_aspect());
