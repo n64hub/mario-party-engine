@@ -53,3 +53,8 @@ add_test(NAME netplay_loopback COMMAND netplay_loopback)
 add_executable(netplay_lobby test/lobby.cpp)
 target_link_libraries(netplay_lobby PRIVATE netplay_core)
 add_test(NAME netplay_lobby COMMAND netplay_lobby)
+
+# Room codes and the mailbox's sealing, with no network (tools/netplay/test_room_code.py runs them between processes).
+add_executable(netplay_room_code test/room_code.cpp)
+target_link_libraries(netplay_room_code PRIVATE netplay_core)
+add_test(NAME netplay_room_code COMMAND netplay_room_code)

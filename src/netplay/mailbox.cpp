@@ -480,12 +480,22 @@ void stop_stream(Cancel& cancel) {
 
 #endif
 
-// The value of "key":"..." in a line of ntfy's JSON (its values here never hold a quote or an escape).
+// The value of "key":"..." in a line of ntfy's JSON, spaces allowed around the colon. The values read here (ids,
+// "message", base64url notes) never hold an escape, so one that does is refused rather than undone.
 bool json_string(std::string_view line, std::string_view key, std::string& out) {
-    std::string pat = "\"" + std::string(key) + "\":\"";
-    size_t at = line.find(pat);
-    if (at == std::string_view::npos) return false;
-    at += pat.size();
+    const std::string pat = "\"" + std::string(key) + "\"";
+    size_t at = 0;
+    for (size_t from = 0;; from = at) {  // the key, not a value that happens to be the same word ("event":"message")
+        size_t found = line.find(pat, from);
+        if (found == std::string_view::npos) return false;
+        at = found + pat.size();
+        while (at < line.size() && line[at] == ' ') at++;
+        if (at < line.size() && line[at] == ':') break;
+    }
+    at++;
+    while (at < line.size() && line[at] == ' ') at++;
+    if (at >= line.size() || line[at] != '"') return false;
+    at++;
     size_t end = line.find('"', at);
     if (end == std::string_view::npos) return false;
     out.assign(line.substr(at, end - at));

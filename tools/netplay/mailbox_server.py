@@ -5,9 +5,9 @@ just the two calls the mailbox makes, over plain HTTP on this machine.
     GET  /<topic>/json?since=all       an "open" line, the topic's notes so far, then each new one as it comes, one JSON
                                        object a line (as ntfy's), and a keepalive line every --keepalive seconds
 
-    python3 -I mailbox_server.py [--port 0] [--keepalive 5] [--log FILE]
+    python3 -I mailbox_server.py [--host 127.0.0.1] [--port 0] [--keepalive 5] [--log FILE]
 
-Prints "mailbox_server: http://127.0.0.1:<port>" when it listens. --log writes one JSON line per POST it took
+Prints "mailbox_server: http://<host>:<port>" when it listens. --log writes one JSON line per POST it took
 ({"topic", "body", "headers"}), so a test can check what a server is really sent.
 """
 import argparse
@@ -96,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global log_file, keepalive_s
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--keepalive", type=float, default=5.0)
     ap.add_argument("--log")
@@ -103,9 +104,9 @@ def main():
     keepalive_s = a.keepalive
     if a.log:
         log_file = open(a.log, "a", encoding="utf-8")
-    server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    server = ThreadingHTTPServer((a.host, a.port), Handler)
     server.daemon_threads = True
-    print(f"mailbox_server: http://127.0.0.1:{server.server_address[1]}", flush=True)
+    print(f"mailbox_server: http://{a.host}:{server.server_address[1]}", flush=True)
     server.serve_forever()
 
 
