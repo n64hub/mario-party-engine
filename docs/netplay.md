@@ -58,18 +58,32 @@ zeroing and the test tools are his; the credit lines in each file say which part
 ### How a match runs
 
 - **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
-  sends its local pads and facts for frame `t + delay`. The host makes agreed frame `f` once every seat has sent it:
-  each game port takes the pads of the seat and controller `MPNET_PORTS` maps to it (a port no one has reads as "no
-  controller"), and the facts are OR'd. Every copy then plays the same agreed frame. The first `delay` frames have no
-  pads.
-- **Never a timer between a pad and the wire.** A pad goes out the moment the game's flush makes it. Every packet
-  carries every frame the other side has not confirmed yet (as many as fit in 1400 bytes), so a lost packet costs
-  nothing the next one does not carry; resends go every 10 ms while something is unconfirmed. A copy waiting for a late
-  frame waits in 2 ms steps.
-- **The input delay** is `MPNET_DELAY` frames, or, at 0, set from ping: the 90th percentile of 25 round trips at
-  connect, `clamp(((ms + 15) * 3 + 99) / 100, 2, 20)`. It lives in one place in the session (`State::delay`, used by
-  `frame()`, the start frames and `reset_lockstep()`), so changing it at an agreed frame later is a local change.
-- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (1), `u8` type, `u8` seat,
+  reports its local pads and facts for frame `t + D`, `D` its own input delay. The host passes each guest's reports on
+  to the other guests the moment they come, and every copy (the host too) makes frame `f` itself once every seat's
+  report for `f` is in: each game port takes the pads of the seat and controller `MPNET_PORTS` maps to it (a port no
+  one has reads as "no controller"), and the facts are OR'd. The frames before the first reports are the same on every
+  copy: every fact set, no pads.
+- **Never a timer between a pad and the wire.** A report goes out the moment the game's flush makes it. Every packet
+  carries every report the other side has not confirmed yet (as many as fit in 1400 bytes, a report's zero words left
+  out), so a lost packet costs nothing the next one does not carry; resends go every 10 ms while something is
+  unconfirmed. Packets are taken in, and their arrival timed, on a thread of their own; a copy waiting for a report
+  waits for the next packet, in 1 ms steps at most.
+- **The input delay** is each seat's own, the least that does not stall. At connect the host works each one out from
+  the pings and the game's frame rate (`Game::frame_rate`): a report must reach every other copy by the time that copy
+  asks for its frame, so the host's delay covers the slowest guest's one-way time, and a guest's its own way to the
+  host plus the host's way on to the farthest other guest (plus a frame for the host's turn in 3 and 4 player
+  matches), with 2 ms to spare. Every seat starts at the highest of these, so the first frames are the same
+  everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
+  30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
+  the others, the pace's business), down a frame after 8 windows in a row with more than a frame to spare at every
+  copy, and only from windows after the last change took hold. A seat moves up by repeating its last report for the
+  frames in between, and down by leaving out a report the same as the one before it, so no button is lost.
+  `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto, the least that does not stall.
+- **The pace.** Each packet carries how far through its frames the sender is; a copy that runs ahead of the others
+  (a guest ahead of the host, or the host ahead of every guest) slows down until it is level, a tenth of a
+  frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
+  take it; a game's VI timer does not yet.
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
   the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the
@@ -145,7 +159,7 @@ For a test, set these before the game starts:
 | `MPNET_PORT` | a guest's own UDP port (default: any) |
 | `MPNET_SEAT` | the seat a guest asks for (default: the next free one) |
 | `MPNET_PORTS` | which seat and controller each game port takes, `seat.controller` or `-`, e.g. `0.0,1.0,-,-` |
-| `MPNET_DELAY` | input delay in frames, 0 (default) from ping |
+| `MPNET_DELAY` | the player's least input delay in frames, 0 (default, Auto): the least that does not stall |
 | `MPNET_KEY` | the match's key; copies with another are not heard |
 | `MPNET_LOG=<dir>` | `netplay-seat<N>.txt` and the RDRAM dumps go here |
 | `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses; the reason may be a `# comment`) |
@@ -186,9 +200,9 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   on-screen one).
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
   is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
-  out; it can remove a player, pick who plays which controller port, the input delay (Auto, from the slowest ping, or
-  1-10 frames) and the save (the host's, which every player plays a copy of, or a new one). Start is open only when
-  every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
+  out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
+  does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
+  one). Start is open only when every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
   above), and the page says the router must send the port to the PC.
 - **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).

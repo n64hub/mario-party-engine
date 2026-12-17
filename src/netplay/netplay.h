@@ -5,11 +5,15 @@
 // Only the pads and a few one-bit real-time "facts" cross the network (a bit each, the game's: is a sound still
 // playing, has the song stopped, ...). Every copy plays every frame on the same inputs and facts, the agreed ones:
 //
-// - A star through the host (seat 0). Each copy reports its controllers and facts for frame t + D at frame t (D, the
-//   input delay: fixed, or picked from the worst ping when players connect); the host makes frame f once every
-//   seat's report for f is in (pads by the port map, facts OR'd), and sends it to every guest. Frames before D are
-//   the same everywhere: every fact set, no pads. Each packet repeats what the other side hasn't acknowledged, and
-//   a copy that waits resends every 10 ms, so a lost packet costs a resend, not a stall.
+// - A star through the host (seat 0). Each copy reports its controllers and facts for frame t + D at frame t (D, its
+//   input delay) and sends the report the moment it is made; the host passes each guest's on to the others as it
+//   comes. Every copy makes frame f itself once every seat's report for f is in (pads by the port map, facts OR'd).
+//   Frames before the first reports are the same everywhere: every fact set, no pads. Each packet repeats every
+//   report the other side hasn't acknowledged, and a copy that waits resends every 10 ms.
+// - The delay is each seat's own, the least that doesn't stall: from the pings at connect, then from how early its
+//   reports come at the other copies (the host raises it at once on a wait, lowers it after a few seconds of a
+//   frame to spare); a player's input delay setting is the least it gets. A copy that runs ahead of the others is
+//   told to slow down by a fraction of a frame a frame (Session::pace_us).
 // - The desync checker: each frame every copy hashes RDRAM in 256 buckets of 32 KB, minus the game's noise list,
 //   and the guests send the sum to the host, which compares it with its own. At the first difference every copy
 //   saves its RDRAM (tools/netplay/rdiff.py takes them apart).
@@ -60,6 +64,9 @@ struct Game {
     // Names the game's files: saves/<id>/online.bin, the logs.
     std::string id = "game";
     uint32_t rdram_size = RDRAM_8MB;
+    // How often it calls Session::frame, a second: the first input delays are worked out with it (then the frames
+    // are timed).
+    double frame_rate = 60.0;
     // The noise list: RDRAM two copies in step may hold differently, every range with its reason (digest.h).
     std::vector<NoiseRange> noise;
     // This frame's own noise (lists the game keeps in memory, say) and its noise mask (the bits a noise line's
@@ -92,7 +99,7 @@ struct Config {
     Addr host;               // guest: the host's address
     int want_seat = 0;       // guest: the seat it asks for (0: the next free one)
     int seats = 2;           // host: copies in the match, the host's included
-    int delay = 0;           // input delay in frames (0: from the worst ping)
+    int delay = 0;           // this player's least input delay in frames (0, Auto: the least that doesn't stall)
     uint64_t key = 0;        // packets with another key are dropped
     std::string port_map;    // host: "seat.controller" per game port, "-" for none ("0.0,1.0,-,-")
     std::string log_dir;     // logs and RDRAM dumps ("": no files)
@@ -144,7 +151,12 @@ public:
 
     int seat() const;
     int seats() const;
+    // This copy's input delay now: the report frame() took at frame t is for t + delay(), read right after it. It
+    // moves during a match (docs/netplay.md, Lag).
     int delay() const;
+    // The pace: microseconds this copy should add to the frame it just played, because it runs ahead of the others
+    // (a tenth of a frame at most; 0 mostly). A game paced by its own clock adds it to its next frame's wait.
+    int pace_us() const;
     uint32_t frame_number() const;
     const std::string& error() const;
     const Stats& stats() const;

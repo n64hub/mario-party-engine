@@ -441,15 +441,16 @@ void build_room(const netplay::LobbyView& v) {
     dl->set_width(160.0f);
     if (v.host) {
         std::vector<SelectOption> delays;
-        delays.emplace_back("Auto, from the slowest ping", "0");
-        for (int f = 1; f <= 10; f++) delays.emplace_back(std::to_string(f) + (f == 1 ? " frame" : " frames"),
-                                                          std::to_string(f));
+        delays.emplace_back("Auto, the least that doesn't stall", "0");
+        for (int f = 1; f <= 10; f++) {
+            delays.emplace_back("At least " + std::to_string(f) + (f == 1 ? " frame" : " frames"), std::to_string(f));
+        }
         Select* s = p.ctx.create_element<Select>(d, delays, std::to_string(v.delay));
         s->add_change_callback([](SelectOption& o, int) {
             if (page().lobby) page().lobby->set_delay(std::atoi(o.value.c_str()));
         });
     } else {
-        text(d, v.delay == 0 ? "Auto, from the slowest ping" : std::to_string(v.delay) + " frames",
+        text(d, v.delay == 0 ? "Auto, the least that doesn't stall" : "At least " + std::to_string(v.delay) + " frames",
              theme::Typography::Body);
     }
 

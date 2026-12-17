@@ -190,6 +190,7 @@ int main(int argc, char** argv) {
     Game g;
     g.id = "emu";
     g.rdram_size = RDRAM;
+    g.frame_rate = fps;
     g.noise.push_back(NoiseRange{Range{NOISE_AT, NOISE_END}, -1, "each copy's own noise"});
     g.identity = identity;
     g.save = [] { return std::vector<uint8_t>{'s', 'a', 'v', 'e'}; };
@@ -234,8 +235,8 @@ int main(int argc, char** argv) {
             }
         }
         if (clock::now() >= linger_until) break;
-        // the next frame at the next "vblank": a frame late from waiting is not made up for
-        due += period;
+        // the next frame at the next "vblank" (a frame late from waiting is not made up for), later by the pace
+        due += period + std::chrono::microseconds(s.pace_us());  // the pace: a copy ahead slows a little
         auto now = clock::now();
         if (due < now) {
             due = now;

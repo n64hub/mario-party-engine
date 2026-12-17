@@ -9,12 +9,14 @@ names the first differing frame and the 32 KB buckets that differ, from the copi
 python -I emu.py --emu PATH [--seats 2] [--profile bad] [--seed 1] [--frames 900] [--fps 60] [--delay D]
                  [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--break-at F] [--limits FILE]
                  [--no-limits] [--out DIR] [--keep]
-python -I emu.py --emu PATH --suite ci [--out DIR] [--keep]
+python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--table] [--out DIR] [--keep]
 
 --emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
 --seats N: players, 2 to 4; seat 0 hosts. --profile: relay.py's conditions on every guest's link, both ways
-(clean, lan, good, bad, awful). --seed: the network's random draws, so a failed run's network can be played again.
---frames N: frames every copy must play, at --fps. --delay D: a fixed input delay (default: the core's, from ping).
+(relay.py lists them: clean, lan, rtt30-rtt200, jitter5-jitter50, loss1, loss5, good, bad, awful). --seed: the
+network's random draws, so a failed run's network can be played again.
+--frames N: frames every copy must play, at --fps. --delay D: every player's least input delay
+(default: Auto, the core's least that does not stall).
 --pads SEAT:SPEC: that seat's pads (MPNET_PADS: random:SEED[:HOLD], script:FILE, record:FILE[@PORT]; default
 random:<1000 + seat>). --outage SEAT:A-B: that guest's link carries nothing from A to B seconds (the player drops and
 comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds (with an
@@ -22,7 +24,9 @@ outage longer than it, the player comes back from a new port). --break-at F: sea
 checker's own test: the run must FAIL there).
 --limits FILE: lag limits per profile (default lag_limits.json beside this file); --no-limits: report lag only.
 A run with an outage is held to the sync checks only: its stall is the outage.
---suite ci: the set engine CI runs (SUITES below), a table of every run; exit 1 when any fails.
+--suite ci: the set engine CI runs (SUITES below), a table of every run; exit 1 when any fails. --suite lag: every
+lag profile at 2, 3 and 4 players (the lag table in docs/netplay.md). --jobs N: N runs at once (each run takes its
+own ports and a core or so per player). --table: the runs as the docs' lag table, in markdown.
 --out DIR: where each run's folder goes (default: a new one in the system's temp folder, deleted after a pass
 unless --keep). Per seat: the core's log, the recording, the lag log, the copy's results, and any RDRAM dumps.
 
