@@ -45,6 +45,8 @@
 //   sprite group over one of its pieces, with the x of that piece's middle: in a wider window each piece is drawn
 //   wider and its middle moves out from the window's, so the group is moved as far, and stays over its piece's scene
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
+//   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
+//   Dungeon Dash, each team's stick prompt).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -335,7 +337,8 @@
 //   the screen's top, 15 strips 10 rows each, and the frames between the game's drew it torn into strips, stretched
 //   rows and gaps. mp_hud_sprite_left and mp_hud_sprite_right, from a game's hook where the sprite manager drops a
 //   sprite wholly off the screen (its left past 320, its right before 0), say where the window's edges are in the
-//   sprite's x, moved or not, so one in the window's sides is drawn.
+//   sprite's x, moved or not, so one in the window's sides is drawn: in an online match the play window's, which every
+//   copy shares, since what the game drops stays in its memory.
 //   Every other sprite in the 4:3 middle (none of a panel's, a side's or the bar's) is drawn the same way, where the
 //   game puts it and cut off at the window's edges: Shell Game's coins, poured from past the screen's top-left corner
 //   into the player, were cut off at 4:3's left edge, and those wholly past it not drawn. Only one that reaches past
@@ -788,9 +791,10 @@ namespace {
     int32_t side_members = 0;
     int sides_next = 0;
     // The groups drawn over a piece of a split screen (mp_hud_split_group), 0 for none, with the x of that piece's
-    // middle on the screen.
+    // middle on the screen, and the one member over it (mp_hud_split_member), -1 for all of them.
     struct Split {
         gpr group;
+        int32_t member;
         float middle;
     };
     Split splits[SIDES];
@@ -1252,7 +1256,14 @@ namespace {
     // piece's middle on the screen in middle.
     bool split_of(uint8_t* rdram, gpr sprite, float& middle) {
         for (const Split& known : splits) {
-            if ((known.group != 0) && has_member(rdram, known.group, split_members, sprite)) {
+            if (known.group == 0) {
+                continue;
+            }
+            bool over = (known.member < 0) ?
+                has_member(rdram, known.group, split_members, sprite) :
+                ((known.member < MEM_HU(GROUP_COUNT, known.group)) &&
+                 ((gpr)(int32_t)MEM_W(split_members + known.member * 4, known.group) == sprite));
+            if (over) {
                 middle = known.middle;
                 return true;
             }
@@ -1316,6 +1327,16 @@ namespace {
     int32_t reach_past_4x3() {
         float half = picture_short_half();
         float wide = (half > 0.0f) ? half * 2.0f : SCREEN_H * picture_aspect();
+        int32_t reach = (int32_t)std::ceil((wide - SCREEN_W) / 2.0f);
+        return std::min(std::max(reach, 0), REACH_MOST);
+    }
+
+    // As reach_past_4x3, by the aspect the game plays by (mp_display_list::play_aspect) rather than the window's: what
+    // a sprite past 4:3 is kept or dropped by stays in the game's memory (mp_hud_sprite_left).
+    int32_t play_reach_past_4x3() {
+        float play = mp_display_list::play_aspect();
+        bool short_of = !picture_4x3 && (picture_widest > 0.0f) && (picture_widest < play);
+        float wide = SCREEN_H * (short_of ? picture_widest : play);
         int32_t reach = (int32_t)std::ceil((wide - SCREEN_W) / 2.0f);
         return std::min(std::max(reach, 0), REACH_MOST);
     }
@@ -1465,19 +1486,28 @@ extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, in
     }
 }
 
+extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t middle);
+
 // mp_hud_split_group(group, members, middle): the group at group, its members' addresses at members bytes into it, is
 // drawn over a piece of a split screen (a camera's view drawn as CAMERA_VIEW_SPLIT, patches/camera_view.c) whose middle
 // is at x middle on the screen: in a wider window it is moved as far as that piece's middle is (split_times), so it
 // stays over the piece's scene (Mario Party's Face Lift, each player's hand over their face, a quarter of the screen).
 // Until the group is killed; called again for a group, it takes the new middle.
 extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, int32_t middle) {
+    mp_hud_split_member(rdram, group, members, -1, middle);
+}
+
+// mp_hud_split_member(group, members, member, middle): as mp_hud_split_group, for one member of the group (its index,
+// the members' order), where a group has one member over each piece: Mario Party 2's Dungeon Dash, a stick's prompt over
+// each team's half, both teams' in one group. Called again for the member, it takes the new middle.
+extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t middle) {
     split_members = members;
     if (group == 0) {
         return;
     }
     Split* slot = nullptr;
     for (Split& known : splits) {
-        if (known.group == group) {
+        if ((known.group == group) && (known.member == member)) {
             slot = &known;
         }
     }
@@ -1491,6 +1521,7 @@ extern "C" void mp_hud_split_group(uint8_t* rdram, gpr group, int32_t members, i
         splits_next = (splits_next + 1) % SIDES;
     }
     slot->group = group;
+    slot->member = member;
     slot->middle = (float)middle;
 }
 
@@ -3760,19 +3791,31 @@ static void lift_end(uint8_t* rdram, gpr gfx) {
 }
 
 // Where the game cuts the sprite being drawn, in its x: 0 and 320 but for one reaching past 4:3, REACH_SPARE past the
-// window's left and right edges.
+// play window's left and right edges, in its x as moved (mp_hud_sprite_reach). Whether the game draws a sprite or drops
+// it stays in its memory (Mario Party 3's sprite manager fills its frame's buffer and its sprites' places by it), so
+// it is by the aspect the game plays by, not the window's (play_reach_past_4x3): in a match a 4:3 window dropped the
+// title screen's sprites past 4:3 that its 16:9 and 21:9 peers drew, and the copies differed until they left it.
+// Out of one the play aspect is the window's, and so the reach sprite_reach is. One a narrower window draws past its
+// edges is drawn there, where the window cuts it.
+static int32_t sprite_drop_reach() {
+    const int32_t reach = play_reach_past_4x3();
+    return (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+}
+
 extern "C" float mp_hud_sprite_left(uint8_t* rdram) {
     if (!sprite_reaching) {
         return 0.0f;
     }
-    return (sprite_moved != 0) ? 0.0f : (float)-sprite_reach;
+    const int32_t moved = (sprite_moved != 0) ? sprite_reach : 0;
+    return (float)(moved - sprite_drop_reach());
 }
 
 extern "C" float mp_hud_sprite_right(uint8_t* rdram) {
     if (!sprite_reaching) {
         return (float)SCREEN_W;
     }
-    return (float)(SCREEN_W + sprite_reach * ((sprite_moved != 0) ? 2 : 1));
+    const int32_t moved = (sprite_moved != 0) ? sprite_reach : 0;
+    return (float)(SCREEN_W + moved + sprite_drop_reach());
 }
 
 namespace {

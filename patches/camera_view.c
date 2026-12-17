@@ -65,9 +65,13 @@
 //   draw none (camera_view_split_right_bare), fitted as the last piece is, with the HUD after it: Mario Party 3's End of
 //   the Line drew its right view's lane sign, the 1 on its post by the tunnels, as a square of the screen's own colours
 //   in specks, only the left view's sign whole. Only a half from the screen's middle (or a pixel right of it) goes
-//   without: a piece slid from there keeps the triangle, and End of the Line's right view, slid to no width at the
-//   screen's right side as the left player's view takes the screen, drew its sky over the window past 4:3's right edge,
-//   in a pass RT64 did not fit to 4:3 without it. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
+//   without (SPLIT_BARE_MIDDLE): a piece slid from there keeps the triangle, and End of the Line's right view, slid to
+//   no width at the screen's right side as the left player's view takes the screen, drew its sky over the window past
+//   4:3's right edge, in a pass RT64 did not fit to 4:3 without it. A scene whose right half slides in from the
+//   screen's right side to its middle has that piece go without too (SPLIT_BARE_SLIDING): Mario Party 2's Dungeon
+//   Dash's right view, from x 320 down to 160 as its chain slides in, drew its Thwomps as dark rings with the triangle,
+//   whole only once the chain reached the middle; that piece, in a pass RT64 does not fit, keeps its origins, as does
+//   the left view's edge beside it, so the two meet. While the HUD placement is narrower than the window (16:9 in a 21:9 window), an origin's edge in a fitted pass
 //   is at the HUD's side, not the window's, so a fitted piece's outer edges, at the screen's sides, are from the
 //   window's centre instead (split_centre_x), and reach the window's sides as a screen's 3D does, as are its inner
 //   edges away from the screen's middle (Aces High's winner's quarter, growing); edges on the middle are origins
@@ -171,7 +175,8 @@ static u16 wipe_origins[2];
 static s32 wipe_edges[4];
 // Whether the scene's 3D is cut at the border's bottom edge (camera_view_border_bottom).
 static s32 border_bottom;
-// Whether the scene's right half of a split screen draws no triangle in its pass (camera_view_split_right_bare).
+// Which right half of a split screen draws no triangle in its pass (camera_view_split_right_bare): SPLIT_BARE_MIDDLE,
+// SPLIT_BARE_SLIDING or none.
 static s32 split_right_bare;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
@@ -356,6 +361,8 @@ static s32 bottom_edge(s32 bottom) {
 }
 
 static s32 right_edge(s32 right);
+static s32 split_bare(s32 left, s32 right);
+static s32 split_beside_bare(s32 left, s32 right);
 static f32 split_times(void);
 static s32 split_centre_x(s32 x, f32 times);
 
@@ -582,6 +589,13 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
     split_camera = projection_camera;
     fitted = split_fitted_pass(left, top, right, bottom) ||
              ((split_camera >= 0) && (split_camera == split_camera_before));
+    // A half sliding in with no triangle (SPLIT_BARE_SLIDING), its left edge inside the screen's right half, is in a pass
+    // RT64 does not fit, last or not, and keeps its origins: Mario Party 2's Dungeon Dash's right view, its left edge
+    // from the centre, was drawn that much further right again, the clear colour between it and the chain (at 1600x900,
+    // from x 1160 to 1280 with the left view's side at 1155).
+    if (split_bare(left, right) && split_inner_off_middle(left)) {
+        fitted = FALSE;
+    }
     left_origin = split_edge(left, times);
     right_origin = split_edge(right, times);
     // An edge inside the screen keeps its origin, which a fitted pass draws only a fraction of a pixel nearer the centre
@@ -605,19 +619,42 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         left_origin = G_EX_ORIGIN_CENTER;
         left_x = split_centre_x(left, times);
     }
-    if (fitted && split_inner_off_middle(right)) {
+    // The left half beside a right half sliding in with no triangle keeps its inner edge's origin, as that half's left
+    // edge is one (in its pass, not fitted), so the two meet: Mario Party 2's Dungeon Dash, the left view's edge from the
+    // centre, truncated to 4:3's pixels, and the right view's an origin, had 3 to 7 pixels of the clear colour between
+    // them at 1600x900 as the chain slid in.
+    if (fitted && split_inner_off_middle(right) && !split_beside_bare(left, right)) {
         right_origin = G_EX_ORIGIN_CENTER;
         right_x = split_centre_x(right, times);
     }
     spanning = FALSE;
     marking = FALSE;
     new_pass(gfx);
-    if (split_half(top, bottom) && !(split_right_bare && (left >= SCREEN_W / 2) && (left <= SCREEN_W / 2 + 1))) {
+    if (split_half(top, bottom) && !split_bare(left, right)) {
         split_whole(gfx);
     }
     gEXEnable((*gfx)++);
     gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, left_origin, right_origin, left_x, top, right_x, bottom);
     keep_wipe(left, top, right, bottom, left_origin, left_x, right_origin, right_x, top, bottom);
+}
+
+// Whether a half of a split screen draws no triangle in its pass (camera_view_split_right_bare): one from the screen's
+// middle (or a pixel right of it), or, sliding, one from inside the screen's right half to its right side.
+static s32 split_bare(s32 left, s32 right) {
+    if ((split_right_bare != SPLIT_BARE_MIDDLE) && (split_right_bare != SPLIT_BARE_SLIDING)) {
+        return FALSE;
+    }
+    if ((left >= SCREEN_W / 2) && (left <= SCREEN_W / 2 + 1)) {
+        return TRUE;
+    }
+    return (split_right_bare == SPLIT_BARE_SLIDING) && (left > SCREEN_W / 2) && (right_edge(right) == SCREEN_W);
+}
+
+// Whether a piece is the left half beside a right half sliding in with no triangle (SPLIT_BARE_SLIDING): from the
+// screen's left side to inside its right half.
+static s32 split_beside_bare(s32 left, s32 right) {
+    return (split_right_bare == SPLIT_BARE_SLIDING) && (left == 0) && (right_edge(right) > SCREEN_W / 2 + 1) &&
+           (right_edge(right) < SCREEN_W);
 }
 
 void camera_view_frame_end(void) {

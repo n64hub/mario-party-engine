@@ -89,6 +89,9 @@ struct Game {
     std::function<void(bool waiting)> hold_screen;
     // Tells the player why the match ended or was refused.
     std::function<void(const std::string& title, const std::string& text)> show_message;
+    // This copy's picture's width over its height (0 or none: the game has no window shape). The match plays by the
+    // widest in the room (Session::play_aspect), so that the game's memory is the same whatever each window's shape.
+    std::function<float()> window_aspect;
 };
 
 enum class Role { Off, Host, Join, Replay };
@@ -157,6 +160,9 @@ public:
     // The pace: microseconds this copy should add to the frame it just played, because it runs ahead of the others
     // (a tenth of a frame at most; 0 mostly). A game paced by its own clock adds it to its next frame's wait.
     int pace_us() const;
+    // The window shape the match plays by: the widest of every copy's Game::window_aspect at connect, the same bits on
+    // every copy, for the whole match (a recording's, in a replay). 0: none (no copy gave one).
+    float play_aspect() const;
     uint32_t frame_number() const;
     const std::string& error() const;
     const Stats& stats() const;

@@ -7,6 +7,7 @@
 //   restart   with repair off, the planted byte restarts the match from the turn save, on both copies
 //   refused   a copy with another ROM is refused, with the line that says so
 //   replay    the recording of a match plays back with every frame's fingerprint the same
+//   aspect    copies with windows of three shapes play by the widest, and so does the match's replay
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
@@ -109,6 +110,8 @@ struct Copy {
     int delay = 0;                       // right after connect: the start delay
     std::vector<uint32_t> sent_pads, sent_facts;  // a frame each: what this copy reported
     std::vector<int> delays;              // a frame each: its delay right after the frame
+    float aspect = 0.0f;       // this copy's window shape (0: none)
+    float play_aspect = -1.0f; // the one the match played by
 
     void run() {
         ram.assign(RDRAM, 0);
@@ -121,6 +124,9 @@ struct Copy {
         g.apply_options = [this](const std::vector<std::pair<std::string, std::string>>& o) { options = o; };
         g.save = [] { return std::vector<uint8_t>{'s', 'a', 'v', 'e'}; };
         g.use_save = [this](const std::vector<uint8_t>& s) { save_used = s; };
+        if (aspect > 0.0f) {
+            g.window_aspect = [this] { return aspect; };
+        }
         if (restartable) {
             g.turn_save = [] { return std::vector<uint8_t>{'t', 'u', 'r', 'n'}; };
             g.restart = [this](const std::vector<uint8_t>& s) {
@@ -142,6 +148,7 @@ struct Copy {
         error = s.error();
         refusal = s.refusal();
         delay = s.delay();
+        play_aspect = s.play_aspect();
         if (!connected) {
             return;
         }
@@ -457,6 +464,54 @@ void test_replay(const std::string& logs) {
     CHECK(same, "the replay's frames aren't the match's");
 }
 
+// Three copies with windows of 4:3, 21:9 and 16:9 all play by the widest, the very same float, and a replay of the
+// match by the recording's; copies that give no shape play by none (0).
+void test_aspect(const std::string& logs) {
+    std::string file = logs + "/aspect.mpnr";
+    Copy c[3];
+    const float shapes[3] = {4.0f / 3.0f, 64.0f / 27.0f, 16.0f / 9.0f};
+    c[0].cfg = host_cfg(3);
+    c[0].cfg.record = file;
+    if (!c[0].sock.open(0)) {
+        failures++;
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        c[i].seat = i;
+        c[i].aspect = shapes[i];
+        c[i].frames = 120;
+        if (i) {
+            c[i].cfg = guest_cfg(c[0].sock.local_addr().port);
+        }
+    }
+    std::thread t[3];
+    for (int i = 0; i < 3; i++) {
+        t[i] = std::thread([&c, i] { c[i].run(); });
+    }
+    for (auto& x : t) {
+        x.join();
+    }
+    for (int i = 0; i < 3; i++) {
+        CHECK(c[i].connected, "copy %d: %s", i, c[i].error.c_str());
+        CHECK(std::memcmp(&c[i].play_aspect, &shapes[1], 4) == 0, "copy %d plays by %.6f, not 21:9's %.6f", i,
+              c[i].play_aspect, shapes[1]);
+    }
+    Copy r;
+    r.cfg.role = Role::Replay;
+    r.cfg.replay = file;
+    r.frames = 60;
+    r.run();
+    CHECK(r.connected, "replay: %s", r.error.c_str());
+    CHECK(std::memcmp(&r.play_aspect, &shapes[1], 4) == 0, "the replay plays by %.6f", r.play_aspect);
+
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.frames = g.frames = 60;
+    run_pair(h, g);
+    CHECK(h.play_aspect == 0.0f && g.play_aspect == 0.0f, "with no shapes given: %.4f / %.4f", h.play_aspect,
+          g.play_aspect);
+}
+
 // The noise list's lines: the reason after the addresses, or as a comment; a range with no reason is refused.
 void test_noise_list() {
     std::vector<NoiseRange> out;
@@ -494,6 +549,7 @@ int main(int argc, char** argv) {
         {"restart", test_restart},
         {"refused", test_refused},
         {"replay", [&] { test_replay(logs); }},
+        {"aspect", [&] { test_aspect(logs); }},
         {"noise", test_noise_list},
     };
     std::filesystem::create_directories(logs + "/repair");
