@@ -281,7 +281,12 @@
 // plane's distances and 4 times as far as it moved the frame before, as RT64 tells a cut of a camera with no group of a
 // game's own (RT64_SKIP_CAMERA_CUTS, which can't see this one: the projection holds no view). Mario Party 2's two cuts
 // jump 11.5 near planes after moving under 0.1, and its opening's camera otherwise moves at most 1.5 and turns at most
-// 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before.
+// 9 degrees a frame. A game whose patch doesn't call it keeps every camera's parts interpolated, as before. A picture
+// drawn behind a camera's models that moves with it cuts where the camera does, and the camera where it does
+// (mp_model_camera_backdrop): Mario Party 2's board map (board_back.c), which counts a zoom of up to 25% a frame a pan.
+// As a player's turn opened, the game stepped the board's zoom 7.6% in one frame after a still one, the eye jumped far
+// enough for a cut and the map's zoom didn't, and the frame between drew the spaces and characters at the new view on
+// the map partway to it: the board moved about 10 px for a frame.
 // A loose part (a minigame's own, queued outside a model's walk) is of the camera last set up, and so drawn at its own
 // matrix where that camera cut too, as RT64 would otherwise pair it across the cut. Where a game's patch sets no camera
 // up (Mario Party 1), it is of the camera whose models were walked last: Mario Party 1 walks a camera's models, has the
@@ -538,6 +543,7 @@
 #include <unordered_map>
 
 #include "display_list.h"
+#include "librecomp/helpers.hpp"
 
 namespace {
     constexpr int32_t SLOTS = 128;
@@ -1985,6 +1991,26 @@ extern "C" void mp_model_camera(uint8_t* rdram, recomp_context* ctx) {
     read_world(rdram, ctx->r5, views[camera]);
     views[camera].setups++;
     drawing_camera = camera;
+}
+
+// mp_model_camera_backdrop(panned), a native a game's patch calls as it draws a picture behind the models of the camera
+// it set up last, a picture that moves with that camera and tells a cut its own way: panned 1 where the picture moved
+// on from the frame before's, 0 where it cut. Either's cut is both's, the two being one picture: the camera cuts where
+// the picture does, and it returns whether the camera cut, for the picture to cut too. Mario Party 2's board map
+// (lib/mario-party-engine's board_back.c), whose 3D spaces and characters stand on it.
+extern "C" void mp_model_camera_backdrop(uint8_t* rdram, recomp_context* ctx) {
+    int32_t panned = (int32_t)ctx->r4;
+    int32_t camera = drawing_camera;
+    if ((camera < 0) || (camera >= CAMERAS)) {
+        _return(ctx, (int32_t)(panned == 0));
+        return;
+    }
+    if ((panned == 0) && !cut[camera]) {
+        cut[camera] = true;
+        views[camera].step = 0.0f;
+        views[camera].moved = INFINITY;
+    }
+    _return(ctx, (int32_t)cut[camera]);
 }
 
 extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) {

@@ -4,6 +4,7 @@
 // drwienerful, GPL-3.0-or-later. The protocol is new.
 #include "lobby.h"
 #include "punch.h"
+#include "sha256.h"
 
 #include <algorithm>
 #include <atomic>
@@ -18,8 +19,8 @@ namespace netplay {
 namespace {
 
 constexpr uint32_t MAGIC = 0x424C504Du;  // "MPLB"
-constexpr uint8_t VERSION = 1;
-enum Type : uint8_t { HI = 1, SET, ROOM, BYE };
+constexpr uint8_t VERSION = 2;  // 2: the cookie, and the guest's id back in ROOM and BYE
+enum Type : uint8_t { HI = 1, SET, ROOM, BYE, COOKIE };
 constexpr size_t MAX_PACKET = 1400;
 constexpr size_t SET_PIECE = 1100;
 constexpr size_t MAX_SET = 64 * 1024;
@@ -145,8 +146,27 @@ struct Lobby::State {
     int match_seats = 0;
     std::string match_ports;
 
+    // A new guest's cookie: what the host sends to the address an HI came from, which the guest's next HI says back
+    // before it gets a seat. So a seat, and the ROOM sent to it every 100 ms, is only ever an address that answers:
+    // an HI from a made-up address (another's, to aim the room's packets at it, or many, to fill the room) gets one
+    // COOKIE, smaller than the HI, and nothing more. Kept nowhere: it is a hash of the address with a secret.
+    uint64_t cookie_secret[4] = {random64(), random64(), random64(), random64()};
+    uint64_t cookie_for(uint64_t id, Addr from) const {
+        uint8_t b[32 + 8 + 4 + 2];
+        for (int i = 0; i < 32; i++) b[i] = uint8_t(cookie_secret[i / 8] >> (8 * (i % 8)));
+        for (int i = 0; i < 8; i++) b[32 + i] = uint8_t(id >> (8 * i));
+        for (int i = 0; i < 4; i++) b[40 + i] = uint8_t(from.ip >> (8 * i));
+        b[44] = uint8_t(from.port);
+        b[45] = uint8_t(from.port >> 8);
+        auto h = sha256(b, sizeof b);
+        uint64_t c = 0;
+        for (int i = 0; i < 8; i++) c |= uint64_t(h[i]) << (8 * i);
+        return c | 1;  // never 0, a guest's "none yet"
+    }
+
     // A guest's own.
     uint64_t my_id = random64();
+    uint64_t my_cookie = 0;
     int my_seat = -1;
     int64_t heard = 0, started_ms = 0;
     uint32_t set_have = 0;        // how much of my set the host has
@@ -241,9 +261,11 @@ struct Lobby::State {
         return -1;
     }
 
-    void host_bye(UdpSocket& via, Addr to, const std::string& why) {
+    // To the guest with that id (so a BYE with another id, from whoever can send as the host's address, is dropped).
+    void host_bye(UdpSocket& via, Addr to, uint64_t id, const std::string& why) {
         Writer w;
         head(w, BYE);
+        w.u64(id);
         w.text(why, 200);
         send_via(via, to, w);
     }
@@ -261,9 +283,24 @@ struct Lobby::State {
         }
         if (s < 0) {
             if (type != HI) return;
+            r.u32();  // the rest of the HI, then the cookie it says back
+            r.u32();
+            r.text();
+            r.u8();
+            r.u32();
+            uint64_t cookie = r.u64();
+            if (r.bad || cookie != cookie_for(id, from)) {
+                Writer w;
+                head(w, COOKIE);
+                w.u64(id);
+                w.u64(cookie_for(id, from));
+                send(from, w);
+                return;
+            }
+            r.at = 16 + 8;  // the head and the id: the HI again
             s = seat_for(id, from);
             if (s < 0) {
-                host_bye(sock, from, go ? "The match has already started." : "The room is full.");
+                host_bye(sock, from, id, go ? "The match has already started." : "The room is full.");
                 return;
             }
         }
@@ -312,6 +349,7 @@ struct Lobby::State {
         Guest& g = guests[s];
         Writer w;
         head(w, ROOM);
+        w.u64(g.id);
         // moved on by the time it sat here, which is not the network's: the guest's ping is the round trip alone
         w.u32(g.clock + uint32_t(now_ms() - g.clock_at));
         w.u8(uint8_t(s));
@@ -373,6 +411,13 @@ struct Lobby::State {
     // ---- a guest ----
 
     void guest_packet(uint8_t type, Reader& r, int64_t now) {
+        // every packet of the host's says the id this copy sent it: one from anyone else is dropped
+        if (r.u64() != my_id || r.bad) return;
+        if (type == COOKIE) {
+            my_cookie = r.u64();
+            if (r.bad) my_cookie = 0;
+            return;
+        }
         if (type == BYE) {
             std::string why = r.text();
             close(why.empty() ? "The host closed the room." : why);
@@ -443,6 +488,7 @@ struct Lobby::State {
         w.text(opt.name, MAX_NAME);
         w.u8(uint8_t(ready));
         w.u32(uint32_t(my_set.size()));
+        w.u64(my_cookie);
         send(host_addr, w);
         // the piece of the game set the host lacks next (it takes them only in order), resent until it has it
         if (my_seat > 0 && set_have < my_set.size()) {
@@ -530,6 +576,11 @@ struct Lobby::State {
                     c.delay = v.delay;
                     c.key = opt.key;
                     c.port_map = match_ports;
+                    for (int s = 1; s < MAX_SEATS; s++) {
+                        // the match's seats are the room's guests' addresses: a HELLO from anywhere else gets none
+                        int m = guests[s].match_seat;
+                        if (guests[s].in && m > 0 && m < MAX_SEATS) c.seat_addr[m] = guests[s].addr;
+                    }
                     make_match(c, v.new_save);
                 }
             } else {
@@ -660,7 +711,7 @@ void Lobby::set_new_save(bool on) {
 void Lobby::remove(int seat) {
     std::lock_guard<std::mutex> lock(s_->m);
     if (!s_->host || s_->go || seat < 1 || seat >= MAX_SEATS || !s_->guests[seat].in) return;
-    s_->host_bye(s_->sock, s_->guests[seat].addr, "The host removed you from the room.");
+    s_->host_bye(s_->sock, s_->guests[seat].addr, s_->guests[seat].id, "The host removed you from the room.");
     s_->guests[seat].in = false;
     s_->host_refresh();
 }
@@ -685,7 +736,8 @@ void Lobby::leave() {
         if (s_->v.stage != LobbyStage::Closed && !s_->match_ready && s_->sock.is_open()) {
             if (s_->host) {
                 for (int s = 1; s < MAX_SEATS; s++) {
-                    if (s_->guests[s].in) s_->host_bye(s_->sock, s_->guests[s].addr, "The host closed the room.");
+                    if (s_->guests[s].in)
+                        s_->host_bye(s_->sock, s_->guests[s].addr, s_->guests[s].id, "The host closed the room.");
                 }
             } else {
                 Writer w;

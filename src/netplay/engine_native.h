@@ -40,12 +40,16 @@ struct Option {
 struct Hooks {
     std::vector<netplay::NoiseRange> noise;  // with MPNET_NOISE, that file's ranges are added
     std::function<void(const uint8_t* rdram, std::vector<netplay::Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
-    // The play options a match uses the host's of (they are never a reason to refuse), and taking them up.
+    // The play options a match uses the host's of (they are never a reason to refuse), and taking them up. A guest's
+    // apply_options gets only keys options() lists, each once; their values are the host's words, so it takes a value
+    // only when it is one that option can have.
     std::function<std::vector<Option>()> options;
     std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
     // Settings two copies must share to stay in step (key, value): a copy whose differ is refused.
     std::function<std::vector<std::pair<std::string, std::string>>()> settings;
     std::function<std::vector<uint8_t>()> turn_save;
+    // On a guest the bytes are the host's (up to 1 MB): restart checks they are a turn save of this game (its size
+    // first) before it copies any of them into the game's memory, and copies none when they aren't.
     std::function<void(const std::vector<uint8_t>&)> restart;
     std::function<void(bool waiting)> hold_screen;
     std::function<void(const std::string& title, const std::string& text)> show_message;

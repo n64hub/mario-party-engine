@@ -87,7 +87,7 @@ bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, const Candid
 // The host of a room punching to its guests from the room's one socket while the room reads it (lobby.h: every guest
 // talks to the host's socket). Its public port is the same toward each guest whenever a punch can work at all (a cone
 // NAT), so the one line it gathered serves them all, and each guest still has a punch, and a socket, of its own.
-// add() a guest's line as it comes through the mailbox; the room calls tick() on each pass and hands take() each
+// add() a guest's line as it comes through the mailbox (punched once, and only from its own addresses); the room calls tick() on each pass and hands take() each
 // datagram that is not its own. The guest runs punch() as ever and is done when this side says it heard it.
 class PunchHost {
 public:
@@ -106,10 +106,12 @@ private:
         bool heard = false, done = false; // heard: a probe of theirs came (from `at`); done: they hear us too
         Addr at;
     };
+    static constexpr size_t kMaxPeers = 16, kMaxSeen = 256;
     Candidates mine_;
     PunchOptions opt_;
     std::mutex m_;
     std::vector<Peer> peers_;
+    std::vector<uint64_t> seen_;  // every guest nonce punched
 };
 
 } // namespace netplay

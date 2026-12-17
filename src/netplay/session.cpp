@@ -13,21 +13,39 @@
 //   JOIN      guest -> host   its ping (the 90th percentile of 25 samples) and its window's shape, once its game set
 //                             is sent
 //   VERDICT   host -> guest   accepted, or refused with a line for each thing that differs
-//   INPUT     guest -> host   its reports and fingerprints the host hasn't acknowledged; a repair's outcome
-//   FRAME     host -> guest   the agreed frames the guest hasn't acknowledged; a dump request; a repair's frame;
+//   INPUT     guest -> host   its reports the host hasn't acknowledged (first, for RELAY), its fingerprints, how
+//                             far it has the others' reports; its timing (for the delays and the pace); a repair's
+//                             outcome
+//   FRAME     host -> guest   every other seat's reports the guest hasn't acknowledged (the host's own and the
+//                             other guests'); the guest's input delay; its timing; a dump request; a repair's frame;
 //                             the match's end
 //   RSYNC     either way      a repair's questions (guest) and answers (host)
 //   BYE       either way      the match is over
+//   RELAY     host -> guest   another guest's reports, passed on by the host's receiving thread the moment its INPUT
+//                             comes (FRAME carries them too, later)
+//
+// The head's key is the room's key (Config::key) on HELLO and PONG only. Every other packet's is the room's key XOR its
+// seat's secret: a random 64-bit number the host makes when it gives a guest its seat, and sends in PONG to that
+// guest's address alone. So a packet for or from a seat is believed only with that seat's secret: another player in
+// the room, or anyone with the room's key who can't see that seat's packets, can't speak for it, move it to another
+// address or play its host (docs/netplay.md, What the network can and can't do).
 #include "netplay.h"
+#include "stun.h"  // random_bytes
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
+#include <thread>
 
 namespace netplay {
 
@@ -51,18 +69,26 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 1;
+constexpr uint8_t VERSION = 3;  // 3: the seat's secret in the key
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
-// Every packet repeats all the frames the other side hasn't confirmed, as many as fit in one datagram:
-constexpr uint32_t AGREED_PER_PKT = 24;  // FRAME: 24 agreed frames (52 bytes each)
-constexpr uint32_t REPS_PER_PKT = 20;    // INPUT: 20 reports and 30 fingerprints (8 bytes each)
+// Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
+// in one datagram, and up to 30 fingerprints (8 bytes each).
 constexpr uint32_t DIGS_PER_PKT = 30;
+constexpr uint32_t MAX_DELAY = 60;
+// The timing is summed up once a window of frames: each seat's slack (how early its reports come, at the copy that
+// needs them first) sets its delay, and the copies' lead on each other the pace.
+constexpr uint32_t WINDOW = 30;
+constexpr uint32_t LOWER_AFTER = 8;      // windows of a frame's slack and more before a delay comes down
+constexpr int64_t SLACK_MARGIN_US = 2000;
+constexpr int32_t NO_SLACK = INT32_MAX;
+constexpr int32_t NO_LEAD = INT32_MIN;
 constexpr size_t MAX_PACKET = 1400;
 constexpr int HS_SAMPLES = 25;           // ping samples before joining
 constexpr uint32_t CHUNK = 1024;         // a blob's piece
 constexpr uint32_t BLOB_WINDOW = 8;      // pieces sent ahead of the acknowledged ones
 constexpr uint32_t MAX_BLOB = 1u << 20;
 constexpr int64_t RESEND_MS = 10;
+constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
 constexpr int64_t HOLD_EVERY_MS = 16;
 // Repair (his Lobby v2 group 7).
@@ -75,8 +101,10 @@ constexpr uint32_t RS_ASK = 30;          // pieces asked for in one RSYNC
 constexpr uint32_t RS_ASKS_AT_ONCE = 4;  // RSYNCs asking for pieces each resend
 constexpr uint32_t MAX_RESTARTS = 3;
 constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
+constexpr size_t KEY_AT = 8;        // the key's place in the head
+constexpr size_t MAX_INBOX = 4096;  // datagrams waiting for the frame's thread (a stalled game); more are dropped
 
-enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE };
+enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
 
 // A window shape on the wire: a float's bits, so that every copy plays by the very same number. One that is no
@@ -194,8 +222,64 @@ Inputs read_inputs(Reader& r) {
     return in;
 }
 
-// The input delay for the worst ping: his, a frame for every 33 ms of round trip, 2 to 20.
-uint32_t delay_for_ping(uint32_t ms) { return std::clamp<uint32_t>(((ms + 15) * 3 + 99) / 100, 2, 20); }
+// A report packed: a mask of its words that aren't 0, then those words (most are 0: the unused controllers, the
+// facts, a pad at rest).
+void input_words(const Inputs& in, uint32_t* w) {
+    int i = 0;
+    w[i++] = in.facts;
+    for (int p = 0; p < PORTS; p++) {
+        for (int r = 0; r < READS; r++) {
+            w[i++] = in.pads[p][r];
+        }
+    }
+    for (int p = 0; p < PORTS; p++) {
+        w[i++] = in.err[p];
+    }
+}
+
+size_t packed_size(const Inputs& in) {
+    uint32_t w[INPUT_WORDS];
+    input_words(in, w);
+    size_t n = 2;
+    for (uint32_t v : w) {
+        n += v ? 4 : 0;
+    }
+    return n;
+}
+
+void write_packed(Writer& w, const Inputs& in) {
+    static_assert(INPUT_WORDS <= 16, "the mask is 16 bits");
+    uint32_t v[INPUT_WORDS];
+    input_words(in, v);
+    uint16_t mask = 0;
+    for (int i = 0; i < INPUT_WORDS; i++) {
+        mask |= v[i] ? uint16_t(1u << i) : 0;
+    }
+    w.u16(mask);
+    for (int i = 0; i < INPUT_WORDS; i++) {
+        if (v[i]) w.u32(v[i]);
+    }
+}
+
+Inputs read_packed(Reader& r) {
+    uint16_t mask = r.u16();
+    uint32_t v[INPUT_WORDS] = {};
+    for (int i = 0; i < INPUT_WORDS; i++) {
+        if (mask & (1u << i)) v[i] = r.u32();
+    }
+    Inputs in;
+    int i = 0;
+    in.facts = v[i++];
+    for (int p = 0; p < PORTS; p++) {
+        for (int k = 0; k < READS; k++) {
+            in.pads[p][k] = v[i++];
+        }
+    }
+    for (int p = 0; p < PORTS; p++) {
+        in.err[p] = v[i++];
+    }
+    return in;
+}
 
 uint64_t area_hash(const uint8_t* copy, uint32_t b) {
     return hash_words(copy + static_cast<size_t>(b) * BUCKET_SIZE, BUCKET_SIZE, 0x9E3779B97F4A7C15ull ^ b);
@@ -256,12 +340,81 @@ struct SumRing : Ring {
     uint64_t get(uint32_t f) const { return v[f % RING]; }
 };
 
+// One seat's reports, by the frame each is for, and when each came (this machine's steady clock, us).
+struct Reports : InputRing {
+    std::vector<int64_t> at = std::vector<int64_t>(RING, 0);
+    uint32_t upto = 0;  // every frame below this has its report here
+    void take(uint32_t f, const Inputs& in, int64_t when) {
+        if (f < upto || f >= upto + RING || has(f)) {
+            return;
+        }
+        put(f, in);
+        at[f % RING] = when;
+        while (has(upto)) {
+            upto++;
+        }
+    }
+    void reset(uint32_t start, const Inputs& start_report, int64_t when) {
+        clear();
+        upto = 0;
+        for (uint32_t f = 0; f < start; f++) {
+            take(f, start_report, when);
+        }
+    }
+};
+
+// Reports [first, upto) of one seat, as runs of one report, as many runs as fit in `budget` bytes.
+void write_reports(Writer& w, const Reports& r, uint32_t first, uint32_t upto, size_t budget) {
+    size_t end = w.n + std::min(budget, w.room());
+    w.u32(first);
+    size_t count_at = w.n;
+    w.u8(0);
+    uint8_t runs = 0;
+    for (uint32_t f = first; f < upto && runs < 255;) {
+        const Inputs& in = r.get(f);
+        uint32_t len = 1;
+        while (f + len < upto && len < 255 && r.get(f + len) == in) {
+            len++;
+        }
+        if (w.n + 1 + packed_size(in) > end) {
+            break;
+        }
+        w.u8(uint8_t(len));
+        write_packed(w, in);
+        runs++;
+        f += len;
+    }
+    if (!w.over) {
+        w.buf[count_at] = runs;
+    }
+}
+
+// The reports write_reports wrote, into `to` (null: read past them).
+void read_reports(Reader& r, Reports* to, int64_t when) {
+    uint32_t f = r.u32();
+    uint8_t runs = r.u8();
+    for (uint8_t i = 0; i < runs && !r.bad; i++) {
+        uint8_t len = r.u8();
+        Inputs in = read_packed(r);
+        if (r.bad) {
+            return;
+        }
+        for (uint8_t k = 0; k < len; k++, f++) {
+            if (to) to->take(f, in, when);
+        }
+    }
+}
+
+// A frame position in thousandths of a frame, and the difference of two (they wrap).
+int32_t pos_diff(uint32_t a, uint32_t b) { return int32_t(a - b); }
+
 }  // namespace
 
 // Everything about one other copy: on the host, a guest (by seat); on a guest, [0] is the host.
 struct Peer {
     bool known = false;
     Addr addr;
+    uint64_t secret = 0;  // its seat's (on a guest, peers[0]'s is this copy's own seat's)
     int64_t heard = 0;
     // connecting (host)
     std::vector<int64_t> pongs;
@@ -272,15 +425,22 @@ struct Peer {
     bool accepted = false, refused = false;
     std::vector<std::string> refusal;
     BlobOut start_out, restart_out;
+    uint32_t floor = 0;     // host: its player's input delay setting (0: Auto), the least delay its seat gets
     // the lockstep (host, about this guest)
-    InputRing rep;
-    uint32_t rep_upto = 0;  // reports for every target below this are in
+    uint32_t have[MAX_SEATS] = {};       // it has seat r's reports for every frame below have[r]
+    uint32_t sent_upto[MAX_SEATS] = {};  // how far the last FRAME to it went, by seat: more goes out at once
     SumRing dig;
     uint32_t dig_upto = 0;
     uint32_t cmp_next = 0;
-    uint32_t agr_acked = 0;  // it has every agreed frame below this
     int64_t sent = 0;
-    uint32_t sent_agreed = 0;
+    // its timing. Host: its slack for each seat's reports (us, the least in its last window, NO_SLACK: none), and
+    // the frame that window ended on. Both: how far ahead this copy is when that copy's packets come (lead_in, the
+    // least in this window, lead_in_last the last window's) and what that copy measures of this one's (lead_out),
+    // in thousandths of a frame: their difference is twice the frames that copy runs ahead.
+    int32_t slack[MAX_SEATS] = {};
+    uint32_t slack_end = 0;
+    bool slack_known = false;
+    int32_t lead_in = NO_LEAD, lead_in_last = NO_LEAD, lead_out = NO_LEAD;
     // repair (host)
     uint32_t rs_tries = 0, rs_last = 0;
     bool said_desync = false;
@@ -301,7 +461,10 @@ struct Session::State {
     bool host = false;
     int seat = 0;
     int seats = 2;
-    uint32_t delay = 2;
+    // The input delay: this copy's report at frame t is for frame t + delay. Each seat has its own, and moves it
+    // toward the one the host wants for it (want): up by repeating its last report, down by leaving out a frame's
+    // report that is the same as the last. Every seat's first `start_delay` frames are start reports.
+    uint32_t delay = 2, want = 2, start_delay = 2;
     float play_aspect = 0.0f;  // the window shape the match plays by (Session::play_aspect)
     uint8_t pmap[PORTS] = {};  // per game port: 0 none, else seat * 4 + controller + 1
     uint32_t match_gen = 0;    // restarts so far: packets of another match are dropped
@@ -310,15 +473,53 @@ struct Session::State {
     Peer peers[MAX_SEATS];
     // the lockstep
     uint32_t played = 0;       // frames played: the next is this
+    Reports reps[MAX_SEATS];   // every seat's reports, this one's own too
     InputRing agreed;
-    uint32_t agreed_upto = 0;  // every agreed frame below this is here (host: made)
-    InputRing my_rep;          // guest: own reports by target frame
-    uint32_t rep_made = 0, rep_acked = 0;
+    uint32_t agreed_upto = 0;  // every agreed frame below this is made
+    uint32_t rep_acked = 0;    // guest: the host has its reports below this
     SumRing my_dig;            // own fingerprints' sums by frame
     uint32_t dig_made = 0, dig_acked = 0;
     int64_t sent = 0;
     uint32_t sent_rep = 0, sent_dig = 0;
-    uint8_t waiting = 0;       // guest: the seats the host waits for
+    // timing: when this frame and the last were asked for (us), the frame time (measured), this copy's slack for
+    // each seat's reports (us, the least this window and the last's), the pace (us to add to frames)
+    int64_t ask_us = 0, prev_ask_us = 0;
+    uint32_t ask_t = 0;
+    int64_t period_us = 16667;
+    std::vector<int64_t> gaps;
+    int32_t win_slack[MAX_SEATS] = {}, last_slack[MAX_SEATS] = {};
+    uint32_t last_slack_end = 0;
+    bool last_slack_known = false;
+    int64_t pace_left_us = 0, pace_now_us = 0;
+    uint32_t host_pos_seen = 0;  // guest: the host's position on the newest FRAME
+    bool host_pos_known = false;
+    // host: the delay each seat should have, and the tuning of it
+    uint32_t want_delay[MAX_SEATS] = {};
+    uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
+    // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
+    // not when the frame looked), and handled on the frame's thread
+    struct Datagram {
+        std::vector<uint8_t> bytes;
+        Addr from;
+        int64_t at = 0;
+    };
+    std::mutex in_mu;
+    std::condition_variable in_cv;
+    std::deque<Datagram> inbox;
+    std::atomic<bool> in_stop{false};
+    std::thread in_thread;
+    bool in_on = false;
+    int64_t cur_at = 0;        // when the packet being handled came
+    bool cur_checked = false;  // it went through drop already (on the receiving thread)
+    // The host's relay: the receiving thread passes a guest's reports on to the other guests at once, to the
+    // addresses the frame's thread last knew (sync_relay)
+    std::mutex fwd_mu;
+    bool fwd_on = false;
+    uint32_t fwd_gen = 0;
+    bool fwd_known[MAX_SEATS] = {};
+    Addr fwd_addr[MAX_SEATS];
+    uint64_t fwd_secret[MAX_SEATS] = {};
     // the fingerprint
     std::vector<NoiseRange> noise;
     std::vector<Range> dynamic;
@@ -363,6 +564,7 @@ struct Session::State {
     FILE* lag = nullptr;  // MPNET_LAG: a line a frame, "frame asked_us played_us delay"
 
     ~State() {
+        stop_inbox();
         for (auto& line : early) {
             std::fprintf(stderr, "[netplay] %s\n", line.c_str());  // it never had a seat: the lines go to stderr
         }
@@ -435,11 +637,22 @@ struct Session::State {
         w.u32(match_gen);
     }
 
+    // The key a packet of this type to or from seat `to`'s copy carries (on a guest, `to` is 0: the host).
+    uint64_t key_for(uint8_t type, int to) const {
+        return type == HELLO || type == PONG ? cfg.key : cfg.key ^ peers[to].secret;
+    }
+
     void send(int to, const Writer& w) {
-        if (!w.over && peers[to].known) {
+        if (!w.over && peers[to].known && w.n >= KEY_AT + 8) {
+            uint8_t out[MAX_PACKET];
+            std::memcpy(out, w.buf, w.n);
+            uint64_t key = key_for(w.buf[5], to);
+            for (int i = 0; i < 8; i++) {
+                out[KEY_AT + i] = uint8_t(key >> (8 * i));
+            }
             // a punched socket is connected to its one peer, and some systems refuse sendto on it
-            if (!sock.send_to(peers[to].addr, w.buf, w.n) && handed) {
-                sock.send(w.buf, w.n);
+            if (!sock.send_to(peers[to].addr, out, w.n) && handed) {
+                sock.send(out, w.n);
             }
         }
     }
@@ -586,7 +799,8 @@ struct Session::State {
             worst = std::max(worst, peers[s].ping);
         }
         stats.ping_ms = worst;
-        delay = cfg.delay > 0 ? uint32_t(std::clamp(cfg.delay, 1, 60)) : delay_for_ping(worst);
+        first_delays();
+        delay = want = start_delay;
         make_port_map();
         // The widest window in the room: no player's picture is wider than the one the game keeps its cameras and
         // stages for, so nobody sees past a map's edge.
@@ -596,8 +810,12 @@ struct Session::State {
         }
         std::vector<uint8_t> save = game.save ? game.save() : std::vector<uint8_t>{};
         auto options = set_options(mine);
-        say("everyone is in: worst ping %u ms, input delay %u frames, play aspect %.4f, save %zu bytes", worst, delay,
-            play_aspect, save.size());
+        std::string each;
+        for (int s = 0; s < seats; s++) {
+            each += (s ? ", " : "") + std::to_string(want_delay[s]);
+        }
+        say("everyone is in: worst ping %u ms, input delay %u frames to start, then %s by seat; play aspect %.4f, "
+            "save %zu bytes", worst, start_delay, each.c_str(), play_aspect, save.size());
         for (int s = 1; s < seats; s++) {
             std::vector<uint8_t> b;
             b.push_back(uint8_t(delay));
@@ -628,6 +846,41 @@ struct Session::State {
         if (game.use_save && game.save) {
             game.use_save(save);  // the host plays on online.bin too, so its own save is untouched by the match
         }
+    }
+
+    // The least delay a seat gets: its player's input delay setting (0, Auto: one frame).
+    uint32_t floor_of(int s) const {
+        uint32_t f = s == 0 ? uint32_t(std::max(cfg.delay, 0)) : peers[s].floor;
+        return std::clamp<uint32_t>(f, 1, MAX_DELAY);
+    }
+
+    // Host: the delays to start from, from the pings (until the frames are timed). A seat's report must reach every
+    // other copy by the frame it is for: the host's goes straight to each guest (half the guest's round trip); a
+    // guest's to the host, and through it to the other guests, who may wait a frame for the host to pass it on.
+    void first_delays() {
+        period_us = game.frame_rate > 1 ? int64_t(1e6 / game.frame_rate) : 16667;
+        int64_t way[MAX_SEATS] = {};
+        for (int s = 1; s < seats; s++) {
+            way[s] = int64_t(peers[s].ping) * 500;  // us, one way
+        }
+        start_delay = 1;
+        for (int s = 0; s < seats; s++) {
+            int64_t need = 0;
+            for (int r = 1; r < seats; r++) {
+                if (r == s) continue;
+                need = std::max(need, s == 0 ? way[r] : way[s] + way[r] + period_us);
+            }
+            if (s != 0 && seats == 2) need = way[s];
+            uint32_t d = uint32_t((need + SLACK_MARGIN_US + period_us - 1) / period_us);
+            want_delay[s] = std::clamp(std::max(d, floor_of(s)), 1u, MAX_DELAY);
+            start_delay = std::max(start_delay, want_delay[s]);
+        }
+    }
+
+    uint32_t max_delay() const {
+        uint32_t m = delay;
+        for (int s = 0; s < seats; s++) m = std::max(m, want_delay[s]);
+        return m;
     }
 
     void make_port_map() {
@@ -700,6 +953,7 @@ struct Session::State {
                 } else if (stage == 1) {
                     head(w, JOIN);
                     w.u32(ping);
+                    w.u8(uint8_t(std::clamp<int>(cfg.delay, 0, int(MAX_DELAY))));  // its least delay
                     w.u32(aspect_bits(game.window_aspect ? game.window_aspect() : 0.0f));
                     send(0, w);
                 }
@@ -724,7 +978,9 @@ struct Session::State {
         }
         // START: delay, seats, seat, ports, play aspect, options, save
         Reader r(start_in.data.data(), start_in.data.size());
-        delay = r.u8();
+        start_delay = r.u8();
+        delay = want = start_delay;
+        period_us = game.frame_rate > 1 ? int64_t(1e6 / game.frame_rate) : 16667;
         seats = r.u8();
         seat = r.u8();
         for (int p = 0; p < PORTS; p++) {
@@ -739,15 +995,19 @@ struct Session::State {
         }
         uint32_t n = r.u32();
         const uint8_t* save = r.take(n);
-        if (r.bad || delay < 1 || delay > 60 || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats ||
-            (aspect != 0 && play_aspect == 0.0f)) {
+        bool ports_ok = true;
+        for (int p = 0; p < PORTS; p++) {
+            ports_ok = ports_ok && (pmap[p] == 0 || (pmap[p] - 1) / 4 < seats);  // a seat in the match
+        }
+        if (r.bad || delay < 1 || delay > MAX_DELAY || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats ||
+            !ports_ok || (aspect != 0 && play_aspect == 0.0f)) {
             error = "the host's start makes no sense";
             say("%s", error.c_str());
             return false;
         }
         stats.ping_ms = ping;
-        say("in: seat %d of %d, input delay %u frames, play aspect %.4f, %zu host options, save %u bytes", seat, seats,
-            delay, play_aspect, options.size(), n);
+        say("in: seat %d of %d, input delay %u frames to start, play aspect %.4f, %zu host options, save %u bytes",
+            seat, seats, delay, play_aspect, options.size(), n);
         if (game.apply_options && !options.empty()) {
             game.apply_options(options);
         }
@@ -762,6 +1022,7 @@ struct Session::State {
     void begin_match() {
         started = true;
         reset_lockstep();
+        start_inbox();
         if (!cfg.lag_log.empty() && !lag) {
             lag = std::fopen(cfg.lag_log.c_str(), "w");
             if (lag) {
@@ -777,7 +1038,7 @@ struct Session::State {
                 w.u32(2);
                 w.u32(uint32_t(seat));
                 w.u32(uint32_t(seats));
-                w.u32(delay);
+                w.u32(start_delay);
                 w.u32(aspect_bits(play_aspect));  // since version 2
                 w.text(game.id);
                 std::fwrite(w.buf, 1, w.n, rec);
@@ -794,19 +1055,37 @@ struct Session::State {
         played = 0;
         agreed.clear();
         agreed_upto = 0;
-        my_rep.clear();
-        rep_made = rep_acked = delay;  // targets below the delay have no reports
+        // every seat's first start_delay frames are start reports: every fact set, no pads (frames the same
+        // everywhere before anyone's first report)
+        Inputs start;
+        start.facts = 0xFFFFFFFFu;
+        int64_t now = now_us();
+        for (Reports& r : reps) {
+            r.reset(start_delay, start, now);
+        }
+        delay = want = start_delay;
+        rep_acked = start_delay;
         my_dig.clear();
         dig_made = dig_acked = 0;
         sent_rep = sent_dig = 0;
+        ask_us = prev_ask_us = 0;
+        gaps.clear();
+        last_slack_known = false;
+        std::fill(std::begin(win_slack), std::end(win_slack), NO_SLACK);
+        pace_left_us = pace_now_us = 0;
+        host_pos_known = false;
+        for (int s = 0; s < MAX_SEATS; s++) {
+            changed_at[s] = 0;
+            ok_windows[s] = 0;
+        }
         for (Peer& p : peers) {
-            p.rep.clear();
-            p.rep_upto = delay;
+            std::fill(std::begin(p.have), std::end(p.have), start_delay);
+            std::fill(std::begin(p.sent_upto), std::end(p.sent_upto), start_delay);
+            p.slack_known = false;
+            p.lead_in = p.lead_in_last = p.lead_out = NO_LEAD;
             p.dig.clear();
             p.dig_upto = 0;
             p.cmp_next = 0;
-            p.agr_acked = 0;
-            p.sent_agreed = 0;
             p.rs_tries = 0;
             p.rs_last = 0;
             p.said_desync = false;
@@ -822,17 +1101,150 @@ struct Session::State {
     }
 
     // ---- receiving ----
+    // From the match's start on, a thread takes the packets off the socket and stamps when each came.
+    void start_inbox() {
+        if (in_on || !sock.is_open()) {
+            return;
+        }
+        in_on = true;
+        in_stop = false;
+        in_thread = std::thread([this] {
+            uint8_t buf[MAX_PACKET + 64];
+            while (!in_stop.load()) {
+                Addr from;
+                int n = sock.recv_from(buf, sizeof buf, from, 20);
+                if (n > 0) {
+                    int64_t at = now_us();
+                    if (drop && drop(sock, buf, size_t(n))) {
+                        continue;
+                    }
+                    Reader head(buf, size_t(n));
+                    if (head.u32() != MAGIC || head.u8() != VERSION) {
+                        continue;  // not the match's: nothing to keep it for
+                    }
+                    if (host) {
+                        relay(buf, size_t(n), from);
+                    }
+                    Datagram d{std::vector<uint8_t>(buf, buf + n), from, at};
+                    {
+                        std::lock_guard<std::mutex> lock(in_mu);
+                        if (inbox.size() >= MAX_INBOX) {
+                            continue;  // the frame's thread is stopped (a game that hangs); a flood can't grow it
+                        }
+                        inbox.push_back(std::move(d));
+                    }
+                    in_cv.notify_one();
+                } else if (n < 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+        });
+    }
+
+    void stop_inbox() {
+        if (in_on) {
+            in_stop = true;
+            in_thread.join();
+            in_on = false;
+        }
+    }
+
+    // The host's relay, on the receiving thread: a guest's INPUT of this match, from the address the seat plays from,
+    // has its reports (the list INPUT starts with) passed on to every other guest as a RELAY, at once. The frame's
+    // thread handles the INPUT as ever (and FRAME carries the reports again).
+    void relay(const uint8_t* data, size_t size, const Addr& from) {
+        Reader r(data, size);
+        if (r.u32() != MAGIC || r.u8() != VERSION || r.u8() != INPUT) {
+            return;
+        }
+        int s = r.u8();
+        r.u8();
+        uint64_t key = r.u64();
+        uint32_t gen = r.u32();
+        size_t list_at = r.at;
+        read_reports(r, nullptr, 0);
+        if (r.bad || s < 1 || s >= MAX_SEATS) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        if (!fwd_on || gen != fwd_gen || !fwd_known[s] || fwd_addr[s] != from || key != (cfg.key ^ fwd_secret[s])) {
+            return;
+        }
+        Writer w;
+        w.u32(MAGIC);
+        w.u8(VERSION);
+        w.u8(RELAY);
+        w.u8(0);
+        w.u8(0);
+        w.u64(cfg.key);
+        w.u32(gen);
+        w.u8(uint8_t(s));
+        w.bytes(data + list_at, r.at - list_at);
+        if (w.over) {
+            return;
+        }
+        for (int k = 1; k < MAX_SEATS; k++) {
+            if (k != s && fwd_known[k]) {
+                uint64_t to_key = cfg.key ^ fwd_secret[k];  // the seat it goes to's
+                for (int i = 0; i < 8; i++) {
+                    w.buf[KEY_AT + i] = uint8_t(to_key >> (8 * i));
+                }
+                sock.send_to(fwd_addr[k], w.buf, w.n);
+            }
+        }
+    }
+
+    // The frame's thread tells the relay where the guests are now.
+    void sync_relay() {
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        fwd_on = started && !ended && seats > 2;
+        fwd_gen = match_gen;
+        for (int s = 0; s < MAX_SEATS; s++) {
+            fwd_known[s] = s > 0 && s < seats && peers[s].known;
+            if (fwd_known[s]) {
+                fwd_addr[s] = peers[s].addr;
+                fwd_secret[s] = peers[s].secret;
+            }
+        }
+    }
+
+    // Waits up to ms for a packet (handling it and any others at once).
     void sock_wait(int ms) {
-        // (recv_from with a timeout waits for one; it is put back by handling it at once)
+        if (in_on) {
+            {
+                std::unique_lock<std::mutex> lock(in_mu);
+                in_cv.wait_for(lock, std::chrono::milliseconds(ms), [&] { return !inbox.empty(); });
+            }
+            receive();
+            return;
+        }
         uint8_t buf[MAX_PACKET + 64];
         Addr from;
         int n = sock.recv_from(buf, sizeof buf, from, ms);
         if (n > 0) {
+            cur_at = now_us();
             handle(buf, size_t(n), from);
         }
     }
 
     void receive() {
+        if (in_on) {
+            std::deque<Datagram> got;
+            {
+                std::lock_guard<std::mutex> lock(in_mu);
+                got.swap(inbox);
+            }
+            for (Datagram& d : got) {
+                cur_at = d.at;
+                cur_checked = true;
+                handle(d.bytes.data(), d.bytes.size(), d.from);
+            }
+            cur_checked = false;
+            if (host) {
+                sync_relay();
+            }
+            return;
+        }
         uint8_t buf[MAX_PACKET + 64];
         for (int k = 0; k < 1000; k++) {
             Addr from;
@@ -840,12 +1252,30 @@ struct Session::State {
             if (n <= 0) {
                 break;
             }
+            cur_at = now_us();
             handle(buf, size_t(n), from);
         }
     }
 
+    // This copy's frame position at time `at` (us), in thousandths of a frame: the frame asked for last, and how far
+    // into its frame time; a frame that waits stays just short of the next.
+    uint32_t pos_at(int64_t at) const {
+        int64_t base = int64_t(ask_t) * 1000, since = at - ask_us;
+        if (at < ask_us && prev_ask_us) {
+            base -= 1000;
+            since = at - prev_ask_us;
+        }
+        int64_t part = period_us > 0 ? since * 1000 / period_us : 0;
+        return uint32_t(base + std::clamp<int64_t>(part, 0, 999));
+    }
+
+    // A packet's lead: how far ahead this copy was when it came of where the sender was when it left.
+    static void take_lead(Peer& p, int32_t lead) {
+        p.lead_in = p.lead_in == NO_LEAD ? lead : std::min(p.lead_in, lead);
+    }
+
     void handle(const uint8_t* data, size_t size, Addr from) {
-        if (drop && drop(sock, data, size)) {
+        if (!cur_checked && drop && drop(sock, data, size)) {
             return;
         }
         Reader r(data, size);
@@ -857,7 +1287,20 @@ struct Session::State {
         r.u8();
         uint64_t key = r.u64();
         uint32_t gen = r.u32();
-        if (r.bad || key != cfg.key) {
+        if (r.bad) {
+            return;
+        }
+        // HELLO and PONG carry the room's key; the rest the room's key and the seat's secret (the head's comment). A
+        // HELLO goes only to the host and a PONG only to a guest: the other way, one with the room's key alone would pass
+        // as a seat's packet, and move that seat (or the host) to its sender's address.
+        if (type == (host ? PONG : HELLO)) {
+            return;
+        }
+        int of = host ? from_seat : 0;
+        bool open = type == HELLO || type == PONG;
+        if (open ? key != cfg.key
+                 : of < 0 || of >= MAX_SEATS || !peers[of].known || !peers[of].secret ||
+                       key != key_for(type, of)) {
             return;
         }
         if (host) {
@@ -874,7 +1317,13 @@ struct Session::State {
                 return s;
             }
         }
-        auto free = [&](int s) { return !peers[s].known || peers[s].refused; };
+        // a seat the room gave to an address is that address's alone; an address with a seat of its own gets no other
+        for (int s = 1; s < seats; s++) {
+            if (cfg.seat_addr[s].ip && cfg.seat_addr[s] == from) {
+                return s;
+            }
+        }
+        auto free = [&](int s) { return !cfg.seat_addr[s].ip && (!peers[s].known || peers[s].refused); };
         if (want >= 1 && want < seats && free(want)) {
             return want;
         }
@@ -902,6 +1351,11 @@ struct Session::State {
                 p = Peer{};
                 p.known = true;
                 p.addr = from;
+                while (!p.secret) {
+                    uint8_t b[8];
+                    random_bytes(b, sizeof b);
+                    std::memcpy(&p.secret, b, sizeof b);
+                }
                 say("player at %s takes seat %d", to_string(from).c_str(), got);
             }
             p.heard = now;
@@ -910,6 +1364,7 @@ struct Session::State {
             w.u32(t);
             w.u8(uint8_t(got));
             w.u8(uint8_t(seats));
+            w.u64(p.secret);  // to this address alone: from now on its packets carry it
             send(got, w);
             return;
         }
@@ -918,7 +1373,7 @@ struct Session::State {
         }
         Peer& p = peers[s];
         if (p.addr != from) {
-            // A router can give a player a new port in the middle of a match: its packets carry its seat and the key.
+            // A router can give a player a new port in the middle of a match: its packets carry its seat's secret.
             say("seat %d now at %s (was %s)", s, to_string(from).c_str(), to_string(p.addr).c_str());
             p.addr = from;
         }
@@ -949,11 +1404,13 @@ struct Session::State {
             }
             case JOIN: {
                 uint32_t ping = r.u32();
+                uint8_t floor = r.u8();
                 uint32_t aspect = r.u32();
                 if (r.bad || started) {
                     break;
                 }
                 p.ping = ping;
+                p.floor = floor;
                 p.ping_known = true;
                 p.aspect = aspect_of(aspect);
                 if (p.set_in.complete && !p.accepted && !p.refused) {
@@ -1015,18 +1472,14 @@ struct Session::State {
 
     void host_input(Reader& r, int s) {
         Peer& p = peers[s];
-        uint32_t agr_have = r.u32();
-        uint32_t first = r.u32();
-        uint8_t n = r.u8();
-        for (uint32_t i = 0; i < n && !r.bad; i++) {
-            Inputs in = read_inputs(r);
-            uint32_t f = first + i;
-            if (!r.bad && f >= p.rep_upto && f < p.rep_upto + RING) {
-                p.rep.put(f, in);
+        read_reports(r, &reps[s], cur_at);  // first: the relay passes this part on as it is
+        uint8_t nhave = r.u8();
+        for (uint8_t i = 0; i < nhave && !r.bad; i++) {
+            uint8_t of = r.u8();
+            uint32_t have = r.u32();
+            if (!r.bad && of < seats && of != s) {
+                p.have[of] = std::max(p.have[of], std::min(have, reps[of].upto));
             }
-        }
-        while (p.rep.has(p.rep_upto)) {
-            p.rep_upto++;
         }
         uint32_t dfirst = r.u32();
         uint8_t dn = r.u8();
@@ -1044,10 +1497,24 @@ struct Session::State {
         uint8_t rs_ok = r.u8();
         uint32_t rs_bytes = r.u32();
         uint32_t rs_missed = r.u32();
+        uint32_t their_pos = r.u32();
+        int32_t lead_out = int32_t(r.u32());
+        uint32_t slack_end = r.u32();
+        uint8_t slack_known = r.u8();
+        int32_t slack[MAX_SEATS];
+        for (int k = 0; k < seats; k++) {
+            slack[k] = int32_t(r.u32());
+        }
         if (r.bad) {
             return;
         }
-        p.agr_acked = std::max(p.agr_acked, std::min(agr_have, agreed_upto));
+        take_lead(p, pos_diff(pos_at(cur_at), their_pos));
+        p.lead_out = lead_out;
+        if (slack_known && (!p.slack_known || int32_t(slack_end - p.slack_end) > 0)) {
+            p.slack_known = true;
+            p.slack_end = slack_end;
+            std::copy(slack, slack + seats, p.slack);
+        }
         if (rs_seat == s && rs_done == rs_seq && rs_seq) {
             stats.repair_bytes += rs_bytes;
             if (rs_ok) {
@@ -1076,24 +1543,32 @@ struct Session::State {
             return;
         }
         Peer& h = peers[0];
+        if (type == PONG) {
+            // the room's key only: believed from the address it asked alone, and it moves nothing
+            uint32_t t = r.u32();
+            uint8_t got = r.u8();
+            uint8_t n = r.u8();
+            uint64_t secret = r.u64();
+            if (r.bad || started || from != h.addr || got < 1 || got >= MAX_SEATS || n < 2 || n > MAX_SEATS ||
+                got >= n || !secret) {
+                return;
+            }
+            h.heard = now_ms();
+            seat = got;
+            seats = n;
+            h.secret = secret;
+            if (h.pongs.size() < size_t(HS_SAMPLES)) {
+                h.pongs.push_back(std::max<int64_t>(0, int64_t(uint32_t(now_ms()) - t)));
+            }
+            return;
+        }
         if (from != h.addr) {
+            // the host's router gave it a new port: its packets carry this seat's secret
             say("the host is now at %s (was %s)", to_string(from).c_str(), to_string(h.addr).c_str());
             h.addr = from;
         }
         h.heard = now_ms();
         switch (type) {
-            case PONG: {
-                uint32_t t = r.u32();
-                uint8_t got = r.u8();
-                uint8_t n = r.u8();
-                if (r.bad || started || got < 1 || got >= MAX_SEATS) {
-                    break;
-                }
-                seat = got;
-                seats = n;
-                h.pongs.push_back(std::max<int64_t>(0, int64_t(uint32_t(now_ms()) - t)));
-                break;
-            }
             case VERDICT: {
                 uint8_t ok = r.u8();
                 if (r.bad || started) {
@@ -1162,6 +1637,14 @@ struct Session::State {
                     guest_frame(r);
                 }
                 break;
+            case RELAY:
+                if (gen == match_gen && started) {
+                    uint8_t of = r.u8();
+                    if (!r.bad && of > 0 && of < seats && of != seat) {
+                        read_reports(r, &reps[of], cur_at);
+                    }
+                }
+                break;
             case RSYNC:
                 if (gen == match_gen && started) {
                     guest_rsync(r);
@@ -1179,30 +1662,32 @@ struct Session::State {
     }
 
     void guest_frame(Reader& r) {
+        Peer& h = peers[0];
         uint32_t rep_have = r.u32();
         uint32_t dig_have = r.u32();
-        uint32_t first = r.u32();
-        uint8_t n = r.u8();
-        for (uint32_t i = 0; i < n && !r.bad; i++) {
-            Inputs in = read_inputs(r);
-            uint32_t f = first + i;
-            if (!r.bad && f >= agreed_upto && f < agreed_upto + RING) {
-                agreed.put(f, in);
-            }
-        }
-        while (agreed.has(agreed_upto)) {
-            agreed_upto++;
-        }
+        uint8_t want_now = r.u8();
+        uint32_t their_pos = r.u32();
+        int32_t lead_out = int32_t(r.u32());
         uint32_t dump = r.u32();
         uint32_t seq = r.u32(), rs_at_frame = r.u32();
         uint8_t ended_code = r.u8();
-        uint8_t wait_mask = r.u8();
+        uint8_t lists = r.u8();
+        for (uint8_t i = 0; i < lists && !r.bad; i++) {
+            uint8_t of = r.u8();
+            read_reports(r, of < seats && of != seat ? &reps[of] : nullptr, cur_at);
+        }
         if (r.bad) {
             return;
         }
-        rep_acked = std::max(rep_acked, std::min(rep_have, rep_made));
+        rep_acked = std::max(rep_acked, std::min(rep_have, reps[seat].upto));
         dig_acked = std::max(dig_acked, std::min(dig_have, dig_made));
-        waiting = wait_mask;
+        if (!host_pos_known || pos_diff(their_pos, host_pos_seen) >= 0) {
+            host_pos_known = true;  // the newest FRAME says the delay and the lead (one reordered could be older)
+            host_pos_seen = their_pos;
+            want = std::clamp<uint32_t>(want_now, 1, MAX_DELAY);
+            h.lead_out = lead_out;
+        }
+        take_lead(h, pos_diff(pos_at(cur_at), their_pos));
         if (dump && !dump_req) {
             dump_req = dump;
         }
@@ -1222,59 +1707,35 @@ struct Session::State {
     }
 
     // ---- the lockstep ----
-    Inputs start_frame() const {
-        Inputs a;
-        a.facts = 0xFFFFFFFFu;
-        for (int p = 0; p < PORTS; p++) {
-            a.err[p] = pmap[p] ? 0 : NO_CONTROLLER;
-        }
-        return a;
-    }
-
-    // Host: every agreed frame whose reports are all in.
+    // Every copy: each frame whose reports are all in, made the same way everywhere: pads by the port map, facts
+    // OR'd. (The start reports make the frames before anyone's first report: every fact set, no pads.)
     void make_frames() {
-        while (true) {
+        while (agreed_upto < played + RING / 2) {
             uint32_t f = agreed_upto;
-            Inputs a;
-            if (f < delay) {
-                a = start_frame();
-            } else {
-                bool all = true;
-                for (int s = 0; s < seats; s++) {
-                    all = all && peers[s].rep_upto > f;
-                }
-                if (!all) {
+            for (int s = 0; s < seats; s++) {
+                if (reps[s].upto <= f) {
                     return;
                 }
-                for (int s = 0; s < seats; s++) {
-                    a.facts |= peers[s].rep.get(f).facts;
+            }
+            Inputs a;
+            for (int s = 0; s < seats; s++) {
+                a.facts |= reps[s].get(f).facts;
+            }
+            for (int p = 0; p < PORTS; p++) {
+                if (!pmap[p]) {
+                    a.err[p] = NO_CONTROLLER;
+                    continue;
                 }
-                for (int p = 0; p < PORTS; p++) {
-                    if (!pmap[p]) {
-                        a.err[p] = NO_CONTROLLER;
-                        continue;
-                    }
-                    const Inputs& from = peers[(pmap[p] - 1) / 4].rep.get(f);
-                    int c = (pmap[p] - 1) % 4;
-                    for (int k = 0; k < READS; k++) {
-                        a.pads[p][k] = from.pads[c][k];
-                    }
-                    a.err[p] = from.err[c];
+                const Inputs& from = reps[(pmap[p] - 1) / 4].get(f);
+                int c = (pmap[p] - 1) % 4;
+                for (int k = 0; k < READS; k++) {
+                    a.pads[p][k] = from.pads[c][k];
                 }
+                a.err[p] = from.err[c];
             }
             agreed.put(f, a);
             agreed_upto = f + 1;
         }
-    }
-
-    uint8_t host_waiting_for() const {
-        uint8_t m = 0;
-        for (int s = 0; s < seats; s++) {
-            if (peers[s].rep_upto <= agreed_upto && agreed_upto >= delay) {
-                m |= uint8_t(1u << s);
-            }
-        }
-        return m;
     }
 
     // Host: each guest's fingerprints against its own, frame by frame.
@@ -1324,8 +1785,8 @@ struct Session::State {
         stats.repairs++;
         rs_seq++;
         rs_seat = s;
-        // a frame the guest can't have played yet: it has at most the agreed frames made so far
-        rs_at = agreed_upto + std::min<uint32_t>(2 * delay + 6, 120) + 15;
+        // a frame the guest can't have played yet: it can be at most a delay past the frames made here
+        rs_at = agreed_upto + std::min<uint32_t>(2 * max_delay() + 6, 120) + 15;
         p.rs_last = rs_at;
         rs_have = false;
         rs_ndiff = -1;
@@ -1377,52 +1838,62 @@ struct Session::State {
 
     void send_due(bool force) {
         int64_t now = now_ms();
+        uint32_t pos = pos_at(now_us());
         if (host) {
-            uint8_t wait_mask = host_waiting_for();
             for (int s = 1; s < seats; s++) {
                 Peer& p = peers[s];
                 send_blob(s, p.restart_out, now);
-                bool fresh = agreed_upto > p.sent_agreed;
+                // a report made here or come from another guest goes on at once
+                bool fresh = false;
+                for (int r = 0; r < seats; r++) {
+                    fresh = fresh || (r != s && reps[r].upto > p.sent_upto[r]);
+                }
                 if (!fresh && !force && now - p.sent < RESEND_MS) {
                     continue;
                 }
                 p.sent = now;
-                p.sent_agreed = agreed_upto;
                 Writer w;
                 head(w, FRAME);
-                w.u32(p.rep_upto);
+                w.u32(reps[s].upto);
                 w.u32(p.dig_upto);
-                uint32_t first = std::max(p.agr_acked, agreed_upto > RING ? agreed_upto - RING : 0);
-                uint32_t n = std::min<uint32_t>(agreed_upto - first, AGREED_PER_PKT);
-                w.u32(first);
-                w.u8(uint8_t(n));
-                for (uint32_t i = 0; i < n; i++) {
-                    write_inputs(w, agreed.get(first + i));
-                }
+                w.u8(uint8_t(want_delay[s]));
+                w.u32(pos);
+                w.u32(uint32_t(p.lead_in_last));
                 w.u32(dump_req);
                 bool rs_for = rs_seat == s;
                 w.u32(rs_for ? rs_seq : 0);
                 w.u32(rs_for ? rs_at : 0);
-                w.u8(uint8_t(ended ? end_code : END_NONE));
-                w.u8(wait_mask);
+                w.u8(uint8_t(ended ? end_code : uint32_t(END_NONE)));
+                // every other seat's reports it hasn't got, each list a fair share of the room left
+                int lists = 0;
+                for (int r = 0; r < seats; r++) {
+                    lists += r != s && reps[r].upto > p.have[r];
+                }
+                w.u8(uint8_t(lists));
+                for (int r = 0; r < seats && lists > 0; r++) {
+                    if (r == s || reps[r].upto <= p.have[r]) continue;
+                    uint32_t first = std::max(p.have[r], reps[r].upto > RING ? reps[r].upto - RING + 1 : 0);
+                    w.u8(uint8_t(r));
+                    write_reports(w, reps[r], first, reps[r].upto, w.room() / size_t(lists--));
+                    p.sent_upto[r] = reps[r].upto;
+                }
                 send(s, w);
             }
         } else {
-            bool fresh = rep_made > sent_rep || dig_made > sent_dig;
+            Reports& mine = reps[seat];
+            bool fresh = mine.upto > sent_rep || dig_made > sent_dig;
             if (!fresh && !force && now - sent < RESEND_MS) {
                 return;
             }
             sent = now;
-            sent_rep = rep_made;
+            sent_rep = mine.upto;
             sent_dig = dig_made;
-            Writer w;
-            head(w, INPUT);
-            w.u32(agreed_upto);
-            uint32_t n = std::min<uint32_t>(rep_made - rep_acked, REPS_PER_PKT);
-            w.u32(rep_acked);
-            w.u8(uint8_t(n));
-            for (uint32_t i = 0; i < n; i++) {
-                write_inputs(w, my_rep.get(rep_acked + i));
+            Writer w;  // after the reports (they go first: the host's relay passes them on as they are)
+            w.u8(uint8_t(seats - 1));
+            for (int r = 0; r < seats; r++) {
+                if (r == seat) continue;
+                w.u8(uint8_t(r));
+                w.u32(reps[r].upto);
             }
             uint32_t dn = std::min<uint32_t>(dig_made - dig_acked, DIGS_PER_PKT);
             w.u32(dig_acked);
@@ -1434,14 +1905,26 @@ struct Session::State {
             w.u8(uint8_t(g_rs_ok));
             w.u32(g_rs_bytes);
             w.u32(g_rs_missed);
-            send(0, w);
+            w.u32(pos);
+            w.u32(uint32_t(peers[0].lead_in_last));
+            w.u32(last_slack_end);
+            w.u8(last_slack_known ? 1 : 0);
+            for (int r = 0; r < seats; r++) {
+                w.u32(uint32_t(last_slack[r]));
+            }
+            uint32_t first = std::max(rep_acked, mine.upto > RING ? mine.upto - RING + 1 : 0);
+            Writer pkt;
+            head(pkt, INPUT);
+            write_reports(pkt, mine, first, mine.upto, pkt.room() > w.n ? pkt.room() - w.n : 0);
+            pkt.bytes(w.buf, w.n);
+            send(0, pkt);
         }
     }
 
     void pump(bool force) {
         receive();
+        make_frames();
         if (host) {
-            make_frames();
             host_compare();
         }
         send_due(force);
@@ -1792,6 +2275,128 @@ struct Session::State {
         return Result::Restarted;
     }
 
+    // ---- the delay and the pace ----
+
+    // This copy's report at frame t, for frame t + delay, the delay moved toward the one wanted on the way: up at
+    // once (the frames between get the last report again: a pad held a frame longer), down a frame at a time, on a
+    // frame whose report is the same as the last (left out, it loses nothing).
+    void report(uint32_t t, const Inputs& local) {
+        Reports& me = reps[seat];
+        uint32_t goal = host ? want_delay[0] : want;
+        int64_t now = now_us();
+        if (goal > delay) {
+            Inputs last = me.get(me.upto - 1);
+            while (me.upto < t + goal) {
+                me.take(me.upto, last, now);
+            }
+            delay = goal;
+        }
+        if (goal < delay && me.upto > t + 1 && local == me.get(me.upto - 1)) {
+            delay--;
+            return;
+        }
+        me.take(t + delay, local, now);
+    }
+
+    // Once a window: the slack and the frame time summed up; the host moves the delays; every copy its pace.
+    void end_window(uint32_t t) {
+        for (int r = 0; r < MAX_SEATS; r++) {
+            last_slack[r] = r == seat ? NO_SLACK : win_slack[r];
+            win_slack[r] = NO_SLACK;
+        }
+        last_slack_end = t;
+        last_slack_known = true;
+        if (gaps.size() >= WINDOW / 2) {
+            std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+            period_us = std::clamp<int64_t>(gaps[gaps.size() / 2], 2000, 200000);
+        }
+        gaps.clear();
+        for (int s = 0; s < (host ? seats : 1); s++) {
+            if (host && s == 0) continue;
+            peers[s].lead_in_last = peers[s].lead_in;
+            peers[s].lead_in = NO_LEAD;
+        }
+        if (host) {
+            tune(t);
+        }
+        pace();
+    }
+
+    // Host: each seat's delay, from its reports' slack at every other copy (the least): a report that came after
+    // its frame was asked for (a wait) raises the delay at once, by as many frames as it was late (half the delay
+    // again at most: a long drop is no reason for a long delay after it); a delay with more than a frame to spare
+    // everywhere for LOWER_AFTER windows comes down by the whole frames it had to spare. Only windows that start
+    // after the last change took hold count. A copy that runs ahead of the seat (by its lead, the pace's business)
+    // asks that much early: that much of a short slack is the pace's to mend, not the delay's (else a copy that
+    // can't keep up would drive the others' delays up for nothing).
+    void tune(uint32_t t) {
+        int64_t P = std::max<int64_t>(period_us, 1);
+        uint32_t settle = 3 * max_delay() + WINDOW / 2;
+        int64_t ahead[MAX_SEATS] = {};  // us each copy runs ahead of the host
+        for (int s = 1; s < seats; s++) {
+            const Peer& p = peers[s];
+            if (p.lead_in_last != NO_LEAD && p.lead_out != NO_LEAD) {
+                ahead[s] = (int64_t(p.lead_out) - p.lead_in_last) / 2 * P / 1000;
+            }
+        }
+        for (int r = 0; r < seats; r++) {
+            int64_t m = INT64_MAX;
+            bool all = true;
+            for (int c = 0; c < seats; c++) {
+                if (c == r) continue;
+                bool known = c == 0 ? last_slack_known : peers[c].slack_known;
+                uint32_t end = c == 0 ? last_slack_end : peers[c].slack_end;
+                int32_t v = c == 0 ? last_slack[r] : peers[c].slack[r];
+                bool fresh = int32_t(end + 1 - WINDOW - (changed_at[r] + settle)) >= 0;
+                if (!known || v == NO_SLACK || !fresh) {
+                    all = false;
+                    continue;
+                }
+                m = std::min<int64_t>(m, v + std::max<int64_t>(0, ahead[c] - ahead[r]));
+            }
+            if (m == INT64_MAX) {
+                continue;
+            }
+            uint32_t cur = want_delay[r], next = cur;
+            if (m < 0) {
+                uint32_t late = uint32_t(std::min<int64_t>((-m + SLACK_MARGIN_US + P - 1) / P, MAX_DELAY));
+                next = cur + std::min(late, std::max(2u, cur / 2));
+            } else if (all && m > P + SLACK_MARGIN_US) {
+                ok_least[r] = ok_windows[r] ? std::min(ok_least[r], m) : m;
+                if (++ok_windows[r] >= LOWER_AFTER) {
+                    uint32_t spare = uint32_t(std::min<int64_t>((ok_least[r] - SLACK_MARGIN_US) / P, MAX_DELAY));
+                    next = cur > spare ? cur - spare : 1;
+                }
+            } else {
+                ok_windows[r] = 0;
+            }
+            next = std::clamp(std::max(next, floor_of(r)), 1u, MAX_DELAY);
+            if (next != cur) {
+                say("frame %u: seat %d's input delay %u -> %u (its reports' least slack %.1f ms, a frame %.1f ms)", t,
+                    r, cur, next, m / 1000.0, P / 1000.0);
+                want_delay[r] = next;
+                changed_at[r] = t;
+                ok_windows[r] = 0;
+            }
+        }
+    }
+
+    // The pace: a copy that runs ahead of the others (on a guest: of the host; on the host: of every guest) adds a
+    // little to each frame (frame() hands out a tenth of a frame at most) until it is back in line. Ahead by x is
+    // seen as packets from the others coming x frames later here than its own come there.
+    void pace() {
+        int32_t ahead = INT32_MAX;
+        for (int s = 0; s < (host ? seats : 1); s++) {
+            if (host && s == 0) continue;
+            const Peer& p = peers[s];
+            if (p.lead_in_last == NO_LEAD || p.lead_out == NO_LEAD) {
+                return;
+            }
+            ahead = std::min(ahead, int32_t((int64_t(p.lead_in_last) - p.lead_out) / 2));
+        }
+        pace_left_us = ahead > 100 && ahead != INT32_MAX ? int64_t(ahead) * period_us / 1000 : 0;
+    }
+
     // ---- one frame ----
     void fingerprint(uint8_t* mem, uint32_t t) {
         if (t == cfg.break_at && match_gen == 0 && cfg.break_offset + 4 <= game.rdram_size) {
@@ -1848,16 +2453,16 @@ struct Session::State {
         if (!host && g_rs_at && t == g_rs_at) {
             guest_repair();
         }
-        // this copy's report, for frame t + delay
-        uint32_t target = t + delay;
-        if (host) {
-            peers[0].rep.put(target, local);
-            peers[0].rep_upto = target + 1;
-        } else {
-            my_rep.put(target, local);
-            rep_made = target + 1;
+        if (ask_us) {
+            gaps.push_back(asked - ask_us);
         }
-        // wait for frame t
+        prev_ask_us = ask_us;
+        ask_us = asked;
+        ask_t = t;
+        report(t, local);
+        pace_now_us = std::min(pace_left_us, period_us / 10);  // a tenth of a frame at most
+        pace_left_us -= pace_now_us;
+        // wait for frame t, in short steps (a packet wakes it at once)
         int64_t t0 = now_ms(), last_hold = 0;
         bool holding = false;
         pump(false);
@@ -1872,7 +2477,7 @@ struct Session::State {
                 end_match(END_TIMEOUT, host ? "A player stopped answering" : "The host stopped answering");
                 break;
             }
-            sock_wait(2);
+            sock_wait(WAIT_STEP_MS);
             pump(false);
         }
         if (holding) {
@@ -1887,6 +2492,16 @@ struct Session::State {
             return Result::Ended;
         }
         out = agreed.get(t);
+        // the slack each seat's report for t had here: how long before this frame asked for it it came
+        for (int r = 0; r < seats; r++) {
+            if (r != seat && reps[r].has(t)) {
+                int64_t s = std::clamp<int64_t>(asked - reps[r].at[t % RING], -1000000000, 1000000000);
+                win_slack[r] = std::min<int32_t>(win_slack[r], int32_t(s));
+            }
+        }
+        if (t % WINDOW == WINDOW - 1) {
+            end_window(t);
+        }
         if (rec) {
             Writer w;
             w.u32(t);
@@ -2039,6 +2654,7 @@ void Session::leave() {
 int Session::seat() const { return s_->seat; }
 int Session::seats() const { return s_->seats; }
 int Session::delay() const { return int(s_->delay); }
+int Session::pace_us() const { return int(s_->pace_now_us); }
 float Session::play_aspect() const { return s_->play_aspect; }
 uint32_t Session::frame_number() const { return s_->played; }
 const std::string& Session::error() const { return s_->error; }

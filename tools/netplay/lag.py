@@ -73,6 +73,7 @@ def measure(logs, fps=60.0, upto=None):
     period = 1000.0 / fps
     delays = [v[2] for c in copies for v in c.values()]
     out['delay_frames'] = max(delays)
+    out['delay'] = {'min': min(delays), 'p50': _pct(delays, 50), 'max': max(delays)}
     worst_rate, longest, stalled = 0.0, 0.0, 0
     for c in copies:
         late = [g - period for g in _gaps(c) if g - period > STALL_MS]

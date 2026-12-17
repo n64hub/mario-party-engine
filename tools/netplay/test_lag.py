@@ -73,5 +73,60 @@ class LagTest(unittest.TestCase):
         self.assertIn('error', m)
 
 
+class TestBusyMachine(unittest.TestCase):
+    """emu.py plays a run again only when its lag alone failed on a busy machine: a hitch that comes back every try,
+    or on a quiet machine, still fails."""
+
+    def judge(self, tries):
+        import emu
+        played = []
+
+        def fake_run(emu_path, out_root, limits=None, **p):
+            t = tries[len(played)]
+            played.append(t)
+            lag_ok, sync_ok, busy = t
+            problems = ([] if sync_ok else ['the recordings differ from frame 9']) + \
+                ([] if lag_ok else ['lag: stall_ms_per_min 9000 is over the bad limit of 4000'])
+            return {'pass': not problems, 'sync_ok': sync_ok, 'problems': problems, 'dir': '',
+                    'machine': {'busy': busy, 'late_ms_per_min': 1500.0 if busy else 0.0, 'longest_late_ms': 15.6}}
+        real, emu.run = emu.run, fake_run
+        try:
+            return emu.judged('emu', 'out', limits={}, tries=3, keep=True), len(played)
+        finally:
+            emu.run = real
+
+    def test_lag_on_a_quiet_machine_fails_at_once(self):
+        r, n = self.judge([(False, True, False)])
+        self.assertFalse(r['pass'])
+        self.assertEqual(n, 1)
+
+    def test_lag_on_a_busy_machine_is_played_again(self):
+        r, n = self.judge([(False, True, True), (True, True, False)])
+        self.assertTrue(r['pass'])
+        self.assertEqual(n, 2)
+        self.assertIn('busy', r['notes'][0])
+
+    def test_lag_in_every_busy_try_still_fails(self):
+        r, n = self.judge([(False, True, True)] * 3)
+        self.assertFalse(r['pass'])
+        self.assertEqual(n, 3)
+        self.assertIn('all 3 tries', r['problems'][-1])
+
+    def test_out_of_step_on_a_busy_machine_fails_at_once(self):
+        r, n = self.judge([(False, False, True)])
+        self.assertFalse(r['pass'])
+        self.assertEqual(n, 1)
+
+    def test_probe(self):
+        import emu
+        p = emu.Probe()
+        p.start, p.end = 0.0, 60.0
+        self.assertFalse(p.stats()['busy'])
+        p.late = [10.0] * 40  # 400 ms late in a minute
+        self.assertTrue(p.stats()['busy'])
+        p.late = [491.0]  # the machine stopped once
+        self.assertTrue(p.stats()['busy'])
+
+
 if __name__ == '__main__':
     unittest.main()
