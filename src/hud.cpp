@@ -2483,8 +2483,7 @@ namespace {
             for (const Command& c : commands) {
                 uint32_t op = c.w0 >> 24;
                 if ((op == 0xFA) || (op == 0xFB) || (op == 0xDB) || (op == 0xFC) || (op == 0xE2) || (op == 0xE3) || (op == 0xEF)) {
-                    fprintf(stderr, "[overlap]   %08X %08X
-", c.w0, c.w1);
+                    fprintf(stderr, "[overlap]   %08X %08X\n", c.w0, c.w1);
                 }
             }
         }
