@@ -14,9 +14,10 @@ connectivity checks for the punch itself. No other project's punch code was read
    codes, below). The nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
 3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
    through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
-   side is done when the other says it heard it; the socket is then connected to the address the peer's probes came
-   from and handed to the netplay core. The core passes each datagram to `punch_answer_late()` first, which answers a
-   probe from a peer still punching and tells the core to drop it.
+   side is done when the other says it heard it; the socket keeps the address the peer's probes came from and goes
+   to the netplay core. It is not `connect()`ed: in a match of 3-4 the other guests' straight links (How a match runs)
+   come in on it too. The core passes each datagram to `punch_answer_late()` first, which answers a probe from the
+   peer's address while the peer is still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
    UPnP). The Online menu shows it on its page, where Join by address is.
@@ -83,6 +84,23 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   address the room had for it (`Config::seat_addr`); a match started by `MPNET_JOIN` (tests, the harness) gives a
   seat to the first HELLO with the key. `netplay_loopback takeover` sends both copies every kind of packet as the
   other seat, with and without the key, the whole match; the match plays on unharmed.
+- **Two guests' own link** (`PEER`, matches of 3-4). The host makes a random 64-bit secret for every two guests and
+  sends it, with each other guest's address, in each one's START, so only those two have it; a PEER's key is the
+  room's XOR it. A guest takes a PEER only from a guest seat of this match other than its own, with that pair's key
+  and this match's generation, and only the sender's own reports, each checked as the host's are before any is used.
+  The address a PEER came from becomes where that guest's reports go. An announced address must be a public or home
+  one (never 0, a port of 0, multicast or broadcast; loopback only when the host is on loopback). Until the other
+  guest answers, a guest sends it at most 10 probes a second of at most 92 bytes, so a host that announces a false
+  address can have each guest send under 1 KB a second there for the match. `netplay_loopback links` forges PEERs as
+  every seat with the room's key, none and the wrong generation at every guest the whole match; every link opens
+  and the copies agree.
+- **The guests' links in the room** (`LINK`, rooms of 3-4). The host's ROOM gives each guest the other guests'
+  addresses (as the host has them, from their own packets) and a random 64-bit secret for each two, made anew when
+  either takes its seat. A guest sends each other guest one 26-byte LINK every 100 ms (at most 3, under 1 KB a second
+  in all, to addresses checked as the match's are), takes one only from the address the host gave for that seat, with
+  that pair's secret, addressed to its own seat and exactly 26 bytes long, and tells the host in its HI which ones it
+  heard in the last second. The host drops every LINK. `netplay_lobby links` forges LINKs as every seat, with the
+  room's key and guessed secrets, at the guests the whole test; the room's answer doesn't change.
 - **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
   from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
   100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
@@ -99,7 +117,8 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **The host is trusted with the game, not the PC.** The host decides every frame, sends the save, the options and
   the turn save, and a repair writes its RDRAM into the others'. So a host can play anyone's pads and change the
   game's state on every copy, as a host of a board game can. It can't reach past the game's emulated memory and
-  save. A guest only ever hears the host (the host passes the others' pads on).
+  save. A guest hears the host, and in a match of 3-4 the other guests' own reports over their pair's link; the host
+  passes the others' pads on too.
 - **The mailbox** (room codes). ntfy.sh sees each player's public IP, when they post and read, the topic, the sealed
   notes' sizes and the User-Agent `mario-party-engine-netplay`: so which IPs met in one room, but not the notes'
   addresses, names or anything of the game. The code's 56 random bits can't be guessed through the mailbox, but the
@@ -162,10 +181,18 @@ zeroing and the test tools are his; the credit lines in each file say which part
 
 ### How a match runs
 
-- **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
-  reports its local pads and facts for frame `t + D`, `D` its own input delay. The host passes each guest's reports on
-  to the other guests the moment they come (its receiving thread sends them on as a `RELAY`), and every copy (the
-  host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
+- **Every two players linked; the host decides.** Seat 0 hosts (up to 4 players) and decides the match: the start,
+  the delays, repair and restart. At game frame `t` a copy reports its local pads and facts for frame `t + D`, `D` its
+  own input delay, to every other copy straight: a guest to the host, and in a match of 3-4 to each other guest as a
+  `PEER` over the pair's own link. The host gives every guest the others' addresses (the ones their HELLOs came from,
+  or their room's) and a secret for each pair in the START, and each two guests send to each other from then on;
+  where routers keep each destination's port the same (the punch's own case), that opens the way both ways. The host
+  also passes each guest's reports on to the other guests the moment they come (its receiving thread sends them on as
+  a `RELAY`), and a guest takes whichever copy comes first: a pair whose link never opens (a symmetric NAT, a firewall)
+  plays on through the host. A guest whose link to another hasn't opened 1.5 s into the match says so in the log and
+  in its INPUT, and the host raises both seats' delays at once to the way through it (both ways to the host and a
+  frame for its turn, from the pings); the harness's `linked` says which links opened. Every copy
+  (the host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
   and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
   frames before the first reports are the same on every copy: every fact set, no pads. A report carries its facts'
   age, `D` when it was taken, and the frame's is its oldest report's: a game that asks whether a sound started after the
@@ -179,8 +206,9 @@ zeroing and the test tools are his; the credit lines in each file say which part
 - **The input delay** is each seat's own, the least that does not stall. At connect the host works each one out from
   the pings and the game's frame rate (`Game::frame_rate`): a report must reach every other copy by the time that copy
   asks for its frame, so the host's delay covers the slowest guest's one-way time, and a guest's its own way to the
-  host plus the host's way on to the farthest other guest (plus a frame for the host's turn in 3 and 4 player
-  matches), with 2 ms to spare. Every seat starts at the highest of these, so the first frames are the same
+  host and its straight way to the farthest other guest, with 2 ms to spare. The guests' own links aren't timed before
+  the start, so two guests are taken to be as far apart as the farther of them is from the host; a pair farther apart,
+  or one that goes through the host, is caught up by the first window's timing. Every seat starts at the highest of these, so the first frames are the same
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
   30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
   the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
@@ -200,7 +228,7 @@ zeroing and the test tools are his; the credit lines in each file say which part
   its 33 on average (p95 32 ms), and a pad took up to 101 ms to the last copy's screen (p95 97); with it, both copies
   waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
   keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
-- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (5), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
   the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the
@@ -366,6 +394,7 @@ sees no Online menu (The Online menu, below). For a test, set these before the g
 | `MPNET_REPLAY=<file>` | play a recording back |
 | `MPNET_SEATS` | players the host waits for (2 to 4, default 2) |
 | `MPNET_PORT` | a guest's own UDP port (default: any) |
+| `MPNET_PEER_VIA=<seat>=<host>:<port>,...` | a test tool: where this guest sends to another guest, instead of the address the host gave (the harness's pair links) |
 | `MPNET_SEAT` | the seat a guest asks for (default: the next free one) |
 | `MPNET_PORTS` | which seat and controller each game port takes, `seat.controller` or `-`, e.g. `0.0,1.0,-,-` |
 | `MPNET_DELAY` | the player's least input delay in frames, 0 (default, Auto): the least that does not stall |
@@ -438,7 +467,11 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
-  one). Start is open only when every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
+  one). Start is open only when every player is ready, on the same game and has a port. In a room of 3-4 the guests
+  test their own links to each other on the room's socket (`LINK`), and once two have been in the room together for
+  2 s without each hearing the other, every player's room page says so under the players: "Ann and Bob can't reach
+  each other directly: their pads will go through the host, which adds input delay for both." The host can still
+  start; the line goes when the two hear each other. Hosting asks STUN for the public address to show (the table
   above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
   the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
 - **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
@@ -455,7 +488,7 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
 The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
-to a new one, SET for its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
+to a new one, SET for its game set in pieces, ROOM from the host, BYE, and LINK between two guests), keyed by `room_key(game_id)`: a room joined by address is open to
 anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
 can't do, above).
 
@@ -479,7 +512,8 @@ The harness joins a game's room as a player does: `netplay_emu --join-room HOST:
 header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
 with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
 Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
-ports, starting a match on the room's socket, leaving and a full room.
+ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
+only the host is named on every room page, with each other guest, as going through the host).
 
 ### Testing the core
 
@@ -500,7 +534,7 @@ build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
-build/netplay/netplay_lobby             # or: room differs match leave full cookie online
+build/netplay/netplay_lobby             # or: room differs match leave full cookie links online
 ```
 
 ## The harness: emulated players
@@ -511,19 +545,22 @@ lag numbers:
 1. **No game, no GPU, in engine CI on every pull request.** `tools/netplay/emu.py` starts 2 to 4 `netplay_emu`
    processes (`src/netplay/test/emu_player.cpp`: the core and a made-up game, paced at 60 frames a second and set up
    by `MPNET_*` as a game is) and puts `tools/netplay/relay.py`, the network emulator, between every guest and the
-   host. Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
+   host, and in a match of 3-4 between every two guests too (their own link, the same network; `--no-link A-B`
+   leaves a pair without one, so its reports go through the host). Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
 
    | Run | Players | Network |
    | --- | --- | --- |
    | 2p clean | 2 | none added |
    | 2p, 3p, 4p bad | 2, 3, 4 | 90 ms each way, 40 ms jitter, 3% loss, 1% duplicated, 2% reordered |
    | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
+   | 4p bad, 1-2 via the host | 4 | bad; guests 1 and 2 have no link of their own, so theirs go through the host |
    | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
    | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
 
    A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings
-   are the same frame for frame, and the lag is within `tools/netplay/lag_limits.json` for its network (a run with a
-   drop is held to sync only: its stall is the drop). A failure names the first differing frame and the 32 KB buckets
+   are the same frame for frame, every two guests with a link of their own linked straight, and the lag is within
+   `tools/netplay/lag_limits.json` for its network (a run with a drop, or a pair with no link, is held to sync only:
+   its stall is the drop, its delay the long way round). A failure names the first differing frame and the 32 KB buckets
    each guest's memory differs from the host's in, from the copies' RDRAM at that frame, and keeps the run's folder
    (CI uploads it). By hand:
 
@@ -596,62 +633,64 @@ more thing to measure at all: Windows 11 rounds a windowless process's sleeps up
 
 `python -I tools/netplay/emu.py --emu build/netplay --suite lag --jobs 4 --table` plays every network profile at 2, 3
 and 4 players, 1800 frames (30 s) each, at 60 frames a second, and prints this table. The profiles (`relay.py`) change
-one thing at a time: `rttN` is a steady N ms round trip on every guest's link to the host; `jitterN` is a 60 ms round
-trip with up to N ms more each way, packet by packet; `lossN` is a 60 ms round trip losing N% of packets each way;
-`bad` and `awful` are the CI's (all of it at once). Measured on an 8-core Linux PC, 17 Dec 2026, before the lag card
-(A7, a delay from ping at about 33 ms a frame, frames made by the host) and after it (this core):
+one thing at a time: `rttN` is a steady N ms round trip on every link (each guest's to the host, and in 3-4 player
+matches every two guests' own); `jitterN` is a 60 ms round trip with up to N ms more each way, packet by packet;
+`lossN` is a 60 ms round trip losing N% of packets each way; `bad` and `awful` are the CI's (all of it at once).
+Measured on the build server (32 cores, other teams' jobs beside it), 18 Dec 2026: before every two guests linked
+straight (the reports of 3-4 player matches through the host) and after. The before run had the server at a load of
+6-11, the after one at 25-36.
 
 | Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| lan | 2 | 2 → 1 | 0.0 → 51.7 | 0.0 → 5.5 | 35.6 / 36.8 → 17.4 / 19.8 |
-| lan | 3 | 2 → 1-2 | 0.0 → 96.9 | 0.0 → 6.1 | 36.2 / 39.0 → 18.1 / 35.6 |
-| lan | 4 | 2 → 1-2 | 0.0 → 64.6 | 0.0 → 7.4 | 37.6 / 40.1 → 18.3 / 36.3 |
-| rtt30 | 2 | 2 → 2 | 148.1 → 124.4 | 17.6 → 8.4 | 48.9 / 50.4 → 34.2 / 39.1 |
-| rtt30 | 3 | 2 → 2-4 | 273.2 → 48.0 | 16.3 → 5.4 | 45.9 / 50.5 → 50.8 / 70.9 |
-| rtt30 | 4 | 2 → 2-4 | 56.6 → 36.7 | 14.2 → 8.5 | 46.6 / 50.0 → 51.6 / 71.5 |
-| rtt60 | 2 | 3 → 3-4 | 32.9 → 20.9 | 16.4 → 5.8 | 67.8 / 81.8 → 51.6 / 74.4 |
-| rtt60 | 3 | 3 → 3-5 | 128.0 → 53.6 | 16.5 → 12.3 | 63.1 / 86.4 → 83.9 / 91.4 |
-| rtt60 | 4 | 3 → 2-5 | 212.5 → 130.7 | 16.8 → 27.5 | 63.4 / 92.2 → 84.2 / 88.7 |
-| rtt120 | 2 | 5 → 4-6 | 9513.4 → 203.0 | 38.7 → 50.4 | 130.5 / 185.6 → 84.6 / 102.7 |
-| rtt120 | 3 | 5 → 4-9 | 9475.3 → 225.3 | 39.7 → 54.9 | 124.1 / 186.3 → 134.1 / 159.8 |
-| rtt120 | 4 | 5 → 4-9 | 10046.0 → 182.2 | 40.0 → 55.0 | 124.7 / 187.1 → 134.5 / 159.9 |
-| rtt200 | 2 | 7 → 7-8 | 19650.6 → 354.9 | 86.3 → 78.2 | 208.0 / 305.2 → 117.7 / 144.4 |
-| rtt200 | 3 | 7 → 7-14 | 19943.0 → 254.3 | 86.5 → 50.8 | 204.3 / 306.7 → 217.9 / 247.2 |
-| rtt200 | 4 | 7 → 7-14 | 20033.5 → 286.5 | 88.1 → 52.7 | 204.5 / 306.9 → 217.9 / 249.6 |
-| jitter5 | 2 | 3 → 3-4 | 3865.9 → 127.1 | 17.3 → 17.3 | 75.9 / 104.9 → 51.0 / 75.1 |
-| jitter5 | 3 | 3 → 3-6 | 4537.3 → 272.3 | 17.3 → 16.8 | 71.2 / 106.7 → 84.0 / 108.5 |
-| jitter5 | 4 | 3 → 3-6 | 4734.0 → 206.0 | 21.9 → 18.6 | 71.9 / 107.4 → 84.9 / 108.7 |
-| jitter20 | 2 | 4 → 3-5 | 15615.1 → 494.8 | 34.1 → 34.4 | 106.3 / 140.6 → 67.4 / 84.0 |
-| jitter20 | 3 | 4 → 3-7 | 15487.9 → 681.1 | 30.5 → 47.2 | 96.0 / 142.9 → 117.3 / 124.2 |
-| jitter20 | 4 | 4 → 3-7 | 15101.7 → 425.6 | 36.3 → 45.5 | 97.2 / 144.2 → 117.9 / 123.2 |
-| jitter50 | 2 | 5 → 5-6 | 26472.9 → 480.1 | 73.7 → 56.6 | 155.5 / 214.3 → 100.9 / 107.8 |
-| jitter50 | 3 | 5 → 5-10 | 27642.6 → 556.9 | 75.0 → 53.9 | 148.2 / 219.9 → 167.3 / 177.4 |
-| jitter50 | 4 | 5 → 5-11 | 27809.1 → 656.2 | 79.4 → 41.2 | 150.9 / 222.3 → 168.7 / 184.0 |
-| loss1 | 2 | 3 → 3-5 | 1188.6 → 98.9 | 15.4 → 16.4 | 77.3 / 97.1 → 50.7 / 83.8 |
-| loss1 | 3 | 3 → 2-6 | 2124.2 → 111.7 | 20.9 → 45.2 | 65.2 / 97.5 → 83.9 / 93.5 |
-| loss1 | 4 | 3 → 2-6 | 2250.4 → 98.8 | 34.5 → 29.9 | 65.0 / 97.7 → 84.1 / 100.9 |
-| loss5 | 2 | 3 → 3-6 | 5526.6 → 217.1 | 45.1 → 30.2 | 81.8 / 103.6 → 68.0 / 100.5 |
-| loss5 | 3 | 3 → 2-7 | 7713.0 → 252.0 | 50.7 → 27.5 | 68.1 / 104.5 → 85.5 / 117.8 |
-| loss5 | 4 | 3 → 2-6 | 9410.6 → 535.7 | 49.6 → 49.9 | 69.8 / 105.1 → 100.2 / 106.8 |
-| bad | 2 | 9 → 8-10 | 27977.8 → 814.2 | 124.4 → 100.2 | 274.9 / 370.1 → 153.0 / 172.4 |
-| bad | 3 | 9 → 9-18 | 28077.8 → 513.5 | 95.7 → 49.1 | 252.5 / 376.7 → 269.1 / 304.3 |
-| bad | 4 | 8 → 8-18 | 30650.2 → 870.8 | 112.8 → 78.2 | 254.2 / 376.5 → 283.5 / 301.9 |
-| awful | 2 | 17 → 16-20 | 31876.1 → 1055.4 | 243.4 → 147.0 | 584.1 / 776.2 → 304.5 / 335.2 |
-| awful | 3 | 17 → 16-36 | 33700.2 → 1386.7 | 255.1 → 98.7 | 524.7 / 779.5 → 550.7 / 612.6 |
-| awful | 4 | 16 → 16-35 | 35018.1 → 1445.2 | 328.3 → 100.6 | 528.9 / 786.0 → 567.1 / 596.1 |
+| lan | 2 | 1-2 → 1-2 | 219.1 → 150.0 | 17.5 → 21.4 | 17.3 / 34.4 → 18.2 / 34.9 |
+| lan | 3 | 1-2 → 1-2 | 301.5 → 94.3 | 24.3 → 21.7 | 33.7 / 37.5 → 20.6 / 33.9 |
+| lan | 4 | 1-2 → 1-2 | 320.0 → 28.2 | 25.1 → 5.5 | 33.8 / 45.6 → 23.1 / 32.2 |
+| rtt30 | 2 | 2-3 → 2-3 | 136.1 → 76.0 | 13.1 → 22.3 | 33.9 / 50.4 → 34.8 / 52.1 |
+| rtt30 | 3 | 2-3 → 2-3 | 232.2 → 21.1 | 15.1 → 10.6 | 50.6 / 55.9 → 34.9 / 51.3 |
+| rtt30 | 4 | 2-4 → 2-3 | 230.5 → 65.6 | 15.2 → 14.3 | 54.6 / 70.7 → 36.6 / 51.4 |
+| rtt60 | 2 | 2-4 → 2-4 | 289.3 → 85.9 | 22.2 → 23.3 | 50.7 / 68.2 → 51.0 / 68.1 |
+| rtt60 | 3 | 2-6 → 2-3 | 369.8 → 114.4 | 27.4 → 29.5 | 83.8 / 101.5 → 52.1 / 55.0 |
+| rtt60 | 4 | 2-6 → 2-4 | 263.3 → 185.1 | 27.4 → 36.2 | 83.8 / 101.4 → 52.2 / 68.9 |
+| rtt120 | 2 | 4-6 → 4-6 | 184.8 → 231.6 | 49.2 → 50.2 | 84.0 / 101.4 → 85.1 / 106.5 |
+| rtt120 | 3 | 4-9 → 4-6 | 232.5 → 271.4 | 54.1 → 64.9 | 134.7 / 159.5 → 85.5 / 104.2 |
+| rtt120 | 4 | 4-9 → 4-6 | 300.1 → 319.6 | 54.8 → 68.0 | 134.7 / 161.5 → 85.4 / 103.7 |
+| rtt200 | 2 | 7-9 → 7-9 | 274.5 → 263.1 | 87.3 → 85.4 | 117.8 / 152.6 → 118.6 / 154.9 |
+| rtt200 | 3 | 7-14 → 7-9 | 319.5 → 234.8 | 52.2 → 90.6 | 217.1 / 247.6 → 118.5 / 151.0 |
+| rtt200 | 4 | 7-14 → 7-8 | 277.7 → 290.9 | 52.2 → 99.5 | 221.2 / 249.7 → 119.3 / 146.0 |
+| jitter5 | 2 | 3-4 → 3-4 | 88.0 → 139.0 | 13.5 → 18.6 | 51.0 / 75.5 → 51.6 / 73.4 |
+| jitter5 | 3 | 3-6 → 3-4 | 113.7 → 159.7 | 20.2 → 23.6 | 84.0 / 108.2 → 53.8 / 71.9 |
+| jitter5 | 4 | 3-6 → 3-4 | 183.2 → 165.2 | 24.5 → 31.0 | 84.5 / 107.6 → 53.6 / 73.0 |
+| jitter20 | 2 | 3-4 → 3-4 | 417.4 → 355.9 | 18.0 → 32.5 | 67.4 / 71.5 → 68.4 / 71.1 |
+| jitter20 | 3 | 3-7 → 3-5 | 358.8 → 453.8 | 21.5 → 56.7 | 117.3 / 121.3 → 68.8 / 84.4 |
+| jitter20 | 4 | 3-7 → 3-5 | 400.5 → 405.3 | 44.7 → 52.1 | 118.0 / 122.7 → 69.0 / 85.5 |
+| jitter50 | 2 | 5-6 → 5-6 | 434.2 → 360.9 | 55.8 → 56.4 | 100.5 / 107.1 → 101.5 / 106.1 |
+| jitter50 | 3 | 5-10 → 5-7 | 547.6 → 434.3 | 70.1 → 52.6 | 167.3 / 174.2 → 102.1 / 118.8 |
+| jitter50 | 4 | 5-10 → 5-6 | 552.1 → 409.3 | 45.6 → 60.8 | 168.4 / 177.0 → 102.6 / 113.4 |
+| loss1 | 2 | 2-4 → 2-5 | 238.6 → 103.7 | 23.6 → 28.4 | 67.5 / 71.0 → 67.7 / 84.2 |
+| loss1 | 3 | 2-6 → 2-5 | 148.6 → 158.3 | 30.3 → 32.2 | 84.5 / 101.5 → 56.4 / 72.6 |
+| loss1 | 4 | 2-5 → 2-5 | 234.1 → 172.7 | 30.4 → 31.6 | 84.6 / 89.4 → 68.5 / 72.1 |
+| loss5 | 2 | 2-5 → 2-6 | 397.4 → 232.9 | 31.5 → 29.6 | 67.6 / 84.8 → 68.2 / 101.6 |
+| loss5 | 3 | 2-7 → 2-6 | 427.5 → 284.4 | 27.3 → 27.9 | 93.3 / 117.1 → 70.0 / 102.8 |
+| loss5 | 4 | 2-8 → 2-5 | 655.2 → 424.0 | 40.6 → 36.5 | 100.6 / 137.2 → 79.8 / 82.4 |
+| bad | 2 | 8-10 → 8-10 | 816.2 → 564.1 | 99.5 → 79.5 | 152.5 / 170.6 → 153.3 / 171.7 |
+| bad | 3 | 8-17 → 8-10 | 999.6 → 711.8 | 84.9 → 118.4 | 283.7 / 295.7 → 157.6 / 173.1 |
+| bad | 4 | 8-18 → 8-10 | 985.1 → 724.6 | 74.8 → 111.2 | 283.7 / 301.2 → 166.4 / 172.9 |
+| awful | 2 | 16-19 → 16-19 | 1056.7 → 738.1 | 227.3 → 224.9 | 303.7 / 326.4 → 306.8 / 339.4 |
+| awful | 3 | 16-35 → 16-19 | 1432.6 → 1170.2 | 94.1 → 253.2 | 544.9 / 590.0 → 311.4 / 334.9 |
+| awful | 4 | 16-35 → 16-19 | 1521.1 → 1097.6 | 93.7 → 274.0 | 565.6 / 594.9 → 319.1 / 340.3 |
 
 What it shows:
 
-- **Stalls are nearly gone.** Before, a guest needed a whole round trip but its delay covered about half of one, so
-  from a 120 ms round trip or 20 ms of jitter on, the copies hitched every few frames (10 to 35 seconds of every
-  minute). Now each seat's delay is what its reports need, measured as the match goes, and what is left is under a
-  second a minute even on `bad`: a packet now and then later than the last ones were (jitter, a loss).
-- **Two players: input to screen drops by a quarter to a half.** A report goes straight from one copy to the other,
-  so the delay is about half the round trip: 17 ms on a LAN (one frame), 118 ms at 200 ms (208 before).
-- **Three and four players pay the star.** A guest's report reaches another guest through the host, two links, so the
-  guests' delay is about a whole round trip (the host's, half). The host passes reports on as they come, on its
-  receiving thread, so the hop costs no frame of its own. On a LAN their input to screen halves too. From 30 ms on,
-  it is 5 to 40 ms more than before at p50: the guests' delay used to be too short for the two links, and the copies
-  made up for it by waiting every few frames (the stalls). At p95 it is less from 120 ms on.
-- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (5 to 7 ms at most, under 0.1 s a
-  minute in all; scheduling, mostly); a player who would rather have none sets the room's input delay to 2.
+- **Three and four players now play at two players' delay.** A guest's report goes straight to every other copy, one
+  link, as in a 2 player match, so the guests' delay and input to screen are the 2 player ones: on `bad`, 8-10 frames
+  and 173 ms at p95 at 4 players (8-18 and 301 ms before), on `rtt200` 7-8 and 146 ms (7-14 and 250 ms). Before, a
+  guest's report went to the host and then on to the other guests, two links, about a whole round trip.
+- **Two players: unchanged** (the same code path; the differences are the server's load and the run's luck).
+- **Stalls stay under a second a minute**, below `awful`'s: a packet now and then later than the last ones were
+  (jitter, a loss). The direct links don't add any.
+- **A pair that can't link** (`emu.py --no-link 1-2`, the CI's `4p bad, 1-2 via the host`) plays through the host at
+  the old delay (16-17 frames on `bad`, 285-290 ms at p95). Its first 1.5 s hitch (about 1 s of stall) until the guests
+  say the link didn't open and the host raises both seats' delay to the way through it.
+- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (up to about 20 ms, under 0.2 s a
+  minute in all; scheduling, mostly, and more on a busy machine); a player who would rather have none sets the room's
+  input delay to 2.

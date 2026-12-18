@@ -6,15 +6,23 @@
 // Its own small protocol, beside the core's (whose packets it never reads):
 //   every packet   u32 'MPLB', u8 version, u8 type, u16 0, u64 the room's key (another key: dropped)
 //   HI     guest -> host, every 100 ms   its id (random, per join), a clock for the ping, its last ping, its name,
-//                                         ready, its game set's size, the last COOKIE it got (0: none)
+//                                         ready, its game set's size, the last COOKIE it got (0: none), and which
+//                                         other guests' LINKs it heard in the last second (bits by seat)
 //   COOKIE host -> a new guest           its id, and a cookie for the address its HI came from: a guest gets a seat
 //                                         only once an HI says it back, so a seat (and its ROOM every 100 ms) is only
 //                                         ever an address that answers, never one an HI made up
 //   SET    guest -> host                 a piece of its game set (game_set.h), until the host has it all
 //   ROOM   host -> each guest, 100 ms    its id, the clock back, the guest's seat, how much of its set the host has,
 //                                         the players (seat, name, ping, ready, check), the ports, the delay, the
-//                                         save, the lines saying what differs in that guest's game; and once the host
-//                                         has started, GO with the match's seats (the room's, packed from 0)
+//                                         save, the other guests (seat, the address the host has for it, and the
+//                                         secret of their pair), the pairs of guests that can't reach each other
+//                                         straight, the lines saying what differs in that guest's game; and once the
+//                                         host has started, GO with the match's seats (the room's, packed from 0)
+//   LINK   guest -> guest, 100 ms        its pair's secret, its seat and the other's: the test of their own link, on
+//                                         the socket the match plays on, so the room can say before the start which
+//                                         two will have to send their pads through the host (more input delay).
+//                                         Taken only from the address the host gave for that seat, with that pair's
+//                                         secret and exactly that size; the host drops every LINK
 //   BYE    either way                    leaves (a guest: its id), closes the room or removes a guest (the host: the
 //                                         guest's id), with why
 // Every packet says the whole state, so a lost one costs nothing but its 100 ms. Nothing waits for an answer. A guest's
@@ -28,6 +36,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "game_set.h"
@@ -71,6 +80,9 @@ struct LobbyView {
     std::vector<std::string> differences;  // a guest: what differs in its game from the host's
     bool can_start = false;  // the host: every guest ready and the same game, every player on a port
     std::string not_yet;     // the host: why the match can't start yet
+    // Pairs of guests (seats, the lower first) that couldn't reach each other straight in the room's first 2 s
+    // together: in the match their pads go through the host, which costs them more input delay. Every player sees it.
+    std::vector<std::pair<int, int>> via_host;
 };
 
 struct LobbyOptions {
@@ -91,7 +103,7 @@ public:
     static std::unique_ptr<Lobby> host(uint16_t port, LobbyOptions options, std::string& why);
     // Joins the room at `host` (from `port`, 0: any).
     static std::unique_ptr<Lobby> join(Addr host, LobbyOptions options, std::string& why, uint16_t port = 0);
-    // Over a socket someone else opened (a punched one, connected to the host for a guest).
+    // Over a socket someone else opened (a punched one).
     static std::unique_ptr<Lobby> host(UdpSocket socket, LobbyOptions options);
     static std::unique_ptr<Lobby> join(UdpSocket socket, Addr host, LobbyOptions options);
     ~Lobby();

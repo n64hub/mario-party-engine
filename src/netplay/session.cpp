@@ -15,7 +15,8 @@
 //   VERDICT   host -> guest   accepted, or refused with a line for each thing that differs
 //   INPUT     guest -> host   its reports the host hasn't acknowledged (first, for RELAY), its fingerprints, how
 //                             far it has the others' reports; its timing (for the delays and the pace); a repair's
-//                             outcome
+//                             outcome; the other guests it has no straight link to (PEER), so the host sets their
+//                             delays for the way through it
 //   FRAME     host -> guest   every other seat's reports the guest hasn't acknowledged (the host's own and the
 //                             other guests'); the guest's input delay; its timing; a dump request; a repair's frame;
 //                             the match's end
@@ -23,12 +24,16 @@
 //   BYE       either way      the match is over
 //   RELAY     host -> guest   another guest's reports, passed on by the host's receiving thread the moment its INPUT
 //                             comes (FRAME carries them too, later)
+//   PEER      guest -> guest  in a match of 3-4, straight to each other guest: how far it has that guest's reports,
+//                             and its own newest reports that guest hasn't (the host's RELAY and FRAME carry them
+//                             too, so a pair whose link never opens plays on through the host)
 //
 // The head's key is the room's key (Config::key) on HELLO and PONG only. Every other packet's is the room's key XOR its
 // seat's secret: a random 64-bit number the host makes when it gives a guest its seat, and sends in PONG to that
 // guest's address alone. So a packet for or from a seat is believed only with that seat's secret: another player in
 // the room, or anyone with the room's key who can't see that seat's packets, can't speak for it, move it to another
-// address or play its host (docs/netplay.md, What the network can and can't do).
+// address or play its host (docs/netplay.md, What the network can and can't do). A PEER's is the room's key XOR the
+// pair's secret, which the host makes for every two guests and sends in each one's START: only those two have it.
 #include "netplay.h"
 #include "stun.h"  // random_bytes
 
@@ -69,7 +74,7 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 4;  // 3: the seat's secret in the key; 4: a report's facts' age
+constexpr uint8_t VERSION = 5;  // 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -88,6 +93,15 @@ constexpr uint32_t CHUNK = 1024;         // a blob's piece
 constexpr uint32_t BLOB_WINDOW = 8;      // pieces sent ahead of the acknowledged ones
 constexpr uint32_t MAX_BLOB = 1u << 20;
 constexpr int64_t RESEND_MS = 10;
+// A guest's link to another guest is live while its PEERs come (heard within LINK_LIVE_MS): it gets one with each new
+// report and every RESEND_MS. One not heard yet (or no more) gets a small one every LINK_PROBE_MS, which opens the
+// routers on the way and asks for nothing back: the most a host can point at an address of its choosing.
+constexpr int64_t LINK_LIVE_MS = 1000;
+constexpr int64_t LINK_PROBE_MS = 100;
+constexpr size_t LINK_PROBE_BYTES = 64;  // the reports in one such, of its last LINK_PROBE_SPAN frames at most
+constexpr uint32_t LINK_PROBE_SPAN = 4;
+constexpr int64_t LINK_WAIT_MS = 1500;   // a guest link not heard by then goes through the host (said, and its delay)
+constexpr uint32_t LINK_SPAN = 64;       // a live link's PEER: the reports of the last LINK_SPAN frames at most
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
 constexpr int64_t HOLD_EVERY_MS = 16;
@@ -104,7 +118,7 @@ constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
 constexpr size_t KEY_AT = 8;        // the key's place in the head
 constexpr size_t MAX_INBOX = 4096;  // datagrams waiting for the frame's thread (a stalled game); more are dropped
 
-enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY };
+enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY, PEER };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
 
 // A window shape on the wire: a float's bits, so that every copy plays by the very same number. One that is no
@@ -417,12 +431,18 @@ int32_t pos_diff(uint32_t a, uint32_t b) { return int32_t(a - b); }
 
 }  // namespace
 
-// Everything about one other copy: on the host, a guest (by seat); on a guest, [0] is the host.
+// Everything about one other copy: on the host, a guest (by seat); on a guest, [0] is the host and the others (by
+// seat) the other guests, linked straight (PEER).
 struct Peer {
     bool known = false;
     Addr addr;
-    uint64_t secret = 0;  // its seat's (on a guest, peers[0]'s is this copy's own seat's)
+    uint64_t secret = 0;  // its seat's (on a guest, peers[0]'s is this copy's own seat's, another guest's the pair's)
     int64_t heard = 0;
+    // a guest's link to another guest: when its last PEER came (0: none yet) and when this copy last sent one, and
+    // whether the address the host gave can be sent to (else only once that guest's PEER comes); its have[seat] is
+    // how far it has this copy's reports, sent_upto[seat] how far the last PEER to it went
+    int64_t link_heard = 0, link_sent = 0;
+    bool link_to = false, link_told = false;  // told: the log said it hasn't opened
     // connecting (host)
     std::vector<int64_t> pongs;
     uint32_t ping = 0;
@@ -493,6 +513,7 @@ struct Session::State {
     int64_t ask_us = 0, prev_ask_us = 0;
     uint32_t ask_t = 0;
     int64_t period_us = 16667;
+    int64_t links_since = 0;  // guest: when its links to the other guests started (ms)
     std::vector<int64_t> gaps;
     int32_t win_slack[MAX_SEATS] = {}, last_slack[MAX_SEATS] = {};
     uint32_t last_slack_end = 0;
@@ -503,6 +524,7 @@ struct Session::State {
     // host: the delay each seat should have, and the tuning of it
     uint32_t want_delay[MAX_SEATS] = {};
     uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    bool via_host[MAX_SEATS][MAX_SEATS] = {};  // host: two guests with no straight link (their INPUT says so)
     int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
@@ -658,10 +680,7 @@ struct Session::State {
             for (int i = 0; i < 8; i++) {
                 out[KEY_AT + i] = uint8_t(key >> (8 * i));
             }
-            // a punched socket is connected to its one peer, and some systems refuse sendto on it
-            if (!sock.send_to(peers[to].addr, out, w.n) && handed) {
-                sock.send(out, w.n);
-            }
+            sock.send_to(peers[to].addr, out, w.n);
         }
     }
 
@@ -824,6 +843,18 @@ struct Session::State {
         }
         say("everyone is in: worst ping %u ms, input delay %u frames to start, then %s by seat; play aspect %.4f, "
             "save %zu bytes", worst, start_delay, each.c_str(), play_aspect, save.size());
+        // every two guests' secret, for the PEERs between them (the head's comment)
+        uint64_t pair[MAX_SEATS][MAX_SEATS] = {};
+        for (int a = 1; a < seats; a++) {
+            for (int b = a + 1; b < seats; b++) {
+                while (!pair[a][b]) {
+                    uint8_t r[8];
+                    random_bytes(r, sizeof r);
+                    std::memcpy(&pair[a][b], r, sizeof r);
+                }
+                pair[b][a] = pair[a][b];
+            }
+        }
         for (int s = 1; s < seats; s++) {
             std::vector<uint8_t> b;
             b.push_back(uint8_t(delay));
@@ -848,6 +879,16 @@ struct Session::State {
                 b.push_back(uint8_t(n >> (8 * i)));
             }
             b.insert(b.end(), save.begin(), save.end());
+            // the other guests: each one's seat, the address this copy hears it from, and the two's secret
+            b.push_back(uint8_t(seats - 2));
+            for (int k = 1; k < seats; k++) {
+                if (k == s) continue;
+                const Addr& a = peers[k].addr;
+                b.push_back(uint8_t(k));
+                for (int i = 0; i < 4; i++) b.push_back(uint8_t(a.ip >> (8 * i)));
+                for (int i = 0; i < 2; i++) b.push_back(uint8_t(a.port >> (8 * i)));
+                for (int i = 0; i < 8; i++) b.push_back(uint8_t(pair[s][k] >> (8 * i)));
+            }
             peers[s].start_out.start(BLOB_START, 1, std::move(b));
         }
         match_save = save;
@@ -863,8 +904,10 @@ struct Session::State {
     }
 
     // Host: the delays to start from, from the pings (until the frames are timed). A seat's report must reach every
-    // other copy by the frame it is for: the host's goes straight to each guest (half the guest's round trip); a
-    // guest's to the host, and through it to the other guests, who may wait a frame for the host to pass it on.
+    // other copy by the frame it is for: the host's goes straight to each guest (half the guest's round trip), a
+    // guest's straight to the host and to each other guest (PEER). The guests' own links aren't timed before the
+    // start: two guests are taken to be as far apart as the farther of them is from the host. Farther, or a pair whose
+    // link doesn't open (its reports come the long way, through the host), the first window's slack raises the delay.
     void first_delays() {
         period_us = game.frame_rate > 1 ? int64_t(1e6 / game.frame_rate) : 16667;
         int64_t way[MAX_SEATS] = {};
@@ -876,12 +919,31 @@ struct Session::State {
             int64_t need = 0;
             for (int r = 1; r < seats; r++) {
                 if (r == s) continue;
-                need = std::max(need, s == 0 ? way[r] : way[s] + way[r] + period_us);
+                need = std::max(need, s == 0 ? way[r] : std::max(way[s], way[r]));
             }
             if (s != 0 && seats == 2) need = way[s];
             uint32_t d = uint32_t((need + SLACK_MARGIN_US + period_us - 1) / period_us);
             want_delay[s] = std::clamp(std::max(d, floor_of(s)), 1u, MAX_DELAY);
             start_delay = std::max(start_delay, want_delay[s]);
+        }
+    }
+
+    // Host: two guests with no straight link (a guest's INPUT said so) send each other their reports through the
+    // host: each one's delay must cover its way to the host, the host's turn and the host's way on to the other. Raised
+    // to that at once, from the pings (not a window at a time, half the delay again at most, from the slack: seconds
+    // of hitches at the match's start); the slack lowers it if the way is shorter.
+    void way_round(int a, int b) {
+        int64_t P = std::max<int64_t>(period_us, 1);
+        int64_t need = (int64_t(peers[a].ping) + peers[b].ping) * 500 + P;
+        uint32_t d = std::clamp(uint32_t((need + SLACK_MARGIN_US + P - 1) / P), 1u, MAX_DELAY);
+        say("seats %d and %d have no straight link: their reports go through the host", a, b);
+        for (int r : {a, b}) {
+            if (want_delay[r] < d) {
+                say("frame %u: seat %d's input delay %u -> %u (the way through the host)", played, r, want_delay[r], d);
+                want_delay[r] = d;
+                changed_at[r] = played;
+                ok_windows[r] = 0;
+            }
         }
     }
 
@@ -1003,12 +1065,13 @@ struct Session::State {
         }
         uint32_t n = r.u32();
         const uint8_t* save = r.take(n);
+        bool others_ok = take_others(r);
         bool ports_ok = true;
         for (int p = 0; p < PORTS; p++) {
             ports_ok = ports_ok && (pmap[p] == 0 || (pmap[p] - 1) / 4 < seats);  // a seat in the match
         }
         if (r.bad || delay < 1 || delay > MAX_DELAY || seats < 2 || seats > MAX_SEATS || seat < 1 || seat >= seats ||
-            !ports_ok || (aspect != 0 && play_aspect == 0.0f)) {
+            !ports_ok || !others_ok || (aspect != 0 && play_aspect == 0.0f)) {
             error = "the host's start makes no sense";
             say("%s", error.c_str());
             return false;
@@ -1024,6 +1087,41 @@ struct Session::State {
             game.use_save(match_save);
         }
         begin_match();
+        return true;
+    }
+
+    // A guest's START: the other guests (seat, address, the pair's secret). Each is a peer from now on, whose PEERs
+    // are believed with that secret alone. An address the host gives that no guest should send to (none, a broadcast
+    // or multicast one, or this machine's own unless the host is on it) is kept unsent to: that guest's link opens only
+    // from its side (its PEERs say where it is). Config::peer_via stands in for an address (the harness's links).
+    bool take_others(Reader& r) {
+        uint8_t count = r.u8();
+        if (r.bad || seats < 2 || seats > MAX_SEATS || count != seats - 2) {
+            return false;
+        }
+        for (uint8_t i = 0; i < count; i++) {
+            int k = r.u8();
+            Addr a;
+            a.ip = r.u32();
+            a.port = r.u16();
+            uint64_t secret = r.u64();
+            if (r.bad || k < 1 || k >= seats || k == seat || peers[k].known || !secret) {
+                return false;
+            }
+            uint32_t top = a.ip >> 24;
+            bool ok = a.ip && a.port && top != 0 && top < 224 && (top != 127 || (cfg.host.ip >> 24) == 127);
+            if (cfg.peer_via[k].ip) {
+                a = cfg.peer_via[k];
+                ok = true;
+            }
+            Peer& p = peers[k];
+            p.known = true;
+            p.secret = secret;
+            p.addr = ok ? a : Addr{};
+            p.link_to = ok;
+            p.link_heard = p.link_sent = 0;
+            say("seat %d's player: a straight link to %s", k, ok ? to_string(a).c_str() : "(no address to send to)");
+        }
         return true;
     }
 
@@ -1304,7 +1402,11 @@ struct Session::State {
         if (type == (host ? PONG : HELLO)) {
             return;
         }
-        int of = host ? from_seat : 0;
+        // a PEER comes from another guest, straight: never to the host, and only from a seat in this match
+        if (type == PEER && (host || from_seat < 1 || from_seat >= seats || from_seat == seat)) {
+            return;
+        }
+        int of = host || type == PEER ? from_seat : 0;
         bool open = type == HELLO || type == PONG;
         if (open ? key != cfg.key
                  : of < 0 || of >= MAX_SEATS || !peers[of].known || !peers[of].secret ||
@@ -1313,9 +1415,35 @@ struct Session::State {
         }
         if (host) {
             host_handle(r, type, from_seat, gen, from);
+        } else if (type == PEER) {
+            guest_peer(r, from_seat, gen, from);
         } else {
             guest_handle(r, type, from_seat, gen, from);
         }
+    }
+
+    // Another guest's PEER (its seat and key checked): how far it has this copy's reports, and its own. Its address is
+    // where the last one came from (a router may give it another port; only that pair's secret speaks for it).
+    void guest_peer(Reader& r, int k, uint32_t gen, Addr from) {
+        if (gen != match_gen || !started || ended) {
+            return;
+        }
+        uint32_t have = r.u32();
+        Reader past = r;
+        read_reports(past, nullptr, 0);
+        if (past.bad) {
+            return;
+        }
+        read_reports(r, &reps[k], cur_at);
+        Peer& p = peers[k];
+        if (!p.link_heard || !p.link_to || from != p.addr) {
+            say("seat %d's player: linked straight, at %s", k, to_string(from).c_str());
+            p.addr = from;
+            p.link_to = true;
+        }
+        stats.linked |= 1u << k;
+        p.link_heard = now_ms();
+        p.have[seat] = std::max(p.have[seat], std::min(have, reps[seat].upto));
     }
 
     // The seat a HELLO from this address gets (-1: none free).
@@ -1513,8 +1641,15 @@ struct Session::State {
         for (int k = 0; k < seats; k++) {
             slack[k] = int32_t(r.u32());
         }
+        uint8_t unlinked = r.u8();
         if (r.bad) {
             return;
+        }
+        for (int k = 1; k < seats; k++) {
+            if (k != s && unlinked >> k & 1 && !via_host[s][k]) {
+                via_host[s][k] = via_host[k][s] = true;
+                way_round(s, k);
+            }
         }
         take_lead(p, pos_diff(pos_at(cur_at), their_pos));
         p.lead_out = lead_out;
@@ -1889,6 +2024,7 @@ struct Session::State {
                 send(s, w);
             }
         } else {
+            send_links(now);
             Reports& mine = reps[seat];
             bool fresh = mine.upto > sent_rep || dig_made > sent_dig;
             if (!fresh && !force && now - sent < RESEND_MS) {
@@ -1921,12 +2057,59 @@ struct Session::State {
             for (int r = 0; r < seats; r++) {
                 w.u32(uint32_t(last_slack[r]));
             }
+            w.u8(unlinked());
             uint32_t first = std::max(rep_acked, mine.upto > RING ? mine.upto - RING + 1 : 0);
             Writer pkt;
             head(pkt, INPUT);
             write_reports(pkt, mine, first, mine.upto, pkt.room() > w.n ? pkt.room() - w.n : 0);
             pkt.bytes(w.buf, w.n);
             send(0, pkt);
+        }
+    }
+
+    // A guest: the other guests (a bit by seat) whose straight link hasn't opened in LINK_WAIT_MS of the match.
+    uint8_t unlinked() const {
+        uint8_t m = 0;
+        if (!started || ended || !links_since || now_ms() - links_since <= LINK_WAIT_MS) {
+            return 0;
+        }
+        for (int k = 1; k < seats; k++) {
+            if (k != seat && peers[k].known && !peers[k].link_heard) m |= uint8_t(1u << k);
+        }
+        return m;
+    }
+
+    // A guest: a PEER to each other guest, with this copy's reports it hasn't (the newest that fit; a probe's few).
+    void send_links(int64_t now) {
+        if (!started || ended) {
+            return;
+        }
+        const Reports& mine = reps[seat];
+        if (!links_since) links_since = now;
+        for (int k = 1; k < seats; k++) {
+            Peer& p = peers[k];
+            if (k == seat || !p.known) continue;
+            if (!p.link_heard && !p.link_told && now - links_since > LINK_WAIT_MS) {
+                p.link_told = true;
+                say("seat %d's player: no straight link after %.1f s; their pads come through the host", k,
+                    LINK_WAIT_MS / 1000.0);
+            }
+            if (!p.link_to) continue;
+            bool live = p.link_heard && now - p.link_heard < LINK_LIVE_MS;
+            bool fresh = mine.upto > p.sent_upto[seat];
+            if (live ? !fresh && now - p.link_sent < RESEND_MS : now - p.link_sent < LINK_PROBE_MS) {
+                continue;
+            }
+            p.link_sent = now;
+            p.sent_upto[seat] = mine.upto;
+            Writer w;
+            head(w, PEER);
+            w.u32(reps[k].upto);
+            // the newest only: an older gap is the host's FRAME's to fill
+            uint32_t span = live ? LINK_SPAN : LINK_PROBE_SPAN;
+            uint32_t first = std::max(p.have[seat], mine.upto > span ? mine.upto - span : 0);
+            write_reports(w, mine, first, mine.upto, live ? w.room() : LINK_PROBE_BYTES);
+            send(k, w);
         }
     }
 
@@ -2752,6 +2935,18 @@ Config config_from_env(std::string& error) {
     if (number(env("MPNET_SNAPS"), n)) c.snaps = int(n);
     if (number(env("MPNET_GIVE_UP"), n) && n > 0) c.give_up_ms = uint32_t(n * 1000);
     if (env("MPNET_NO_REPAIR") == "1") c.repair = false;
+    // a test tool (tools/netplay/emu.py): "seat=host:port,..." reaches those other guests there
+    std::string via = env("MPNET_PEER_VIA") + ",";
+    for (size_t i = 0, comma; (comma = via.find(',', i)) != std::string::npos; i = comma + 1) {
+        std::string one = via.substr(i, comma - i);
+        size_t eq = one.find('='), colon = one.rfind(':');
+        unsigned long long s = 0, port = 0;
+        if (eq == std::string::npos || colon == std::string::npos || colon < eq || !number(one.substr(0, eq), s) ||
+            s < 1 || s >= MAX_SEATS || !number(one.substr(colon + 1), port) || port == 0 || port > 65535 ||
+            !resolve(one.substr(eq + 1, colon - eq - 1).c_str(), uint16_t(port), c.peer_via[s])) {
+            if (!one.empty()) return bad("MPNET_PEER_VIA takes seat=host:port,..., and " + one + " isn't one");
+        }
+    }
     c.port_map = env("MPNET_PORTS");
     c.log_dir = env("MPNET_LOG");
     c.record = env("MPNET_RECORD");
