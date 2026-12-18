@@ -191,6 +191,12 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   values, wording and key, the same in every game that draws the high detail models, and `mp_character_models::high()`
   for the game's own code that swaps a scene's character models for the high detail ones. Mario Party 3 and Mario
   Party do (`src/game/character_models.cpp` in each).
+- `src/window_text.cpp` and `patches/window_text.c`: Message Box Text on the General tab, Original (as on the
+  console, the default) or Hide During Animation: a message box's text shown once the box is fully open and hidden as
+  it starts to close, rather than drawn squashed with the box as it grows and shrinks (or swings in, Mario Party's
+  Koopa on a board). The option's name, values, wording and key, and the rule (`window_text_scaled`,
+  `window_text_showing`, `window_text_hiding`), which a game's patches of its boxes' scale and of its sprites' show and
+  hide call; built where a game's `engine_names.h` names its boxes (`WINDOW_TEXT_WINDOWS`).
 - `src/input_lag.cpp`: Input Lag on the Graphics tab of a desktop build. Reduced, the default, shows each frame at the
   display's next refresh after RT64 has drawn it: the graphics thread takes the frame's display lists as soon as the
   game sends them and swaps the frame in as soon as it is drawn (a game's us.toml hooks the tests of its loop's two
@@ -230,12 +236,14 @@ Anything else the games share comes here when a change needs it in more than one
 - `CMakeLists.txt` compiles `lib/mario-party-engine/src/process_threads.cpp`, `src/hud.cpp`, `src/wipe.cpp`,
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
   `src/character_models.cpp` (a game that draws the high detail models),
+  `src/window_text.cpp` (a game whose patches hide a message box's text),
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
   `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
   `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
-  General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), makes Nearest its Graphics tab's Texture Filtering default
+  General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
+  Text (`mp_window_text::add`), makes Nearest its Graphics tab's Texture Filtering default
   (`mp_texture_filter::default_nearest`) and adds Input Lag to that tab (`mp_input_lag::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
@@ -272,11 +280,21 @@ Anything else the games share comes here when a change needs it in more than one
   | `GFX_TASK_COUNT`   | how many messages are in it      |                     |                       | `gSwapChainMesgTotal`    |
   | `GFX_TASK_3D`      | a 3D microcode's index (macro)   |                     |                       | `(u) <= 2`               |
   | `GFX_TASK_NEAR_CLIP` | whether one clips at near      |                     |                       | `(u) == 0`               |
+  | `WINDOW_TEXT_WINDOWS` | message boxes' slots (optional) | `14`              | `14`                  | `WINDOWS_MAX`            |
+  | `WINDOW_TEXT_READY`  | whether the box array is there   | `D_800C5DF1`        | `D_800CD850_CE450`    | `D_800CC69C_main != NULL` |
+  | `WINDOW_TEXT_LIVE(i)` | slot i is a box in use          | its `+0x36` != -1   | its `+0x5E` != -1     | `unk5E != -1`            |
+  | `WINDOW_TEXT_GROUP(i)` | slot i's sprite group          | `unk_44`            | its `+0x6C`           | `unk_6C`                 |
+  | `WINDOW_TEXT_FIRST`, `_LAST` | the text's members      | `1`, `10`           | `1`, `1`              | `1`, `1`                 |
+  | `WINDOW_TEXT_ATTR(g, m)` | a sprite's attributes        | its `+0x48`         | its `+0x5C`           | `unk_5C`                 |
+  | `WINDOW_TEXT_HEIGHT(g, m)` | a sprite's height scale    | its `+0x18`         | its `+0x54`           | `unk_54`                 |
+  | `WINDOW_TEXT_SHOW(g, m)` | shows a sprite               | `func_80067480`     | `SprAttrReset`        | `HuSprAttrReset`         |
+  | `WINDOW_TEXT_HIDE(g, m)` | hides a sprite               | `func_800674BC`     | `SprAttrSet`          | `HuSprAttrSet`           |
 
   `HuPrcCall`, `HuPrcSleep`, `HuPrcTerminate`, `HuPrcCurrentGet`, `Process` and its fields, and the `EXEC_PROCESS_*`
   values have the same names in every game.
 - The game's `patches/syms.ld` has the natives (`docs/processes.md`, and `src/hud.cpp`'s `recomp_hud_widest` and, for a game
-  whose minigame draws a picture in front of its scene, `recomp_hud_front_pictures`), and its
+  whose minigame draws a picture in front of its scene, `recomp_hud_front_pictures`, and for one that hides a message
+  box's text, `src/window_text.cpp`'s `recomp_window_text_clean`), and its
   `patches/survey.c` a `survey_tick`, which the scheduler calls once a frame.
 - The game's `us.toml` hooks the sprite manager (with each sprite's width and place on the screen, from its own layout
   of a sprite), its board's panels, its message module's letters, a minigame's corner HUD and Bobsled Run's bar for `src/hud.cpp`, and

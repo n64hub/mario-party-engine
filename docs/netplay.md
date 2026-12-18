@@ -340,6 +340,8 @@ to `mp_play_aspect_ratio`:
   patch and us.toml's hooks), the Tidal Toss wall's radius, the board's hide test and the Lakitu's x in us.toml. The
   rest only draw: the 2D background's zoom, the split screens' edges (widescreen.c) and recomp_api.cpp's list
   rewriters.
+- **All three**: Message Box Text (`recomp_window_text_clean`, src/window_text.cpp) hides a box's text by writing its
+  sprites' attributes in RDRAM, so it is one of the settings a match checks in every game.
 
 ### The desync checker
 
