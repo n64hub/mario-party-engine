@@ -8,7 +8,7 @@ python -I np_test.py [SECONDS=200] --exe GAME.exe [--game-id ID] [--config-dir D
                   [--seat-mods SEAT:+a,-b] [--seat-option SEAT:key=value] [--seat-config SEAT:modid]
                   [--seat-save SEAT:new|FILE] [--seat-rm SEAT:file] [--aspect Original|Expand]
                   [--seat-aspect SEAT:Original|Expand] [--seat-window SEAT:WxH] [--profile NAME] [--seed S] [--outage SEAT:A-B]
-                  [--nat SEAT:SECS] [--pads SEAT:SPEC]
+                  [--nat SEAT:SECS] [--hold SEAT:A-B] [--pads SEAT:SPEC]
                   [--keep-copies] [--fresh-copies] [--replay FILE]
 
 --exe GAME.exe: the game's program. Its folder is copied into the test copies (COPIES\\A, B, ...), never run.
@@ -56,6 +56,10 @@ windows of different shapes play one match (with Expand: --seat-window 1:1280x72
 link of its own with that profile's conditions both ways (clean, lan, good, bad, awful), seeded by --seed (default 1).
 --outage SEAT:A-B: that guest's link carries nothing from A to B seconds after the relay starts (the player drops
 and comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds.
+--hold SEAT:A-B: that copy's game is stopped from A to B seconds after the copies started, then carries on (a laptop
+that sleeps, a PC that hitches: SIGSTOP and SIGCONT; NtSuspendProcess on Windows). It sends nothing meanwhile, so with
+--nat SEAT:SECS shorter than B - A its router forgets it and its next packet comes from a new port. An --outage alone
+never does that: a running game sends every frame, into the outage too.
 --pads SEAT:SPEC: that copy's controller 1 is an emulated player (MPNET_PADS: random:SEED[:HOLD], script:FILE or
 record:FILE[@PORT]), every copy's own controllers left as they are.
 Every copy logs its frames' timing (MPNET_LAG, seatN\\lag.txt); the report gives the lag (lag.py): input delay,
@@ -201,6 +205,28 @@ def close_game(p):
     except subprocess.TimeoutExpired:
         p.kill()
         p.wait(10)
+
+
+def hold_game(p, stop):
+    """Stops (stop=True) or continues a game this tool started: that process only, the way a laptop sleeps."""
+    if p.poll() is not None:
+        return
+    if os.name != 'nt':
+        import signal
+        os.kill(p.pid, signal.SIGSTOP if stop else signal.SIGCONT)
+        return
+    import ctypes
+    k32, ntdll = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('ntdll')
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x0800, False, p.pid)  # PROCESS_SUSPEND_RESUME
+    if not h:
+        raise OSError(ctypes.get_last_error(), 'OpenProcess of the game %d' % p.pid)
+    try:
+        status = (ntdll.NtSuspendProcess if stop else ntdll.NtResumeProcess)(ctypes.c_void_p(h))
+        if status:
+            raise OSError('%s: 0x%08x' % ('NtSuspendProcess' if stop else 'NtResumeProcess', status & 0xffffffff))
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
 
 
 def screenshot(p, folder, t_ms):
@@ -391,6 +417,8 @@ def main():
     envs, procs = [], []
     drops = dict((s, float(v)) for s, v in per_seat(args, '--drop'))
     rejoins = dict((s, float(v)) for s, v in per_seat(args, '--rejoin'))
+    holds = {s: tuple(float(x) for x in v.split('-', 1)) for s, v in per_seat(args, '--hold')}
+    held = {}  # seat -> its game, while --hold has it stopped
     for s, c in enumerate(copies):
         d = os.path.join(out, 'seat%d' % s)
         os.makedirs(d, exist_ok=True)
@@ -440,6 +468,15 @@ def main():
                 env = dict(envs[s], MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'))
                 second[s] = start_game(copy_exe[s], copies[s], env, open(os.path.join(out, 'seat%dr.log' % s), 'w'),
                                        seat_args(args, game_args, s))
+        for s, (a, b) in holds.items():
+            p = second.get(s, procs[s])
+            if s not in held and a <= now < b and p.poll() is None:
+                hold_game(p, True)
+                held[s] = p
+                say('copy %s stopped at %.1f s (--hold %g-%g)' % (chr(65 + s), now, a, b))
+            elif s in held and now >= b:
+                hold_game(held.pop(s), False)
+                say('copy %s carries on at %.1f s' % (chr(65 + s), now))
         if found_at is None and os.path.exists(host_log) and 'DIFFERENT' in open(host_log, errors='replace').read():
             found_at = now
         if every and now >= next_shot:
@@ -448,6 +485,8 @@ def main():
                 screenshot(second.get(s, p), os.path.join(out, 'seat%d' % s, 'frames'), ms)
             next_shot = now + every / 1000
         time.sleep(0.2)
+    for p in held.values():  # a stopped game can't close: it carries on first
+        hold_game(p, False)
     for p in procs + list(second.values()):
         close_game(p)
     if net:

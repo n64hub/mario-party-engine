@@ -505,7 +505,9 @@ lag numbers:
    ```
 
 2. **The game itself, through gpu-queue.** `tools/netplay/np_test.py` starts a copy of a real game per player on one
-   machine. `--profile bad --seed 7` puts the same network emulator between them (`--outage`, `--nat` as above),
+   machine. `--profile bad --seed 7` puts the same network emulator between them (`--outage`, `--nat` as above;
+   a game sends every frame, into an outage too, so its router only forgets it while `--hold SEAT:A-B` has that copy
+   stopped, as a laptop sleeps: `--hold 3:300-306 --nat 3:2` brings seat 3 back from a new port),
    `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` and `--seat-window SEAT:WxH` (the
    window's size, e.g. `--seat-window 2:1680x720` for 21:9) give copies different window shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
    rdiff.py's account of the memory, and the lag. Several copies of a game on one GPU are heavy: bots run it as a
