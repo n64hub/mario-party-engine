@@ -173,6 +173,7 @@ struct Page {
     std::vector<Label*> player_lines;
     Label* not_yet = nullptr;
     Label* differences = nullptr;
+    Label* links = nullptr;    // the pairs of guests whose pads will go through the host
     Button* start_button = nullptr;
     Button* ready_button = nullptr;
     bool ready = false;
@@ -353,7 +354,7 @@ void show_home(const std::string& why) {
     Page& p = page();
     p.body->clear_children();
     p.player_lines.clear();
-    p.not_yet = p.differences = nullptr;
+    p.not_yet = p.differences = p.links = nullptr;
     p.start_button = p.ready_button = nullptr;
     p.code_in = nullptr;
     p.shape.clear();
@@ -416,6 +417,23 @@ std::string port_name(const netplay::LobbyView& v, const std::string& who) {
     return "Nobody";
 }
 
+// Before the start: which two guests can't reach each other straight, so their pads go through the host.
+std::string links_text(const netplay::LobbyView& v) {
+    auto name = [&](int seat) {
+        for (auto& pl : v.players) {
+            if (pl.seat == seat) return pl.name + (pl.you ? " (you)" : "");
+        }
+        return std::string("Player");
+    };
+    std::string s;
+    for (auto& pr : v.via_host) {
+        s += (s.empty() ? "" : "\n") + name(pr.first) + " and " + name(pr.second) +
+             " can't reach each other directly: their pads will go through the host, which adds input delay for "
+             "both.";
+    }
+    return s;
+}
+
 // What the room page is built from; the texts that change often (ping, ready, why not yet) are set in place.
 std::string shape_of(const netplay::LobbyView& v) {
     std::string s = std::to_string(int(v.stage)) + (v.host ? "h" : "g") + std::to_string(v.delay) +
@@ -451,6 +469,7 @@ void build_room(const netplay::LobbyView& v) {
             });
         }
     }
+    p.links = text(p.body, links_text(v), theme::Typography::LabelMD);
 
     text(p.body, "Controller ports", theme::Typography::Header3);
     for (int port = 0; port < netplay::PORTS; port++) {
@@ -540,6 +559,7 @@ void update_room(const netplay::LobbyView& v) {
         for (auto& line : v.differences) d += "\n" + line;
         p.differences->set_text(d);
     }
+    if (p.links) p.links->set_text(links_text(v));
     if (p.not_yet) p.not_yet->set_text(v.host ? v.not_yet : "");
     if (p.start_button) p.start_button->set_enabled(v.can_start);
 }

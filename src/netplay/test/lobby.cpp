@@ -7,16 +7,22 @@
 //   full      a room of two turns a third player away, saying it is full
 //   cookie    an HI gets no seat and no ROOM until it says back the cookie the host sent its address, and the
 //             cookie is smaller than the HI (a made-up sender's address gets nothing bigger than what was sent)
+//   links     three guests, one behind a forwarder that passes only the host's packets and its own to the host:
+//             before the start every copy's room says that one and each of the others can't link straight (their
+//             pads will go through the host), and the two others can; a stranger's forged LINKs (every seat, the
+//             room's key, guessed secrets) to the guests change nothing
 //   online    the Online menu's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
 //             "Online"): off with MPNET_ONLINE unset, empty, 0 or anything but 1; on with 1
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -270,7 +276,7 @@ struct Packet {
     Packet& u16(uint16_t v) { return u8(uint8_t(v)).u8(uint8_t(v >> 8)); }
     Packet& u32(uint32_t v) { return u16(uint16_t(v)).u16(uint16_t(v >> 16)); }
     Packet& u64(uint64_t v) { return u32(uint32_t(v)).u32(uint32_t(v >> 32)); }
-    Packet(uint8_t type, uint64_t key) { u32(0x424C504Du).u8(2).u8(type).u16(0).u64(key); }
+    Packet(uint8_t type, uint64_t key) { u32(0x424C504Du).u8(3).u8(type).u16(0).u64(key); }
 };
 uint64_t get64(const uint8_t* p) {
     uint64_t v = 0;
@@ -285,7 +291,7 @@ void test_cookie() {
     const uint64_t id = 0x5EED5EED12345678ull;
     auto hi = [&](uint64_t cookie) {
         Packet p(1, 0x1234);  // HI
-        p.u64(id).u32(0).u32(0).u8(3).u8('E').u8('v').u8('e').u8(0).u32(0).u64(cookie);
+        p.u64(id).u32(0).u32(0).u8(3).u8('E').u8('v').u8('e').u8(0).u32(0).u64(cookie).u8(0);
         return p.b;
     };
     std::vector<uint8_t> first = hi(0);
@@ -323,6 +329,90 @@ void test_cookie() {
     CHECK(wait_for([&] { return player(host->view(), "Eve") != nullptr; }), "Eve has a seat with the cookie");
 }
 
+void test_links() {
+    auto host = open_host(options("Host"));
+    // Cat's way to the host: what comes from Cat goes to the host, what comes from the host goes to Cat, nothing else
+    UdpSocket fw, cs;
+    CHECK(fw.open(0) && cs.open(0), "the forwarder's and Cat's sockets");
+    const Addr host_at = local(host->view().port), cat_at = local(cs.local_addr().port);
+    std::atomic<bool> over{false};
+    std::thread forward([&] {
+        uint8_t buf[1500];
+        while (!over) {
+            Addr from;
+            int n = fw.recv_from(buf, sizeof buf, from, 10);
+            if (n <= 0) continue;
+            if (from == host_at) {
+                fw.send_to(cat_at, buf, size_t(n));
+            } else if (from == cat_at) {
+                fw.send_to(host_at, buf, size_t(n));
+            }
+        }
+    });
+    // a stranger sends LINKs to every guest, as every seat, with the room's key and guessed secrets
+    std::vector<uint16_t> targets;
+    std::mutex tm;
+    std::thread eve([&] {
+        UdpSocket e;
+        e.open(0);
+        uint64_t guess = 0;
+        while (!over) {
+            std::vector<uint16_t> to;
+            {
+                std::lock_guard<std::mutex> lock(tm);
+                to = targets;
+            }
+            for (uint16_t port : to) {
+                for (uint8_t from = 0; from < 5; from++) {
+                    for (uint8_t seat = 0; seat < 5; seat++) {
+                        Packet p(6, 0x1234);
+                        p.u64(guess++ % 3 ? guess * 0x9E3779B97F4A7C15ull : 0).u8(from).u8(seat);
+                        e.send_to(local(port), p.b.data(), p.b.size());
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    std::string why;
+    auto a = Lobby::join(local(host->view().port), options("Ann"), why);
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Ann in");
+    auto b = Lobby::join(local(host->view().port), options("Bob"), why);
+    CHECK(wait_for([&] { return host->view().players.size() == 3; }), "Bob in");
+    {
+        std::lock_guard<std::mutex> lock(tm);
+        // Ann's and Bob's ports are unknown to the test: the stranger aims at Cat's, and at the ports either side
+        targets = {cs.local_addr().port};
+        for (int d = -3; d <= 3; d++) {
+            uint16_t port = uint16_t(cat_at.port + d);
+            if (d && port != host_at.port && port != fw.local_addr().port) targets.push_back(port);
+        }
+    }
+    auto c = Lobby::join(std::move(cs), local(fw.local_addr().port), options("Cat"));
+    CHECK(wait_for([&] { return host->view().players.size() == 4; }), "Cat in");
+    auto seat = [&](const char* name) {
+        const LobbyPlayer* p = player(host->view(), name);
+        return p ? p->seat : -1;
+    };
+    int sa = seat("Ann"), sb = seat("Bob"), sc = seat("Cat");
+    std::vector<std::pair<int, int>> want = {{std::min(sa, sc), std::max(sa, sc)}, {std::min(sb, sc), std::max(sb, sc)}};
+    std::sort(want.begin(), want.end());
+    auto says = [&](const Lobby& l) {
+        auto v = l.view().via_host;
+        std::sort(v.begin(), v.end());
+        return v == want;
+    };
+    CHECK(wait_for([&] { return says(*host) && says(*a) && says(*b) && says(*c); }, 6000),
+          "every room says Cat links to neither Ann nor Bob (host: %zu pairs, Ann: %zu)", host->view().via_host.size(),
+          a->view().via_host.size());
+    // and stays so while the stranger keeps on: Ann and Bob stay linked
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(says(*host) && says(*a), "still: host %zu pairs, Ann %zu", host->view().via_host.size(),
+          a->view().via_host.size());
+    over = true;
+    forward.join();
+    eve.join();
+}
 
 // value null: unset.
 void set_env(const char* name, const char* value) {
@@ -358,7 +448,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"room", test_room}, {"differs", test_differs}, {"match", test_match}, {"leave", test_leave},
-                 {"full", test_full}, {"cookie", test_cookie}, {"online", test_online}};
+                 {"full", test_full}, {"cookie", test_cookie}, {"links", test_links}, {"online", test_online}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;

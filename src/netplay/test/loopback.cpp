@@ -515,9 +515,10 @@ void test_aspect(const std::string& logs) {
           g.play_aspect);
 }
 
-// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 3, u8 type, u8 seat, u8 0, u64 key, u32 gen.
+// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 5, u8 type, u8 seat, u8 0, u64 key, u32 gen.
+// (The core drops another version's packets unread: a forged one must have the core's own to test anything.)
 std::vector<uint8_t> forged(uint8_t type, uint8_t seat, uint64_t key, uint32_t gen) {
-    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 3, type, seat, 0};
+    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 5, type, seat, 0};
     for (int i = 0; i < 8; i++) p.push_back(uint8_t(key >> (8 * i)));
     for (int i = 0; i < 4; i++) p.push_back(uint8_t(gen >> (8 * i)));
     p.resize(p.size() + 64, 0);  // a body of zeros: a BYE's text, a frame of nothing
@@ -542,7 +543,7 @@ void test_takeover() {
         UdpSocket e;
         e.open(0);
         while (!over) {
-            for (uint8_t type = 1; type <= 11; type++) {
+            for (uint8_t type = 1; type <= 12; type++) {  // HELLO to PEER
                 for (uint32_t gen = 0; gen < 3; gen++) {
                     for (uint64_t key : {uint64_t(0xC0FFEE), uint64_t(0)}) {
                         auto p = forged(type, 1, key, gen);  // as the guest, to the host
@@ -568,6 +569,70 @@ void test_takeover() {
     check_frames(h, g);
     CHECK(same_ram(h, g), "the copies' RDRAM differs");
     std::printf("  (%d forged datagrams)\n", sent.load());
+}
+
+// Four players on this machine: every guest links straight to the other two (PEER), and every copy plays the same
+// frames from the same reports. Forged PEERs (the room's key, the seat's own, another pair's way) are dropped: had one
+// been taken, its sender's address would be where that guest's reports go, and the link to the real one would stall.
+void test_links() {
+    Copy c[4];
+    c[0].cfg = host_cfg(4);
+    if (!c[0].sock.open(0)) {
+        failures++;
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        c[i].seat = i;
+        if (i) {
+            c[i].cfg = guest_cfg(c[0].sock.local_addr().port);
+            c[i].cfg.want_seat = i;
+            c[i].drop = [](UdpSocket&, const uint8_t*, size_t) { return false; };
+            CHECK(c[i].sock.open(0), "socket %d", i);
+        }
+    }
+    uint16_t port[4];
+    for (int i = 0; i < 4; i++) port[i] = c[i].sock.local_addr().port;
+    std::atomic<bool> over{false};
+    std::thread eve([&] {
+        UdpSocket e;
+        e.open(0);
+        while (!over) {
+            for (int to = 1; to < 4; to++) {
+                for (int as = 0; as < 5; as++) {
+                    for (uint32_t gen = 0; gen < 2; gen++) {
+                        for (uint64_t key : {uint64_t(0xC0FFEE), uint64_t(0)}) {
+                            auto p = forged(12, uint8_t(as), key, gen);
+                            e.send_to(Addr{0x7F000001u, port[to]}, p.data(), p.size());
+                        }
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    std::thread t[4];
+    for (int i = 0; i < 4; i++) {
+        t[i] = std::thread([&c, i] { c[i].run(); });
+    }
+    for (auto& x : t) {
+        x.join();
+    }
+    over = true;
+    eve.join();
+    for (int i = 0; i < 4; i++) {
+        CHECK(c[i].connected && c[i].agreed.size() == c[i].frames, "copy %d played %zu of %u frames: %s", i,
+              c[i].agreed.size(), c[i].frames, c[i].error.c_str());
+    }
+    for (int i = 1; i < 4; i++) {
+        uint32_t want = 0xEu & ~(1u << i);
+        CHECK(c[i].stats.linked == want, "seat %d linked straight to 0x%X, not 0x%X", i, c[i].stats.linked, want);
+        size_t n = std::min(c[0].agreed.size(), c[i].agreed.size()), differ = n;
+        for (size_t f = 0; f < n && differ == n; f++) {
+            if (!(c[0].agreed[f] == c[i].agreed[f])) differ = f;
+        }
+        CHECK(differ == n, "seat %d's agreed frame %zu differs from the host's", i, differ);
+        CHECK(same_ram(c[0], c[i]), "seat %d's RDRAM differs from the host's", i);
+    }
 }
 
 // The noise list's lines: the reason after the addresses, or as a comment; a range with no reason is refused.
@@ -619,6 +684,7 @@ int main(int argc, char** argv) {
         {"aspect", [&] { test_aspect(logs); }},
         {"noise", test_noise_list},
         {"takeover", test_takeover},
+        {"links", test_links},
     };
     std::filesystem::create_directories(logs + "/repair");
     for (auto& t : tests) {

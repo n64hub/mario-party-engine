@@ -53,7 +53,8 @@ on the host's save, in saves/ID/online.bin), and the online saves must end the s
 that copy's alone. --seat-window SEAT:WxH: that copy's window opens at W by H (the game's --window), so copies with
 windows of different shapes play one match (with Expand: --seat-window 1:1280x720 --seat-window 2:1680x720).
 --profile NAME: play over the network emulator (relay.py, in this process): every guest reaches the host through a
-link of its own with that profile's conditions both ways (clean, lan, good, bad, awful), seeded by --seed (default 1).
+link of its own with that profile's conditions both ways (clean, lan, good, bad, awful), seeded by --seed (default 1),
+and in a match of 3-4 every two guests have a link of their own too (as emu.py's).
 --outage SEAT:A-B: that guest's link carries nothing from A to B seconds after the relay starts (the player drops
 and comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds.
 --hold SEAT:A-B: that copy's game is stopped from A to B seconds after the copies started, then carries on (a laptop
@@ -401,13 +402,20 @@ def main():
     port = 27000 + os.getpid() % 1000
     join_port = int(opt(args, '--join-port', port))
     net = None
-    if '--profile' in args:  # the network emulator: a link per guest, its conditions both ways
+    guest_port = {s: port + s for s in range(1, seats)}  # a guest's own port: where its pair links send
+    pairs = [(a, b) for a in range(1, seats) for b in range(a + 1, seats)]
+    if '--profile' in args:  # the network emulator: a link per guest and per two guests, its conditions both ways
         outages = {s: tuple(float(x) for x in v.split('-', 1)) for s, v in per_seat(args, '--outage')}
         nats = {s: float(v) for s, v in per_seat(args, '--nat')}
-        net = relay.Relay([relay.Link(name='seat%d' % s, target=('127.0.0.1', port),
-                                      to_target=relay.PROFILES[opt(args, '--profile')],
-                                      outages=[outages[s]] if s in outages else [], nat_timeout=nats.get(s))
-                           for s in range(1, seats)], seed=int(opt(args, '--seed', '1'))).start()
+        cond = relay.PROFILES[opt(args, '--profile')]
+        links = [relay.Link(name='seat%d' % s, target=('127.0.0.1', port), to_target=cond,
+                            outages=[outages[s]] if s in outages else [], nat_timeout=nats.get(s))
+                 for s in range(1, seats)]
+        # the later guest sends on a pair's link, the earlier is its target (its own port)
+        links += [relay.Link(name='pair%d-%d' % (a, b), target=('127.0.0.1', guest_port[a]), to_target=cond,
+                             outages=[outages[s] for s in (a, b) if s in outages], nat_timeout=nats.get(b))
+                  for a, b in pairs]
+        net = relay.Relay(links, seed=int(opt(args, '--seed', '1'))).start()
         say("network: %s (seed %s) on every guest's link%s%s" % (
             opt(args, '--profile'), opt(args, '--seed', '1'),
             ''.join('; seat %d out %g-%g s' % (s, a, b) for s, (a, b) in sorted(outages.items())),
@@ -429,6 +437,10 @@ def main():
             env['MPNET_HOST'] = str(port)
         else:
             env['MPNET_JOIN'] = '127.0.0.1:%d' % (net.port('seat%d' % s) if net else join_port)
+            if net:
+                env['MPNET_PORT'] = str(guest_port[s])
+                env['MPNET_PEER_VIA'] = ','.join('%d=127.0.0.1:%d' % (a, net.port('pair%d-%d' % (a, b)))
+                                                 for a, b in pairs if b == s)
         if s in pads:
             env['MPNET_PADS'] = pads[s]
         if opt(args, '--delay', 'auto') != 'auto':

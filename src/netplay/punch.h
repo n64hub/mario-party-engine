@@ -10,8 +10,9 @@
 //    the mailbox's, not this file's). The line carries a random nonce of each side's, which is what makes a probe theirs.
 // 3. punch(): both send probes to every address of the other's, every interval_ms, at once. A side's own probe out
 //    through its router opens it for answers from that address; once both have sent, a probe gets through each way. A
-//    side is done when the other says it has heard it, and the socket is connect()ed to the address the peer's probes
-//    came from: the UDP link the netplay core runs on.
+//    side is done when the other says it has heard it, and the address the peer's probes came from is its address: the
+//    socket (not connect()ed: a guest's also hears the other guests of a 3-4 player match) is the UDP link the netplay
+//    core runs on.
 //
 // A probe is 22 bytes starting "MPHP". The side done first may have the other still probing, waiting to hear that it
 // was heard: the core hands every datagram it gets to punch_answer_late() first, which answers a probe and says to drop
@@ -71,7 +72,7 @@ struct PunchOptions {
 
 struct PunchResult {
     bool ok = false;
-    Addr peer;       // where the peer's probes came from; `sock` is connect()ed to it when ok
+    Addr peer;       // where the peer's probes came from: send to it on `sock` when ok
     std::string why; // when not ok: a sentence for the lobby, saying the game falls back to address:port
 };
 
@@ -80,9 +81,11 @@ PunchResult punch(UdpSocket& sock, const Candidates& mine, const Candidates& the
 // Whether a datagram is one of punch()'s probes.
 bool punch_is_probe(const uint8_t* p, size_t n);
 
-// For each datagram the connected socket gets after punch(): true when it is a probe, which the caller drops. A
-// probe from the peer (its nonces) is answered from `sock`, saying it was heard, so a peer still punching is done too.
-bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, const Candidates& mine, const Candidates& theirs);
+// For each datagram the punched socket gets after punch(): true when it is a probe, which the caller drops. A probe
+// from the peer (its nonces, from one of its addresses) is answered to where it came from, saying it was heard, so a
+// peer still punching is done too.
+bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, Addr from, const Candidates& mine,
+                       const Candidates& theirs);
 
 // The host of a room punching to its guests from the room's one socket while the room reads it (lobby.h: every guest
 // talks to the host's socket). Its public port is the same toward each guest whenever a punch can work at all (a cone

@@ -180,12 +180,13 @@ bool from_theirs(const Candidates& theirs, Addr from) {
 
 } // namespace
 
-bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, const Candidates& mine, const Candidates& theirs) {
+bool punch_answer_late(UdpSocket& sock, const uint8_t* p, size_t n, Addr from, const Candidates& mine,
+                       const Candidates& theirs) {
     if (!punch_is_probe(p, n)) return false;
-    if (is_theirs(p, n, mine, theirs)) {
+    if (is_theirs(p, n, mine, theirs) && from_theirs(theirs, from)) {
         uint8_t probe[kProbeSize];
         make_probe(probe, mine, theirs, true);
-        sock.send(probe, sizeof probe);
+        sock.send_to(from, probe, sizeof probe);
     }
     return true;
 }
@@ -230,10 +231,6 @@ PunchResult punch(UdpSocket& sock, const Candidates& mine, const Candidates& the
     // Our last probes said we hear them; send that twice more, so they are done without waiting on punch_answer_late.
     make_probe(probe, mine, theirs, true);
     for (int i = 0; i < 2; i++) sock.send_to(peer, probe, sizeof probe);
-    if (!sock.connect(peer)) {
-        res.why = "The network socket failed while joining. Join by address and port instead.";
-        return res;
-    }
     res.ok = true;
     res.peer = peer;
     return res;
