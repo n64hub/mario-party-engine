@@ -268,8 +268,9 @@
 // there, and a part of another model it comes back beside didn't go anywhere. Mario Party 3's Swinging with Sharks
 // leaves a wake behind each shark, a ripple every 8 frames from a few models it takes in turn, each grown from 0 where
 // the shark was 2 frames before, within a hundredth of its distance of the shark: the shark Baby Bowser rides, and
-// Baby Bowser, were drawn at their own matrix with it, and stepped 4.4 to 5.8 pixels of 640 in one frame between
-// where they otherwise go 2.1 a frame, then 0.4 to 0.7 back (n64hub/mario-party-3-recomp#415).
+// Baby Bowser, were drawn at their own matrix with it: at 120 Hz (4 presents a frame) they moved 3.1 to 3.2 pixels of
+// 640 on the first present and 0.04 to 0.2 on the other three, where they otherwise go 0.95 every present
+// (n64hub/mario-party-3-recomp#415).
 // And a model new in a frame (not drawn in the frame before) draws at their own matrix only the parts at its very place,
 // within a thousandth of their distance from the eye: the setup's BONUS dial is put at the front's own place. Mario
 // Party 2's Give Me a Brake draws the player at the brake lever, in the middle of the train's ring 15,000 units from
