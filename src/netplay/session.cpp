@@ -15,7 +15,8 @@
 //   VERDICT   host -> guest   accepted, or refused with a line for each thing that differs
 //   INPUT     guest -> host   its reports the host hasn't acknowledged (first, for RELAY), its fingerprints, how
 //                             far it has the others' reports; its timing (for the delays and the pace); a repair's
-//                             outcome
+//                             outcome; the other guests it has no straight link to (PEER), so the host sets their
+//                             delays for the way through it
 //   FRAME     host -> guest   every other seat's reports the guest hasn't acknowledged (the host's own and the
 //                             other guests'); the guest's input delay; its timing; a dump request; a repair's frame;
 //                             the match's end
@@ -99,7 +100,7 @@ constexpr int64_t LINK_LIVE_MS = 1000;
 constexpr int64_t LINK_PROBE_MS = 100;
 constexpr size_t LINK_PROBE_BYTES = 64;  // the reports in one such, of its last LINK_PROBE_SPAN frames at most
 constexpr uint32_t LINK_PROBE_SPAN = 4;
-constexpr int64_t LINK_TELL_MS = 5000;   // a guest link not heard by then is logged as going through the host
+constexpr int64_t LINK_WAIT_MS = 1500;   // a guest link not heard by then goes through the host (said, and its delay)
 constexpr uint32_t LINK_SPAN = 64;       // a live link's PEER: the reports of the last LINK_SPAN frames at most
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
@@ -523,6 +524,7 @@ struct Session::State {
     // host: the delay each seat should have, and the tuning of it
     uint32_t want_delay[MAX_SEATS] = {};
     uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    bool via_host[MAX_SEATS][MAX_SEATS] = {};  // host: two guests with no straight link (their INPUT says so)
     int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
@@ -923,6 +925,25 @@ struct Session::State {
             uint32_t d = uint32_t((need + SLACK_MARGIN_US + period_us - 1) / period_us);
             want_delay[s] = std::clamp(std::max(d, floor_of(s)), 1u, MAX_DELAY);
             start_delay = std::max(start_delay, want_delay[s]);
+        }
+    }
+
+    // Host: two guests with no straight link (a guest's INPUT said so) send each other their reports through the
+    // host: each one's delay must cover its way to the host, the host's turn and the host's way on to the other. Raised
+    // to that at once, from the pings (not a window at a time, half the delay again at most, from the slack: seconds
+    // of hitches at the match's start); the slack lowers it if the way is shorter.
+    void way_round(int a, int b) {
+        int64_t P = std::max<int64_t>(period_us, 1);
+        int64_t need = (int64_t(peers[a].ping) + peers[b].ping) * 500 + P;
+        uint32_t d = std::clamp(uint32_t((need + SLACK_MARGIN_US + P - 1) / P), 1u, MAX_DELAY);
+        say("seats %d and %d have no straight link: their reports go through the host", a, b);
+        for (int r : {a, b}) {
+            if (want_delay[r] < d) {
+                say("frame %u: seat %d's input delay %u -> %u (the way through the host)", played, r, want_delay[r], d);
+                want_delay[r] = d;
+                changed_at[r] = played;
+                ok_windows[r] = 0;
+            }
         }
     }
 
@@ -1620,8 +1641,15 @@ struct Session::State {
         for (int k = 0; k < seats; k++) {
             slack[k] = int32_t(r.u32());
         }
+        uint8_t unlinked = r.u8();
         if (r.bad) {
             return;
+        }
+        for (int k = 1; k < seats; k++) {
+            if (k != s && unlinked >> k & 1 && !via_host[s][k]) {
+                via_host[s][k] = via_host[k][s] = true;
+                way_round(s, k);
+            }
         }
         take_lead(p, pos_diff(pos_at(cur_at), their_pos));
         p.lead_out = lead_out;
@@ -2029,6 +2057,7 @@ struct Session::State {
             for (int r = 0; r < seats; r++) {
                 w.u32(uint32_t(last_slack[r]));
             }
+            w.u8(unlinked());
             uint32_t first = std::max(rep_acked, mine.upto > RING ? mine.upto - RING + 1 : 0);
             Writer pkt;
             head(pkt, INPUT);
@@ -2036,6 +2065,18 @@ struct Session::State {
             pkt.bytes(w.buf, w.n);
             send(0, pkt);
         }
+    }
+
+    // A guest: the other guests (a bit by seat) whose straight link hasn't opened in LINK_WAIT_MS of the match.
+    uint8_t unlinked() const {
+        uint8_t m = 0;
+        if (!started || ended || !links_since || now_ms() - links_since <= LINK_WAIT_MS) {
+            return 0;
+        }
+        for (int k = 1; k < seats; k++) {
+            if (k != seat && peers[k].known && !peers[k].link_heard) m |= uint8_t(1u << k);
+        }
+        return m;
     }
 
     // A guest: a PEER to each other guest, with this copy's reports it hasn't (the newest that fit; a probe's few).
@@ -2048,10 +2089,10 @@ struct Session::State {
         for (int k = 1; k < seats; k++) {
             Peer& p = peers[k];
             if (k == seat || !p.known) continue;
-            if (!p.link_heard && !p.link_told && now - links_since > LINK_TELL_MS) {
+            if (!p.link_heard && !p.link_told && now - links_since > LINK_WAIT_MS) {
                 p.link_told = true;
-                say("seat %d's player: no straight link after %d s; their pads come through the host", k,
-                    int(LINK_TELL_MS / 1000));
+                say("seat %d's player: no straight link after %.1f s; their pads come through the host", k,
+                    LINK_WAIT_MS / 1000.0);
             }
             if (!p.link_to) continue;
             bool live = p.link_heard && now - p.link_heard < LINK_LIVE_MS;

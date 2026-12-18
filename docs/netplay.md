@@ -182,7 +182,9 @@ zeroing and the test tools are his; the credit lines in each file say which part
   where routers keep each destination's port the same (the punch's own case), that opens the way both ways. The host
   also passes each guest's reports on to the other guests the moment they come (its receiving thread sends them on as
   a `RELAY`), and a guest takes whichever copy comes first: a pair whose link never opens (a symmetric NAT, a firewall)
-  plays on through the host, at the longer way's delay, and the harness's `linked` says which links opened. Every copy
+  plays on through the host. A guest whose link to another hasn't opened 1.5 s into the match says so in the log and
+  in its INPUT, and the host raises both seats' delays at once to the way through it (both ways to the host and a
+  frame for its turn, from the pings); the harness's `linked` says which links opened. Every copy
   (the host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
   and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
   frames before the first reports are the same on every copy: every fact set, no pads. A report carries its facts'
