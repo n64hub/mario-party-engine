@@ -1776,11 +1776,13 @@ namespace {
     gpr strips_key = 0;
 
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
-    // picture), how they lay (strip_layout), and the palette its tiles take.
+    // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
+    // growing or shrinking (each strip a line under the next, with no joins).
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
         uint64_t placed, layout;
+        bool grown = false;
     };
 
     // By the sprite's address.
@@ -2250,12 +2252,12 @@ namespace {
             otherwise = rescaled || (last.placed != place);
         } else if (laid && !rescaled) {
             otherwise = last.placed != place;
-        } else if (laid && overlapped) {
+        } else if (laid && overlapped && last.grown) {
             otherwise = false;
         } else {
             otherwise = last.layout != layout;
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
         if (last.palette == 0) {
             return;
         }
