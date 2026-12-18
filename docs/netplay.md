@@ -468,7 +468,9 @@ mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online",
 ```
 
 and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
-in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register
+in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl
+`udp.cpp` and `mailbox.cpp` also name their library to the linker, so a program linking another game's netplay
+objects without that game's CMake still links). A program that doesn't register
 shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.

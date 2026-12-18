@@ -21,6 +21,11 @@
 #define NOMINMAX
 #include <windows.h>
 #include <winhttp.h>
+// Named here, as udp.cpp names ws2_32: a program that links the netplay's objects without the game's CMake (one
+// game's objects linked into another's program) has it too, or its link fails on every WinHttp* call.
+#ifdef _MSC_VER
+#pragma comment(lib, "winhttp.lib")
+#endif
 #else
 #include <dlfcn.h>
 #endif
