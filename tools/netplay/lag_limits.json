@@ -1,19 +1,19 @@
 {
-  "about": "Lag limits per network profile for emu.py (tools/netplay): a run over one fails. delay_frames: the input delay, the highest any seat had; stall_ms_per_min: the worst copy's hitches (frames later than one frame after the last, beyond 4 ms), per minute; longest_stall_ms: the longest hitch; input_to_screen_p95_ms: a pad handed to the core to the last copy playing its frame, 95th percentile. Set from the lag table in docs/netplay.md (17 Dec 2026, 8-core Linux, 1800 frames at 2, 3 and 4 players; the worst of the three) with room for a busy CI runner: about three times the stall, a few frames more delay, a third more input to screen. A 3 or 4 player match's guests need about twice a 2 player one's delay: a guest's report goes through the host to the other guests.",
+  "about": "Lag limits per network profile for emu.py (tools/netplay): a run over one fails. delay_frames: the input delay, the highest any seat had; stall_ms_per_min: the worst copy's hitches (frames later than one frame after the last, beyond 4 ms), per minute; longest_stall_ms: the longest hitch; input_to_screen_p95_ms: a pad handed to the core to the last copy playing its frame, 95th percentile. Delay and input to screen set from the lag table in docs/netplay.md (18 Dec 2026, helga, 1800 frames at 2, 3 and 4 players; the worst of the three over two runs) with room for a busy CI runner: a quarter more delay and 2 frames, a third more input to screen; the stalls and the longest as before (about three times the table's). Every two guests link straight, so 3 and 4 players need no more than 2 (a run with a pair that goes through the host is held to sync checks only).",
   "profiles": {
     "clean": {"delay_frames": 3, "stall_ms_per_min": 1000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 50},
-    "lan": {"delay_frames": 3, "stall_ms_per_min": 1000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 60},
-    "rtt30": {"delay_frames": 6, "stall_ms_per_min": 1500, "longest_stall_ms": 60, "input_to_screen_p95_ms": 100},
-    "rtt60": {"delay_frames": 8, "stall_ms_per_min": 1500, "longest_stall_ms": 80, "input_to_screen_p95_ms": 130},
-    "rtt120": {"delay_frames": 12, "stall_ms_per_min": 2000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 210},
-    "rtt200": {"delay_frames": 18, "stall_ms_per_min": 2500, "longest_stall_ms": 160, "input_to_screen_p95_ms": 330},
-    "jitter5": {"delay_frames": 9, "stall_ms_per_min": 2000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 150},
-    "jitter20": {"delay_frames": 11, "stall_ms_per_min": 3000, "longest_stall_ms": 100, "input_to_screen_p95_ms": 170},
-    "jitter50": {"delay_frames": 15, "stall_ms_per_min": 3000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 250},
-    "loss1": {"delay_frames": 10, "stall_ms_per_min": 1500, "longest_stall_ms": 100, "input_to_screen_p95_ms": 140},
-    "loss5": {"delay_frames": 10, "stall_ms_per_min": 3000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 160},
+    "lan": {"delay_frames": 3, "stall_ms_per_min": 1000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 50},
+    "rtt30": {"delay_frames": 6, "stall_ms_per_min": 1500, "longest_stall_ms": 60, "input_to_screen_p95_ms": 70},
+    "rtt60": {"delay_frames": 7, "stall_ms_per_min": 1500, "longest_stall_ms": 80, "input_to_screen_p95_ms": 100},
+    "rtt120": {"delay_frames": 10, "stall_ms_per_min": 2000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 150},
+    "rtt200": {"delay_frames": 14, "stall_ms_per_min": 2500, "longest_stall_ms": 160, "input_to_screen_p95_ms": 210},
+    "jitter5": {"delay_frames": 9, "stall_ms_per_min": 2000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 120},
+    "jitter20": {"delay_frames": 9, "stall_ms_per_min": 3000, "longest_stall_ms": 100, "input_to_screen_p95_ms": 120},
+    "jitter50": {"delay_frames": 11, "stall_ms_per_min": 3000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 170},
+    "loss1": {"delay_frames": 9, "stall_ms_per_min": 1500, "longest_stall_ms": 100, "input_to_screen_p95_ms": 120},
+    "loss5": {"delay_frames": 10, "stall_ms_per_min": 3000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 140},
     "good": {"delay_frames": 8, "stall_ms_per_min": 5000, "longest_stall_ms": 400, "input_to_screen_p95_ms": 200},
-    "bad": {"delay_frames": 24, "stall_ms_per_min": 4000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 420},
-    "awful": {"delay_frames": 45, "stall_ms_per_min": 6000, "longest_stall_ms": 500, "input_to_screen_p95_ms": 820}
+    "bad": {"delay_frames": 16, "stall_ms_per_min": 4000, "longest_stall_ms": 200, "input_to_screen_p95_ms": 250},
+    "awful": {"delay_frames": 29, "stall_ms_per_min": 6000, "longest_stall_ms": 500, "input_to_screen_p95_ms": 480}
   }
 }
