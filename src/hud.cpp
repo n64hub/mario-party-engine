@@ -338,7 +338,8 @@
 //   the screen's top, 15 strips 10 rows each, and the frames between the game's drew it torn into strips, stretched
 //   rows and gaps. mp_hud_sprite_left and mp_hud_sprite_right, from a game's hook where the sprite manager drops a
 //   sprite wholly off the screen (its left past 320, its right before 0), say where the window's edges are in the
-//   sprite's x, moved or not, so one in the window's sides is drawn.
+//   sprite's x, moved or not, so one in the window's sides is drawn: in an online match the play window's, which every
+//   copy shares, since what the game drops stays in its memory.
 //   Every other sprite in the 4:3 middle (none of a panel's, a side's or the bar's) is drawn the same way, where the
 //   game puts it and cut off at the window's edges: Shell Game's coins, poured from past the screen's top-left corner
 //   into the player, were cut off at 4:3's left edge, and those wholly past it not drawn. Only one that reaches past
@@ -1368,6 +1369,16 @@ namespace {
     int32_t reach_past_4x3() {
         float half = picture_short_half();
         float wide = (half > 0.0f) ? half * 2.0f : SCREEN_H * picture_aspect();
+        int32_t reach = (int32_t)std::ceil((wide - SCREEN_W) / 2.0f);
+        return std::min(std::max(reach, 0), REACH_MOST);
+    }
+
+    // As reach_past_4x3, by the aspect the game plays by (mp_display_list::play_aspect) rather than the window's: what
+    // a sprite past 4:3 is kept or dropped by stays in the game's memory (mp_hud_sprite_left).
+    int32_t play_reach_past_4x3() {
+        float play = mp_display_list::play_aspect();
+        bool short_of = !picture_4x3 && (picture_widest > 0.0f) && (picture_widest < play);
+        float wide = SCREEN_H * (short_of ? picture_widest : play);
         int32_t reach = (int32_t)std::ceil((wide - SCREEN_W) / 2.0f);
         return std::min(std::max(reach, 0), REACH_MOST);
     }
@@ -3809,19 +3820,31 @@ static void lift_end(uint8_t* rdram, gpr gfx) {
 }
 
 // Where the game cuts the sprite being drawn, in its x: 0 and 320 but for one reaching past 4:3, REACH_SPARE past the
-// window's left and right edges.
+// play window's left and right edges, in its x as moved (mp_hud_sprite_reach). Whether the game draws a sprite or drops
+// it stays in its memory (Mario Party 3's sprite manager fills its frame's buffer and its sprites' places by it), so
+// it is by the aspect the game plays by, not the window's (play_reach_past_4x3): in a match a 4:3 window dropped the
+// title screen's sprites past 4:3 that its 16:9 and 21:9 peers drew, and the copies differed until they left it.
+// Out of one the play aspect is the window's, and so the reach sprite_reach is. One a narrower window draws past its
+// edges is drawn there, where the window cuts it.
+static int32_t sprite_drop_reach() {
+    const int32_t reach = play_reach_past_4x3();
+    return (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+}
+
 extern "C" float mp_hud_sprite_left(uint8_t* rdram) {
     if (!sprite_reaching) {
         return 0.0f;
     }
-    return (sprite_moved != 0) ? 0.0f : (float)-sprite_reach;
+    const int32_t moved = (sprite_moved != 0) ? sprite_reach : 0;
+    return (float)(moved - sprite_drop_reach());
 }
 
 extern "C" float mp_hud_sprite_right(uint8_t* rdram) {
     if (!sprite_reaching) {
         return (float)SCREEN_W;
     }
-    return (float)(SCREEN_W + sprite_reach * ((sprite_moved != 0) ? 2 : 1));
+    const int32_t moved = (sprite_moved != 0) ? sprite_reach : 0;
+    return (float)(SCREEN_W + moved + sprite_drop_reach());
 }
 
 namespace {

@@ -1,0 +1,650 @@
+# Online play
+
+## Joining without port forwarding
+
+Two players behind home routers reach each other with a hole punch (`src/netplay/punch.h`, `stun.h`, `udp.h`), written
+from scratch for this engine from the standard technique: RFC 5389 (STUN) for each side's public address, RFC 8445's
+connectivity checks for the punch itself. No other project's punch code was read or copied.
+
+1. **Gather.** Each player opens one UDP socket and asks STUN servers which public address and port it leaves its
+   router from. Two servers' answers tell whether the router keeps one port for every destination (most home routers:
+   the punch works) or gives each destination its own (a symmetric NAT: it cannot). The socket's LAN address is added,
+   for two players in the same home.
+2. **Swap.** The two exchange one line each, `mpp1 <nonce> <nat> <address:port>...`, through the room's mailbox (room
+   codes, below). The nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
+3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
+   through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
+   side is done when the other says it heard it; the socket is then connected to the address the peer's probes came
+   from and handed to the netplay core. The core passes each datagram to `punch_answer_late()` first, which answers a
+   probe from a peer still punching and tells the core to drop it.
+4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
+   the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
+   UPnP). The Online menu shows it on its page, where Join by address is.
+
+### Room codes and the mailbox
+
+A room hosted with a room code (`src/netplay/room_code.h`) is joined with the code alone, like `K7PM-4XQ2-HT9C`: 12
+characters from an alphabet without 0, O, 1 and I, holding 56 random bits (the room's secret) and a 4-bit check, so
+most typos are refused at once. Everything comes from the secret: the room's mailbox, the key its notes are sealed with,
+and the room's key (`LobbyOptions::key`, the match's too). The format and the mailbox follow drwienerful's handover
+(`roomcode.h`, `mailbox.c`; GPL-3.0-or-later), written anew for the engine.
+
+The mailbox (`src/netplay/mailbox.h`) is a topic on a public [ntfy](https://ntfy.sh) server. Its name is
+`mpnet-` and 24 hex digits of SHA-256(secret, `mpnet-topic`), so it says nothing about the room or the code. A note is
+one POST of a base64url text: a fresh 12-byte nonce, the note sealed with AES-256-GCM under SHA-256(secret,
+`mpnet-aes`), and its 16-byte tag. A note that does not open under the key (anyone else's, or damaged) is dropped.
+Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its own. The HTTP is the system's
+(WinHTTP on Windows, libcurl elsewhere, loaded only when a room code is used) and the AES-GCM is the engine's own
+(NIST SP 800-38D, checked against its test vectors), so no library is added.
+
+- **Hosting.** The host opens the room's UDP socket, gathers on it (step 1), makes the secret and posts `h <its line>`,
+  then opens the room on that socket and shows the code. While the room is open it reads the mailbox: for each guest's
+  `g <line>` it probes that guest from the room's socket (`PunchHost`) and answers the guest's probes, so a room of
+  four is one socket on the host, one on each guest and one punch per guest. A match that starts closes the mailbox.
+- **Joining.** The guest reads the code, opens a socket, gathers, posts `g <its line>`, waits up to 15 s for the host's
+  line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
+- **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
+  host's line came); or the punch's sentence (step 4). Each points to hosting or joining by address and port.
+
+`MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
+`MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
+
+### Outside services it talks to
+
+| Service | What for | What it sees |
+| --- | --- | --- |
+| `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
+| `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
+| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
+| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, The Online menu), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
+
+Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
+a room joined by address uses no mailbox. UPnP never leaves the home network.
+
+### What the network can and can't do
+
+Every packet path was reviewed before online play shipped (A1's core, A3's room and menu, A5's punch, room codes and
+mailbox). In short: the packets are not encrypted, so anyone who can see them can read them and send their own, but
+anyone who can't see them can't take a seat, move one, end a match or change a frame.
+
+- **What goes in clear.** The core's packets (`MPNP`) and the room's (`MPLB`) are plain UDP: the pads, names, pings,
+  the game check's lines, the save and the room's 64-bit key. Someone on the way (the same Wi-Fi, a router, the
+  internet company) can read all of it and send packets as any player: end the match, or play someone's pads. Only
+  the mailbox's notes are sealed (AES-256-GCM, above). Sealing every packet would close this in room-code rooms only
+  (an address room has no secret to seal with), and it is not done.
+- **The keys.** An address room's key is `room_key(game_id)`, which anyone can work out: it keeps other programs' and
+  other games' packets out, nothing more. A room code's key comes from the code's secret, so nobody can guess it, but
+  it goes in clear, so anyone on the way has it.
+- **A seat is its address and its secret.** HELLO (only ever to the host) and PONG (only ever to a guest) carry the
+  room's key. In its PONG, sent to that address alone, the host gives each seat a random 64-bit secret; every other
+  packet's key is the room's key XOR the seat's secret, either way. So a packet with only the room's key (from any
+  guest, or anyone with the address) can't pass as another seat, move a seat (or the host) to another address, or
+  answer for them. After the start no HELLO gets a seat. A match started from a room gives each seat only to the
+  address the room had for it (`Config::seat_addr`); a match started by `MPNET_JOIN` (tests, the harness) gives a
+  seat to the first HELLO with the key. `netplay_loopback takeover` sends both copies every kind of packet as the
+  other seat, with and without the key, the whole match; the match plays on unharmed.
+- **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
+  from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
+  100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
+  so nobody off the way can close or rewrite a guest's room.
+- **Bounds.** Every count a packet gives is checked before it is used: 2 to 4 seats; frames in a ring of 256, a delay
+  of at most 60; 1400 bytes a datagram; 1 MB a blob (the save, the turn save); 4096 datagrams waiting for the game's
+  thread; a game set of 64 KB, at most 64 items of 64 characters; a name of 24; 900 bytes of difference lines; a
+  repair's pieces only inside the game's RDRAM; a mailbox note of 1 KB; 16 punches at a time and 256 for a room's
+  life. Nothing a packet says grows memory past these.
+- **Nothing runs as code.** No packet carries code or a file to load (the handover's `modfix.c` is not here). The
+  host's save becomes `online.bin`, sized to the game's save; its options reach `apply_options` only for the keys the
+  game lists, each once (the game checks their values); its turn save reaches the game's `restart` hook, which must
+  check its size before using it (`engine_native.h`).
+- **The host is trusted with the game, not the PC.** The host decides every frame, sends the save, the options and
+  the turn save, and a repair writes its RDRAM into the others'. So a host can play anyone's pads and change the
+  game's state on every copy, as a host of a board game can. It can't reach past the game's emulated memory and
+  save. A guest only ever hears the host (the host passes the others' pads on).
+- **The mailbox** (room codes). ntfy.sh sees each player's public IP, when they post and read, the topic, the sealed
+  notes' sizes and the User-Agent `mario-party-engine-netplay`: so which IPs met in one room, but not the notes'
+  addresses, names or anything of the game. The code's 56 random bits can't be guessed through the mailbox, but the
+  topic and the room's key are each a SHA-256 of the secret, so whoever has one (ntfy, or anyone on the way who reads
+  a packet) can find the code offline in about 2^55 SHA-256s: weeks on one graphics card, hours on many. By then the
+  room is long closed, and the code gives no more than they already see.
+- **Punching.** Every holder of the code reads every line. A guest takes the host's probes only from the host's own
+  addresses (its line's), so another holder can't answer as the host. The host probes the addresses in each guest's
+  line, at most 8, never 0.x, multicast or broadcast, each line once and 16 at a time: someone with the code can have
+  the host send a few 22-byte probes a second to 8 addresses of their choosing for 10 s. That stays: it is how
+  punching works, and it is too little to harm anyone.
+- **UPnP.** Any device on the home network can answer the search, so one can pose as the router. Only answers from
+  home (private) addresses are taken; the description, its URLBase and the controlURL are followed only to the
+  address that answered; nothing that would add a line or a header to a request is used; at most 64 services are
+  read. A device posing as the router can still put a false internet address on the room's line, or refuse the
+  forward. A crashed game's forward lasts its hour (or, on a router that keeps only forwards with no time limit,
+  until the next host on that port replaces it).
+- **Randomness.** Seats' secrets, ids, cookies, nonces and room codes come from `std::random_device`, the system's
+  random source with MSVC and with GCC and Clang on Linux.
+
+### Testing it
+
+`tools/netplay/test_punch.sh` runs players behind emulated home routers: real Linux NAT (iptables MASQUERADE and
+conntrack) in network namespaces, with two STUN servers (`tools/netplay/stun_server.py`) on an emulated internet and
+`tools/netplay/punch_cli` as each player, a file standing in for the mailbox. It checks that a router takes nothing in
+unasked, that the punch gets through two port-keeping routers and carries 100 datagrams each way after, that two players
+behind one router find each other by LAN address, and that a symmetric router fails with the lobby's sentence naming
+it. Its room code cases run `netplay_emu` as a host behind one router and two guests behind the other, joining by code
+through a stand-in mailbox (`tools/netplay/mailbox_server.py`) on the emulated internet and playing a match in step, and
+a guest behind the symmetric router refused with that sentence. It needs root where network namespaces work (a
+container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined`) and libcurl:
+
+```sh
+sudo tools/netplay/test_punch.sh      # from the engine's root
+```
+
+`punch_cli selftest` checks the STUN parsing against RFC 5769's sample response, the candidate line, and malformed
+input, with no network; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors, the codes and their
+typos, and reading ntfy's lines. `netplay_upnp` (a ctest) runs UPnP against a stand-in router on 127.0.0.1
+(the SSDP answer, the description file, the SOAP calls with a real router's error codes): the forward added as it
+should be and removed when it goes, a port another PC has, a router that keeps only permanent forwards, a router
+behind another one, a forward of ours left by a crash, no router, a router without forwarding, chunked answers.
+
+`tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
+guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
+that the server got only sealed notes on a topic that isn't the code; and the typo and no-room refusals. `--real` plays
+a host and a guest over ntfy.sh and the public STUN servers:
+
+```sh
+python -I tools/netplay/test_room_code.py --emu build/netplay [--real]
+```
+
+## The core: lockstep, the desync checker, repair and restart
+
+`src/netplay/` (`netplay.h`, `session.cpp`, `digest.*`, `game_set.*`, `sha256.*`, `udp.*`, and `pads.*` for the
+harness's emulated pads) is the engine's netplay core. A game whose build lists the engine's sources one by one lists
+`src/netplay/pads.cpp` with the others. It is drwienerful's netplay for Mario Party 3 (`native/mp3_netplay`, GPL-3.0), written again as engine C++ for
+Windows and Linux and for every game the engine runs. The design, the facts bits, the noise list, repair, the dead-stack
+zeroing and the test tools are his; the credit lines in each file say which part came from where.
+
+### How a match runs
+
+- **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
+  reports its local pads and facts for frame `t + D`, `D` its own input delay. The host passes each guest's reports on
+  to the other guests the moment they come (its receiving thread sends them on as a `RELAY`), and every copy (the
+  host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
+  and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
+  frames before the first reports are the same on every copy: every fact set, no pads.
+- **Never a timer between a pad and the wire.** A report goes out the moment the game's flush makes it. Every packet
+  carries every report the other side has not confirmed yet (as many as fit in 1400 bytes, a report's zero words left
+  out), so a lost packet costs nothing the next one does not carry; resends go every 10 ms while something is
+  unconfirmed. Packets are taken in, and their arrival timed, on a thread of their own; a copy waiting for a report
+  waits for the next packet, in 1 ms steps at most.
+- **The input delay** is each seat's own, the least that does not stall. At connect the host works each one out from
+  the pings and the game's frame rate (`Game::frame_rate`): a report must reach every other copy by the time that copy
+  asks for its frame, so the host's delay covers the slowest guest's one-way time, and a guest's its own way to the
+  host plus the host's way on to the farthest other guest (plus a frame for the host's turn in 3 and 4 player
+  matches), with 2 ms to spare. Every seat starts at the highest of these, so the first frames are the same
+  everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
+  30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
+  the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
+  to a delay that fits the network, not the drop), down by the whole frames it had to spare after 8 windows in a row
+  with more than a frame to spare at every copy, and only from windows after the last change took hold. A seat
+  moves up by repeating its last report for the frames in between, and down by leaving out a report the same as the
+  one before it, so no button is lost. `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto,
+  the least that does not stall.
+- **The pace.** Each packet carries how far through its frames the sender is; a copy that runs ahead of the others
+  (a guest ahead of the host, or the host ahead of every guest) slows down until it is level, a tenth of a
+  frame a frame at most (`Session::pace_us`, microseconds to add to its next frame's wait). The harness's players
+  take it, and a game's frames by its VI clock: the engine's `mp_netplay_flush` moves the runtime's VI clock later by it
+  (`ultramodern::delay_vis`, N64ModernRuntime-web; a game whose N64Recomp-browser is older keeps its clock). A sleep
+  in the flush would not do: the VIs stay on their times and the game only waits less for the next. Two Mario Party 3
+  copies on Linux, one with its clock 1% fast (`MPNET_FAST_US=330` at 30 frames a second), 3 minutes each, the PC
+  otherwise idle: without the pace (`MPNET_NO_PACE=1`) the fast copy waited for the other inside every frame, 17 ms of
+  its 33 on average (p95 32 ms), and a pad took up to 101 ms to the last copy's screen (p95 97); with it, both copies
+  waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
+  keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
+  `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
+  with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
+  the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the
+  start, a restart) go as blobs in 1024-byte chunks, eight in flight.
+- **Giving up.** With nothing from a peer for 60 s (three times that while connecting and in the first 60 frames,
+  `MPNET_GIVE_UP` to change it) the match ends; so does a `BYE` when a player leaves. The game plays on alone.
+
+### The game check at connect
+
+Each copy describes itself as a list of items (`game_set.h`): the program (its version and the SHA-256 of the
+executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), the
+settings two copies must share to stay in step, and the play options. A guest whose program, ROM, mods or settings
+differ from the host's is refused, and both sides are told what differs, one line each ("Player 2 has a different ROM
+from the host's", "Player 2 lacks the mod ..."). Play options are never a reason to refuse: the host's apply for the
+match (Board Movement, Map Scrolling, Character Models, Input Lag, whatever the game lists).
+
+### Saves over the network
+
+The host sends its save with the start. Every copy, the host too, then plays the match on `saves/<game id>/online.bin`,
+a copy of the host's save, so no one's own save is touched and every copy starts from the same one. The connect, and so
+the save, has to happen before the game reads its save; each game places that.
+
+### Window shapes in a match
+
+Players keep their own window shapes: a 4:3 player, a 16:9 one and a 21:9 one can play one match, each picture filling
+its own window. A game's widescreen patches read the window's shape for two different things, and a match keeps them
+apart:
+
+- **Play**: what stays in the game's memory. That covers a camera's clamp on a board's map, a stage's model made wider,
+  a model hidden or loaded past 4:3, an item or a player placed out at the window's side, and the tiles a background
+  reserves. These read `mp_play_aspect_ratio()` (src/netplay/engine_native.cpp). In a match it returns the one shape
+  every copy agreed at connect. Out of a match it returns the window's own, as `mp_aspect_ratio()` does.
+- **Picture**: what only draws. That covers a scissor, a viewport, a projection, a command in a display list, and
+  the HUD's and wipes' places. These read `mp_aspect_ratio()` (src/aspect_ratio.cpp), the window's own, in a match too.
+
+The play aspect is the widest in the room. Each guest's JOIN carries its picture's shape (`Game::window_aspect`,
+`mp_display_list::picture_aspect()`: the window's, or 4:3 with Aspect Ratio Original). The host takes the widest of
+its own and theirs, and sends it in the start. It goes as the float's bits, so every copy plays by the same float. It
+stays for the whole match, restarts included, and a recording keeps it. A shape outside 4:3 to 4:1 reads as none (0).
+`Session::play_aspect()` gives it; 0 means not in a match.
+
+The cost of taking the widest is that a narrower player's window shows less than the game was placed for. The board
+camera stops short of the map's sides by the widest window's margin, and a 4:3 player sees the map's edge spaces at the
+window's edge. Players or items placed out to a 21:9 window's sides are cut off in a 4:3 one. A stage made wider shows
+stretched. The game stays the same on every copy, and that is what a match needs. A game may still keep a reader on the
+picture when it changes only what is drawn.
+
+An engine patch must not call a new native (Hooking a game in, below), so `mp_play_aspect_ratio` is the game's to
+list in its `syms.ld` and call. An engine helper whose result stays in memory takes the aspect from its caller:
+`board_back_stage_widened_at(widest, aspect)`. `board_back_stage_widened(widest)` stays as it was, on the window's
+shape, so a game that doesn't play online builds unchanged.
+
+**The engine's readers** (src/, patches/):
+
+| Reader | Kind | Why |
+| --- | --- | --- |
+| `board_back_stage_widened_at` (patches/board_back.c) | play | Its result is a stage model's scale in x, kept in the game's heap. The caller passes the play aspect. |
+| `board_back_stage_widened` (patches/board_back.c) | window | The same on the window's shape (`mp_aspect_ratio`): for a game out of online play only. |
+| `picture_x` (patches/board_back.c) | picture | x of a G_EX command in the background's own list. |
+| camera_view.c `split_times`, `split_edge`, `split_centre_x`, `split_picture`, the viewport | picture | Scissors, viewports and projections of a split screen's pieces, written to the frame's list and to the patch's own draw buffers (`centred_viewports`, `shifted_projections`). |
+| `mp_hud_sprite_left`, `mp_hud_sprite_right` (src/hud.cpp) | play | Where a game's sprite manager drops a sprite wholly off the screen, so what its frame's buffer and its sprites' places hold. By `mp_display_list::play_aspect()` (src/aspect_ratio.cpp, the match's through engine_native.cpp). On the window's, a 4:3 copy dropped Mario Party 3's title-screen sprites past 4:3 that 16:9 and 21:9 copies drew. |
+| src/hud.cpp (the sides' zoom, `picture_short_half`, `zoom_to_sides`, the front pictures, a reaching sprite's move) and src/wipe.cpp | picture | The HUD's and the wipes' commands in the frame's display list, rewritten on the way to RT64. |
+| `mp_aspect_ratio`, `mp_picture_widening` (src/aspect_ratio.cpp) | picture | The window's own, for a game's draw-only readers. |
+
+**A board's tiles.** A wider window does not make the tile picker reserve more tiles: `board_back_area` always picks
+under a 21:9 picture (the game's `WIDE_SIDE`, 120 pixels past each side of 320), and the extra slots
+(`board_back_archive`) are the same at every shape. Two things still made the tiles picked, and so the order the
+game's heap takes them in, follow the window:
+
+- the board camera's clamp, which is the game's play reader (below);
+- the last frame's view, which `board_back_area` adds to this one's while the map pans. It took the view the game's
+  patch passed to `board_back_view`, and Mario Party 2 and 3 zoom that view by the window for a map no wider than
+  320 (and by the 2D Backgrounds setting). `board_back_area` now keeps its own history of the views the game picked
+  tiles for, so the picture's zoom no longer reaches the heap.
+
+`board_back_4x3()` follows the view passed to `board_back_view` too, so a play write gated on it follows the window
+wherever the game zooms that view by the window's shape. Mario Party 2 has five such gates; Mario Party's Mini-Game
+Island HUD is one.
+
+**Memory that only draws** differs between copies with different windows, and stays out of the checker through each
+game's noise list:
+
+- the frame's display lists and `gMainGfxPos`, which hud.cpp's `mp_hud_list_picture_start`/`end` and camera_view.c
+  write into, as do Mario Party 3's display-list rewriters in src/game/recomp_api.cpp (the snowball sea, the pump
+  flash, whose list is kept at 0x80107738, the popgun house, the fowl sky);
+- the game's camera viewports per frame in flight (Mario Party 2's Camera + 0x58), which `vscale`/`vtrans` zoom, and
+  Mario Party's Face Lift camera `vtrans`;
+- the projection matrices `camera_view_projection` writes, if a game keeps them in its camera;
+- Mario Party 3's Game Guy's Magic Boxes mask buffers and Mario's Puzzle Party cloud sprite x, and Mario Party 2's
+  Dungeon Dash haze sprite and the clear colour;
+- the scheduler's swap-chain message ring and `D_800BD810` (Mario Party 3's names), which follow when RT64 presents.
+
+The ranges and their names are each game's. They go in its noise list with these reasons, on its online card.
+
+**The games' readers** are marked play or picture on each game's online card. A game changes only its play readers
+to `mp_play_aspect_ratio`:
+
+- **Mario Party** already keeps them apart (patches/determinism.c `play_aspect_ratio()`, 23 play readers). It only
+  has to return the native. Three are still on the window: `widen_object`/`widen_model` (widescreen.c), which take
+  `board_back_stage_widened_at(widest, play_aspect_ratio())`; the results screen's row slide (us.toml); and the
+  instructions' cloud step (src/game/instructions.cpp, `mp_picture_widening`).
+- **Mario Party 2**: 19 play readers, among them the board camera's clamp (background.c), Crazy Cutters' layout, the
+  stage widenings, the parade, Blooper and Honeycomb places, the Cake Factory items and the Bowser Space text box. Its
+  five `board_back_stage_widened` calls (widescreen.c) become `board_back_stage_widened_at` with the play aspect. Its
+  five `board_back_4x3()` gates need the view zoomed by the play aspect. The 2D Backgrounds setting
+  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match checks.
+- **Mario Party 3**: the board's and the duel board's camera clamps (`map_past_4x3` in background.c and
+  duel_background.c), the backdrop model's widening (backdrops.c), Cheep Cheep Chase's water, props and braziers (its
+  patch and us.toml's hooks), the Tidal Toss wall's radius, the board's hide test and the Lakitu's x in us.toml. The
+  rest only draw: the 2D background's zoom, the split screens' edges (widescreen.c) and recomp_api.cpp's list
+  rewriters.
+
+### The desync checker
+
+Each agreed frame every copy hashes RDRAM in 256 buckets of 32 KB (8 MB; a 4 MB game uses the first 128), with the
+game's noise list blanked first: the ranges that differ between copies without the game going out of step (a copy's own
+pad buffers, the audio thread's state, the stack the scheduler leaves behind). Every range in a noise list has its
+reason beside it. A range with `when=<bit>` is noise only on frames the game sets that bit of its noise mask (a buffer that is only
+scratch in one scene). A game can also add ranges each frame (`dynamic_noise`), for things like a heap block that
+moves. The
+digests go to the host with the pads; a copy whose differ from the host's is out of step. It hashes whichever RDRAM is
+live, so a build with several games in it needs no second checker.
+
+On the first difference each copy writes its RDRAM to `MPNET_LOG/autopsy-f<frame>-seat<N>.bin` (with `MPNET_SNAPS=<n>`
+the copy keeps the last `n` frames of RDRAM, so the dump is the very frame the difference arose in, not a few later).
+`tools/netplay/` compares two dumps by area and names the noise ranges they fall in.
+
+### Repair, then restart
+
+A difference is repaired before anyone sees it, when it is small:
+
+1. Host and guest pick a frame a little ahead (`agreed + min(2 * delay + 6, 120) + 15`), both stop there and snapshot
+   RDRAM with the noise blanked.
+2. The guest sends its 256 area hashes; the host answers which areas differ (more than 100: too many, go to step 5).
+3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
+   into its RDRAM outside the noise ranges.
+4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.
+5. When repair fails, takes over 20 s, or the tries run out, the host starts everyone again from the last turn's save:
+   `turn_save()` on the host, sent as a blob, `restart()` on every copy, and lockstep starts over at the next
+   generation. At most three restarts a match; after that, or when the game has no turn save, the match ends.
+
+`MPNET_NO_REPAIR=1` skips straight to the restart.
+
+### Recording and replay (a test tool)
+
+`MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 2, seat, seats, delay, the play aspect
+as an `f32`, the game's id; version 1 had no aspect),
+then per frame `u32` frame, the 13 agreed input words and the `u64` digest; `u32 0xFFFFFFFF` marks a restart.
+The save the match started from goes beside it as `<file>.save`. `MPNET_REPLAY=<file>` plays a recording back alone,
+on that save, and reports the first frame whose digest is not the recorded one. The host's play options are not in the
+recording: replay with the same ones.
+
+### Running it
+
+Nothing in a release starts netplay by itself: with no `MPNET_*` variable set the native does nothing, and a player
+sees no Online menu (The Online menu, below). For a test, set these before the game starts:
+
+| Variable | Meaning |
+| --- | --- |
+| `MPNET_ONLINE=1` | show the Online menu (a tester's switch: hidden without it, and with any other value) |
+| `MPNET_HOST=<port>` | host on this UDP port |
+| `MPNET_JOIN=<host:port>` | join a host |
+| `MPNET_REPLAY=<file>` | play a recording back |
+| `MPNET_SEATS` | players the host waits for (2 to 4, default 2) |
+| `MPNET_PORT` | a guest's own UDP port (default: any) |
+| `MPNET_SEAT` | the seat a guest asks for (default: the next free one) |
+| `MPNET_PORTS` | which seat and controller each game port takes, `seat.controller` or `-`, e.g. `0.0,1.0,-,-` |
+| `MPNET_DELAY` | the player's least input delay in frames, 0 (default, Auto): the least that does not stall |
+| `MPNET_KEY` | the match's key; copies with another are not heard |
+| `MPNET_LOG=<dir>` | `netplay-seat<N>.txt` and the RDRAM dumps go here |
+| `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses; the reason may be a `# comment`) |
+| `MPNET_RECORD=<file>` | record the match |
+| `MPNET_DUMP_AT=<frame>` | dump RDRAM at that frame too |
+| `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
+| `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
+| `MPNET_NO_REPAIR=1` | restart instead of repairing |
+| `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
+| `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
+| `MPNET_LAG=<file>` | test: a line per frame, `<frame> <asked_us> <played_us> <delay>`, for the harness's lag numbers |
+| `MPNET_FAST_US=<us>` | test: this copy's VI clock runs that many microseconds a frame fast, as a PC whose clock is a little fast |
+| `MPNET_NO_PACE=1` | test: the game's clock does not take the pace (the stalls without it) |
+
+### Hooking a game in
+
+A game fills `mp_netplay::hooks()` (`src/netplay/engine_native.h`) before its first frame: its noise list, its play
+options and how to apply them, the settings that must match, its turn save and restart, a held screen while waiting,
+and a message box. The engine fills in the rest of `netplay::Game` itself: the game's id and RDRAM, the program, ROM
+and mods for the game check, and the save every copy plays on.
+
+The game's own patch calls the native `mp_netplay_flush(io)` from its once-a-frame pad flush, and lists it in the
+game's `syms.ld` (an engine patch must not call a new native, or every game that has not listed it fails to build):
+`io` holds this frame's facts, two reads and an error word per controller; the native swaps in the agreed frame by game
+port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged.
+
+Its play readers (Window shapes in a match, above) call `f32 mp_play_aspect_ratio(void)`. The game lists that in
+its `syms.ld` too, and passes it to `board_back_stage_widened_at`.
+
+When it returns non-zero the patch also sets `prc_zero_dead_stack = 1` (`patches/process.c`): a process that yields
+then zeroes the stack below its stack pointer. The bytes left there from deeper calls differ between copies (a
+different path to the same state leaves different garbage) and would read as a difference; zeroed, they cannot. It is
+0 by default, so a game not in a match is unchanged.
+
+### The Online menu
+
+**Hidden from players until online play is tested.** Every build is the same, but the menu shows only when a tester
+sets `MPNET_ONLINE=1` before the game starts (`netplay::online_menu_on`, asked by `mp_netplay_menu::add_option`):
+
+- **Windows:** a `.bat` file beside the game's `.exe`, started instead of the game:
+
+  ```bat
+  @echo off
+  set MPNET_ONLINE=1
+  start "" "%~dp0<the game>.exe"
+  ```
+
+  or a user environment variable (Settings, "Edit environment variables for your account": `MPNET_ONLINE`, value
+  `1`; or `setx MPNET_ONLINE 1` in a terminal), which every game started afterwards sees.
+- **Linux:** `MPNET_ONLINE=1 ./<the game>` (or `export MPNET_ONLINE=1` in the shell that starts it).
+
+Each game's release card that adds online play ships it this way, off. Turning it on for everybody is amazingalek's
+call once online play is tested; that is a card of its own, which removes the switch. The test knobs under Running it
+(`MPNET_HOST`, `MPNET_JOIN`, ...) need no switch: they are the testers' and the harness's.
+
+`src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
+outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
+
+- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; Host
+  with a room code and Join by one too (room codes, above; none with `MPNET_MAILBOX=off`, and `set_room_codes`
+  replaces them). The name, port and last
+  address are kept in `online.txt` in the game's config folder. Text fields need a keyboard (recompui has no
+  on-screen one).
+- **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
+  is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
+  out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
+  does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
+  one). Start is open only when every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
+  above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
+  the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
+- **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
+  its description file names its WANIPConnection (or WANPPPConnection) service, and SOAP calls to it ask for its
+  internet address and add a UDP forward of the room's port to this PC (described `Mario Party online play`, for an
+  hour, renewed every 20 minutes). A port another PC already has moves the forward to one of the next nine (the line
+  then names that port); a router that keeps only forwards with no time limit gets one; a router whose own internet
+  address is a home or shared one (another router, or the internet company's, in front of it) is named on the line,
+  as that one won't forward. The forward goes with the room's socket into the match (`Lobby::Match::forward`) and is
+  removed when the match ends, or when the room closes without one; a crashed game's lasts until its hour is up, and
+  the next host on that port replaces it. `MPNET_UPNP=0` turns it off; `MPNET_UPNP_SSDP=<ip:port>` sends the search
+  to a stand-in router instead of the whole home network.
+- **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
+  restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
+
+The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
+to a new one, SET for its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
+anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
+can't do, above).
+
+A game shows it by registering, in its launcher setup, every program that does (Trinity included):
+
+```cpp
+mp_netplay::register_game();
+menu->add_start_game_or_load_rom_option();
+mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
+```
+
+and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
+in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register
+shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
+Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
+first `mp_netplay_flush` plays it.
+
+The harness joins a game's room as a player does: `netplay_emu --join-room HOST:PORT --room-game <game_id>` (its
+header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
+with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
+Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
+ports, starting a match on the room's socket, leaving and a full room.
+
+### Testing the core
+
+`src/netplay/CMakeLists.txt` builds the core alone and `netplay_loopback`: two copies on one PC over `127.0.0.1` with a
+fake RDRAM, no game. It checks that pads arrive by port, that the delay is set from ping, that a match survives 20%
+packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
+difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
+that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
+all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
+the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
+a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: no Online
+with `MPNET_ONLINE` unset, `0` or anything but `1`). Engine CI builds and runs both on Linux and Windows (`ctest`).
+`engine_native.cpp` and `menu.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
+build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
+`src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
+
+```sh
+cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
+cmake --build build/netplay
+build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
+build/netplay/netplay_lobby             # or: room differs match leave full cookie online
+```
+
+## The harness: emulated players
+
+Online play is tested by emulating players, automatically. Two layers share the network emulator, the pads and the
+lag numbers:
+
+1. **No game, no GPU, in engine CI on every pull request.** `tools/netplay/emu.py` starts 2 to 4 `netplay_emu`
+   processes (`src/netplay/test/emu_player.cpp`: the core and a made-up game, paced at 60 frames a second and set up
+   by `MPNET_*` as a game is) and puts `tools/netplay/relay.py`, the network emulator, between every guest and the
+   host. Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
+
+   | Run | Players | Network |
+   | --- | --- | --- |
+   | 2p clean | 2 | none added |
+   | 2p, 3p, 4p bad | 2, 3, 4 | 90 ms each way, 40 ms jitter, 3% loss, 1% duplicated, 2% reordered |
+   | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
+   | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
+   | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
+
+   A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings
+   are the same frame for frame, and the lag is within `tools/netplay/lag_limits.json` for its network (a run with a
+   drop is held to sync only: its stall is the drop). A failure names the first differing frame and the 32 KB buckets
+   each guest's memory differs from the host's in, from the copies' RDRAM at that frame, and keeps the run's folder
+   (CI uploads it). By hand:
+
+   ```sh
+   cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release && cmake --build build/netplay
+   python -I tools/netplay/emu.py --emu build/netplay --suite ci
+   python -I tools/netplay/emu.py --emu build/netplay --seats 4 --profile bad --seed 7 --frames 3600        --outage 2:20-25 --nat 3:5 --pads 1:script:my-pads.txt
+   ```
+
+2. **The game itself, through gpu-queue.** `tools/netplay/np_test.py` starts a copy of a real game per player on one
+   machine. `--profile bad --seed 7` puts the same network emulator between them (`--outage`, `--nat` as above;
+   a game sends every frame, into an outage too, so its router only forgets it while `--hold SEAT:A-B` has that copy
+   stopped, as a laptop sleeps: `--hold 3:300-306 --nat 3:2` brings seat 3 back from a new port),
+   `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` and `--seat-window SEAT:WxH` (the
+   window's size, e.g. `--seat-window 2:1680x720` for 21:9) give copies different window shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
+   rdiff.py's account of the memory, and the lag. Several copies of a game on one GPU are heavy: bots run it as a
+   gpu-queue job at their card's priority.
+
+**Bots run both on every netplay card**: `emu.py --suite ci` before landing anything under `src/netplay` or
+`tools/netplay` (CI runs it again on the pull request), and a game's np_test.py run over `--profile bad` with emulated
+pads when the change touches a game's hook or noise list, and before each game's release card.
+
+### Emulated pads (`MPNET_PADS`)
+
+A copy with `MPNET_PADS` set plays controller 1 from the source instead of its own controller (`src/netplay/pads.h`):
+
+- `random:SEED[:HOLD]`: seeded random buttons and stick, each held `HOLD` frames (default 6), never Start.
+- `script:FILE`: lines `<frame> <buttons> [<stick x> <stick y>]`, each held until the next line's frame. Buttons are
+  `-`, names joined by `+` (`A B Z START DU DD DL DR L R CU CD CL CR`) or a hex number. `#` starts a comment.
+- `record:FILE[@PORT]`: game port `PORT`'s pads (default: the seat's number) from an `MPNET_RECORD` recording. Played
+  with the delay it was made with, a seat gives back exactly the pads it had.
+
+The source is asked for the frame a report is for (the frame number plus the delay), so the same source gives the same
+agreed pads on every run.
+
+### The lag numbers (`MPNET_LAG`, `tools/netplay/lag.py`)
+
+Each copy logs, per frame, when the game's flush handed the core its pads and when the core gave back the frame to
+play, on the machine's steady clock (one clock for every process on the PC). From those logs:
+
+| Number | What it is |
+| --- | --- |
+| input delay | frames from a pad being reported to the frame it is played in |
+| stall ms per minute | hitches: the worst copy's time its frames came later than one frame after the last (beyond 4 ms of slack), per minute of play. What a player sees as the game stopping |
+| longest stall | the longest single hitch, any copy |
+| in the core | time inside the core per frame (the fingerprint and waiting for the others' pads), p50, p95 and max. A copy with time to spare waits inside its frame and keeps its rate, so it is no hitch by itself, but it is frame time a game no longer has |
+| input to screen | from a copy handing over its pad to the last copy playing the frame that carries it: p50, p95, max, in ms and in frames. Add the game's own drawing for what a player sees |
+
+`emu.py` reports them for every run and fails a run past its profile's limits; `np_test.py` reports them for a game.
+The limits are the lag table's numbers below with room for a busy CI runner.
+
+**A busy machine.** Lag measured on a PC with no CPU to spare is the PC's: when other programs (a game booting, a
+shared CI runner) take the cores, every copy runs late at once and a run can fail its limits with a core that is fine.
+So `emu.py` watches the machine while a run plays: a thread sleeps 1 ms at a time and notes how late it wakes. The
+core waits by sleeping too, so a hitch the core makes leaves that probe on time. On an idle Linux PC it is 0 ms late
+a minute and on an idle Windows PC under 250; with a PC's cores taken it is over 1000. A run whose lag alone went over
+the limits while the probe was over 300 ms a minute (or late by 50 ms once: the machine stopped) is played again, up
+to three tries (`--tries N`). A run still fails when:
+
+- its lag went over the limits on a quiet machine (a real hitch, at once);
+- it went out of step or a copy did not finish, busy or not;
+- its lag went over the limits in every try, each on a busy machine (a hitch that keeps coming back is not hidden;
+  the failure says the machine was busy, so run it again on a quiet one before blaming the core).
+
+The summary line's "machine late" is the probe's number; earlier tries are listed under the run. Windows needs one
+more thing to measure at all: Windows 11 rounds a windowless process's sleeps up to its 15.6 ms timer tick, so
+`relay.py` and `netplay_emu` opt out of that (the power throttling flag for timer resolution) and ask for 1 ms.
+
+### The lag table
+
+`python -I tools/netplay/emu.py --emu build/netplay --suite lag --jobs 4 --table` plays every network profile at 2, 3
+and 4 players, 1800 frames (30 s) each, at 60 frames a second, and prints this table. The profiles (`relay.py`) change
+one thing at a time: `rttN` is a steady N ms round trip on every guest's link to the host; `jitterN` is a 60 ms round
+trip with up to N ms more each way, packet by packet; `lossN` is a 60 ms round trip losing N% of packets each way;
+`bad` and `awful` are the CI's (all of it at once). Measured on an 8-core Linux PC, 17 Dec 2026, before the lag card
+(A7, a delay from ping at about 33 ms a frame, frames made by the host) and after it (this core):
+
+| Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- |
+| lan | 2 | 2 → 1 | 0.0 → 51.7 | 0.0 → 5.5 | 35.6 / 36.8 → 17.4 / 19.8 |
+| lan | 3 | 2 → 1-2 | 0.0 → 96.9 | 0.0 → 6.1 | 36.2 / 39.0 → 18.1 / 35.6 |
+| lan | 4 | 2 → 1-2 | 0.0 → 64.6 | 0.0 → 7.4 | 37.6 / 40.1 → 18.3 / 36.3 |
+| rtt30 | 2 | 2 → 2 | 148.1 → 124.4 | 17.6 → 8.4 | 48.9 / 50.4 → 34.2 / 39.1 |
+| rtt30 | 3 | 2 → 2-4 | 273.2 → 48.0 | 16.3 → 5.4 | 45.9 / 50.5 → 50.8 / 70.9 |
+| rtt30 | 4 | 2 → 2-4 | 56.6 → 36.7 | 14.2 → 8.5 | 46.6 / 50.0 → 51.6 / 71.5 |
+| rtt60 | 2 | 3 → 3-4 | 32.9 → 20.9 | 16.4 → 5.8 | 67.8 / 81.8 → 51.6 / 74.4 |
+| rtt60 | 3 | 3 → 3-5 | 128.0 → 53.6 | 16.5 → 12.3 | 63.1 / 86.4 → 83.9 / 91.4 |
+| rtt60 | 4 | 3 → 2-5 | 212.5 → 130.7 | 16.8 → 27.5 | 63.4 / 92.2 → 84.2 / 88.7 |
+| rtt120 | 2 | 5 → 4-6 | 9513.4 → 203.0 | 38.7 → 50.4 | 130.5 / 185.6 → 84.6 / 102.7 |
+| rtt120 | 3 | 5 → 4-9 | 9475.3 → 225.3 | 39.7 → 54.9 | 124.1 / 186.3 → 134.1 / 159.8 |
+| rtt120 | 4 | 5 → 4-9 | 10046.0 → 182.2 | 40.0 → 55.0 | 124.7 / 187.1 → 134.5 / 159.9 |
+| rtt200 | 2 | 7 → 7-8 | 19650.6 → 354.9 | 86.3 → 78.2 | 208.0 / 305.2 → 117.7 / 144.4 |
+| rtt200 | 3 | 7 → 7-14 | 19943.0 → 254.3 | 86.5 → 50.8 | 204.3 / 306.7 → 217.9 / 247.2 |
+| rtt200 | 4 | 7 → 7-14 | 20033.5 → 286.5 | 88.1 → 52.7 | 204.5 / 306.9 → 217.9 / 249.6 |
+| jitter5 | 2 | 3 → 3-4 | 3865.9 → 127.1 | 17.3 → 17.3 | 75.9 / 104.9 → 51.0 / 75.1 |
+| jitter5 | 3 | 3 → 3-6 | 4537.3 → 272.3 | 17.3 → 16.8 | 71.2 / 106.7 → 84.0 / 108.5 |
+| jitter5 | 4 | 3 → 3-6 | 4734.0 → 206.0 | 21.9 → 18.6 | 71.9 / 107.4 → 84.9 / 108.7 |
+| jitter20 | 2 | 4 → 3-5 | 15615.1 → 494.8 | 34.1 → 34.4 | 106.3 / 140.6 → 67.4 / 84.0 |
+| jitter20 | 3 | 4 → 3-7 | 15487.9 → 681.1 | 30.5 → 47.2 | 96.0 / 142.9 → 117.3 / 124.2 |
+| jitter20 | 4 | 4 → 3-7 | 15101.7 → 425.6 | 36.3 → 45.5 | 97.2 / 144.2 → 117.9 / 123.2 |
+| jitter50 | 2 | 5 → 5-6 | 26472.9 → 480.1 | 73.7 → 56.6 | 155.5 / 214.3 → 100.9 / 107.8 |
+| jitter50 | 3 | 5 → 5-10 | 27642.6 → 556.9 | 75.0 → 53.9 | 148.2 / 219.9 → 167.3 / 177.4 |
+| jitter50 | 4 | 5 → 5-11 | 27809.1 → 656.2 | 79.4 → 41.2 | 150.9 / 222.3 → 168.7 / 184.0 |
+| loss1 | 2 | 3 → 3-5 | 1188.6 → 98.9 | 15.4 → 16.4 | 77.3 / 97.1 → 50.7 / 83.8 |
+| loss1 | 3 | 3 → 2-6 | 2124.2 → 111.7 | 20.9 → 45.2 | 65.2 / 97.5 → 83.9 / 93.5 |
+| loss1 | 4 | 3 → 2-6 | 2250.4 → 98.8 | 34.5 → 29.9 | 65.0 / 97.7 → 84.1 / 100.9 |
+| loss5 | 2 | 3 → 3-6 | 5526.6 → 217.1 | 45.1 → 30.2 | 81.8 / 103.6 → 68.0 / 100.5 |
+| loss5 | 3 | 3 → 2-7 | 7713.0 → 252.0 | 50.7 → 27.5 | 68.1 / 104.5 → 85.5 / 117.8 |
+| loss5 | 4 | 3 → 2-6 | 9410.6 → 535.7 | 49.6 → 49.9 | 69.8 / 105.1 → 100.2 / 106.8 |
+| bad | 2 | 9 → 8-10 | 27977.8 → 814.2 | 124.4 → 100.2 | 274.9 / 370.1 → 153.0 / 172.4 |
+| bad | 3 | 9 → 9-18 | 28077.8 → 513.5 | 95.7 → 49.1 | 252.5 / 376.7 → 269.1 / 304.3 |
+| bad | 4 | 8 → 8-18 | 30650.2 → 870.8 | 112.8 → 78.2 | 254.2 / 376.5 → 283.5 / 301.9 |
+| awful | 2 | 17 → 16-20 | 31876.1 → 1055.4 | 243.4 → 147.0 | 584.1 / 776.2 → 304.5 / 335.2 |
+| awful | 3 | 17 → 16-36 | 33700.2 → 1386.7 | 255.1 → 98.7 | 524.7 / 779.5 → 550.7 / 612.6 |
+| awful | 4 | 16 → 16-35 | 35018.1 → 1445.2 | 328.3 → 100.6 | 528.9 / 786.0 → 567.1 / 596.1 |
+
+What it shows:
+
+- **Stalls are nearly gone.** Before, a guest needed a whole round trip but its delay covered about half of one, so
+  from a 120 ms round trip or 20 ms of jitter on, the copies hitched every few frames (10 to 35 seconds of every
+  minute). Now each seat's delay is what its reports need, measured as the match goes, and what is left is under a
+  second a minute even on `bad`: a packet now and then later than the last ones were (jitter, a loss).
+- **Two players: input to screen drops by a quarter to a half.** A report goes straight from one copy to the other,
+  so the delay is about half the round trip: 17 ms on a LAN (one frame), 118 ms at 200 ms (208 before).
+- **Three and four players pay the star.** A guest's report reaches another guest through the host, two links, so the
+  guests' delay is about a whole round trip (the host's, half). The host passes reports on as they come, on its
+  receiving thread, so the hop costs no frame of its own. On a LAN their input to screen halves too. From 30 ms on,
+  it is 5 to 40 ms more than before at p50: the guests' delay used to be too short for the two links, and the copies
+  made up for it by waiting every few frames (the stalls). At p95 it is less from 120 ms on.
+- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (5 to 7 ms at most, under 0.1 s a
+  minute in all; scheduling, mostly); a player who would rather have none sets the room's input delay to 2.

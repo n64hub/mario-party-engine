@@ -132,6 +132,16 @@ static Vp viewport = { { { SCREEN_W * 2, SCREEN_H * 2, G_MAXZ / 2, 0 }, { SCREEN
 // The view the frame before drew at, to tell a cut from a pan.
 static f32 last_left, last_top, last_scale;
 static s32 last_mirrored;
+// The views the game picked tiles for (board_back_area): the latest, and the one before it in an earlier frame. They
+// are the game's own views, never one a patch zoomed for the window's picture as it passes board_back_view, so the
+// tiles picked, and the heap they take, are the same whatever the window's shape (online play, docs/netplay.md).
+typedef struct {
+    f32 left, top, scale;
+    s32 mirrored;
+    s32 frame;
+    s32 set;
+} PickedView;
+static PickedView picked_latest, picked_before;
 // The next view cuts, whatever its move (board_back_cut).
 static s32 cut_next;
 // The process scheduler's frames, the last one a background said the picture is 4:3 in, and what src/hud.cpp was told.
@@ -172,14 +182,18 @@ void board_back_scene_widest(f32 widest) {
 // camera may turn a little.
 #define STAGE_SPARE 1.1f
 
-f32 board_back_stage_widened(f32 widest) {
-    f32 times = mp_aspect_ratio() * STAGE_SPARE / widest;
+f32 board_back_stage_widened_at(f32 widest, f32 aspect) {
+    f32 times = aspect * STAGE_SPARE / widest;
 
     if (times < 1.0f) {
         times = 1.0f;
     }
     board_back_scene_widest(widest * times);
     return times;
+}
+
+f32 board_back_stage_widened(f32 widest) {
+    return board_back_stage_widened_at(widest, mp_aspect_ratio());
 }
 
 // src/hud.cpp told of a change.
@@ -198,11 +212,17 @@ void board_back_frame(void) {
 }
 
 // Whether RT64 draws frames between the last frame's view and this one, or this is a cut.
-static s32 pans(f32 left, f32 top, f32 scale, s32 mirrored) {
+static s32 pans_from(f32 last_left, f32 last_top, f32 last_scale, s32 last_mirrored, f32 left, f32 top, f32 scale,
+                     s32 mirrored) {
     // A zoom as the game animates one is a pan's few percent a frame.
     return (mirrored == last_mirrored) && (scale <= last_scale * 1.25f) && (last_scale <= scale * 1.25f) &&
            (left - last_left <= CUT_X) && (last_left - left <= CUT_X) && (top - last_top <= CUT_Y) &&
            (last_top - top <= CUT_Y);
+}
+
+// Whether this view pans from the one the frame before drew at.
+static s32 pans(f32 left, f32 top, f32 scale, s32 mirrored) {
+    return pans_from(last_left, last_top, last_scale, last_mirrored, left, top, scale, mirrored);
 }
 
 // The map under a view's picture, side pixels past 320 on each side: a screen x is scale * (x - left), or mirrored,
@@ -217,11 +237,22 @@ static void view_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 
 void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 area[4]) {
     f32 last[4];
 
+    if (picked_latest.set && (picked_latest.frame != frame)) {
+        picked_before = picked_latest;
+    }
+    picked_latest.left = left;
+    picked_latest.top = top;
+    picked_latest.scale = scale;
+    picked_latest.mirrored = mirrored;
+    picked_latest.frame = frame;
+    picked_latest.set = TRUE;
+
     view_area(left, top, scale, mirrored, side, area);
     // A frame between two draws the map's place at a picture's edge somewhere between the two's, as RT64 moves and
     // zooms the scroll's matrix by the same part of the way.
-    if (pans(left, top, scale, mirrored)) {
-        view_area(last_left, last_top, last_scale, last_mirrored, side, last);
+    if (picked_before.set && pans_from(picked_before.left, picked_before.top, picked_before.scale,
+                                       picked_before.mirrored, left, top, scale, mirrored)) {
+        view_area(picked_before.left, picked_before.top, picked_before.scale, picked_before.mirrored, side, last);
         area[0] = (last[0] < area[0]) ? last[0] : area[0];
         area[1] = (last[1] < area[1]) ? last[1] : area[1];
         area[2] = (last[2] > area[2]) ? last[2] : area[2];
