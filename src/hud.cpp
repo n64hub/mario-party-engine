@@ -475,6 +475,13 @@
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
 //   desert, Archer-ival's wall).
+// - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
+//   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
+//   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
+//   reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3, its strips joined
+//   first, as mp_hud_zoomed_picture_end zooms one (zoom_to_sides, below). The game's patch asks it only where its
+//   2D Backgrounds option says to zoom. Mario Party 2's Rainbow Run's sky, clouds and land far below scrolling behind
+//   the rainbow, was the picture turned back at 4:3's sides, as in a mirror (#368 in that game).
 // - recomp_hud_scene_centre, from a game's patch as a scene starts, with the line of the 4:3 screen (0 to 239) its
 //   scene zoomed whole (recomp_hud_scene_zoom) is zoomed about, 0 for the screen's middle: that line stays where it is,
 //   and the zoom cuts as much less off the side of the picture it is nearer, as much more off the other. The game's
@@ -520,7 +527,11 @@
 //   until N64Recomp-browser v0.333.0, whose RT64 pairs rectangles whatever a mirror bit without a mask says: Mario
 //   Party 3's Toadstool Titan, zooming in on the winner, had some of its room's rectangles paired again and some not,
 //   a step across its walls and a dark band along the screen's bottom in the frames between
-//   (n64hub/mario-party-3-recomp#412).
+//   (n64hub/mario-party-3-recomp#412). A zoomed picture drawn from the same start (mp_hud_zoomed_picture_end, from the
+//   same hook after this) has its strips' own unpairing (unpair_rescaled) leave its tiles as they are in a frame this
+//   turned them in: turned again there, they were turned back, and Toadstool Titan zoomed to a wide window's sides had
+//   a black line down the left and along the top in the frames between, where its edge strips were drawn at the new
+//   size and the rest between the two.
 // - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
 //   a scene as texture rectangles in its own code and cuts those that reach past the screen's left or top edge at it,
 //   with the address of the display list's pointer it draws through and a key of the caller's (the function's
@@ -2078,10 +2089,12 @@ namespace {
     // them) drawn the other way of two that sample the same, as the game set it or with a mask it doesn't wrap at
     // (unpair_tile), and keeps it while it stays: see the header. A nudged sprite (recomp_hud_sprite_nudge) is
     // unpaired by its nudge alone. (last.palette says which of the two: the other palette was the other way until
-    // N64Recomp-browser v0.333.0, whose RT64 pairs by a palette only for 4-bit colour indices.)
+    // N64Recomp-browser v0.333.0, whose RT64 pairs by a palette only for 4-bit colour indices.) With turned, its tiles
+    // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
+    // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0) {
+                         uint64_t layout = 0, bool turned = false) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
@@ -2103,7 +2116,7 @@ namespace {
         } else {
             otherwise = last.layout != layout;
         }
-        last = {dsdx, dtdy, last.palette ^ (otherwise ? 1u : 0u), place, layout};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout};
         if (last.palette == 0) {
             return;
         }
@@ -2211,8 +2224,9 @@ namespace {
     // lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose strips and joins each go
     // on under the next (mp_hud_view_picture_start). edged for a picture a game draws in its own code
     // (mp_hud_picture_end), whose edges are moved onto lines' tops as a lined one's are, its strips read as drawn.
+    // turned for one whose tiles were turned the other way this frame already (unpair_rescaled says how).
     void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false,
-                     bool overlapped = false, bool edged = false) {
+                     bool overlapped = false, bool edged = false, bool turned = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
             return;
@@ -2323,7 +2337,7 @@ namespace {
                     uncut_left(rdram, start, commands, strips);
                 }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins));
+            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned);
         }
         if (!any) {
             return;
@@ -4432,6 +4446,11 @@ namespace {
     gpr front_start = 0;
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
+    // Where the scene mp_hud_rescaled_end last looked at started in the display list (0 for none), and whether it was
+    // rescaled there, its tiles turned the other way: a zoomed picture drawn from there (mp_hud_zoomed_picture_end) is
+    // that scene.
+    gpr rescaled_span = 0;
+    bool rescaled_turned = false;
 
     // A picture a game draws in its own code from start to end with each tile sized at row 0 whatever rows the
     // LoadTile before it loaded, or a row or a column past the rows and columns that load filled, sized at those rows
@@ -4520,13 +4539,13 @@ namespace {
     // A picture a game draws in its own code from start to *gfx, each tile sized at the rows its load filled
     // (loaded_sizes), joined (join_strips, edged; laid unless it is zoomed, mp_hud_picture_end says why) and unpaired
     // from the frame before where its strips lie otherwise against each other, as a sprite's picture behind the scene
-    // is, by its first texture image.
-    void join_own_picture(uint8_t* rdram, gpr gfx, gpr start, bool laid) {
+    // is, by its first texture image; turned as unpair_rescaled says.
+    void join_own_picture(uint8_t* rdram, gpr gfx, gpr start, bool laid, bool turned = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
         loaded_sizes(rdram, start, end);
         for (gpr at = start; (start != 0) && (at < end) && ((at - start) / 8 < SPRITE_COMMANDS); at += 8) {
             if (((uint32_t)MEM_W(0, at) >> 24) == 0xFD) {
-                join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, laid, false, true);
+                join_strips(rdram, gfx, start, (int32_t)MEM_W(4, at), false, laid, false, true, turned);
                 return;
             }
         }
@@ -4549,10 +4568,32 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // what it loaded: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips,
     // zoomed to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before
     // them, changing as each target was hit (#318 in that game; loaded_sizes says how its strips are joined).
-    join_own_picture(rdram, gfx, start, false);
+    // A picture a scene unpaired whole (mp_hud_rescaled_end, from the same hook just before) has its strips not turned
+    // again in a frame the scene was rescaled in: unpair_tile turns a tile one way and back the other, so where both
+    // turned it, it was drawn as in the frame before and RT64 paired it. Mario Party 3's Toadstool Titan, zoomed to the
+    // window's sides, zooming in on the winner: the strips its zoom turned back were drawn between the two sizes in the
+    // frames between the game's and those it didn't at the new one, a black line between them down the left and along
+    // the top (n64hub/mario-party-3-recomp#412). In the frames it was not rescaled in, its strips unpair it as any
+    // other's do where they lie otherwise: left paired there too, a line ran down its left wall in a frame between.
+    bool turned = (start != 0) && (start == rescaled_span) && rescaled_turned;
+    rescaled_span = 0;
+    rescaled_turned = false;
+    join_own_picture(rdram, gfx, start, false, turned);
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
+}
+
+// recomp_hud_backdrop_zoom(gfx, start), a native the patches call, the address of the display list's pointer in a0 and
+// where the picture starts in it in a1: see the header.
+extern "C" void recomp_hud_backdrop_zoom(uint8_t* rdram, recomp_context* ctx) {
+    gpr gfx = ctx->r4;
+    gpr start = ctx->r5;
+    if ((gfx == 0) || (start == 0)) {
+        return;
+    }
+    join_own_picture(rdram, gfx, start, false);
+    zoom_to_sides(rdram, gfx, start, picture_aspect() * 0.75f);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
@@ -5097,16 +5138,20 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
     gpr start = scene.start;
     gpr end = (int32_t)MEM_W(0, gfx);
     scene.start = 0;
+    rescaled_span = start;
+    rescaled_turned = false;
     if (!scene.seen) {
         scene.seen = true;
         scene.scale = scale;
         return;
     }
+    bool spanned = (start != 0) && (end > start) && ((end - start) / 8 <= RESCALED_COMMANDS);
     if (scene.scale != scale) {
         scene.scale = scale;
         scene.mirror ^= 1;
+        rescaled_turned = spanned;
     }
-    if ((scene.mirror == 0) || (start == 0) || (end <= start) || ((end - start) / 8 > RESCALED_COMMANDS)) {
+    if ((scene.mirror == 0) || !spanned) {
         return;
     }
     int count = (int)((end - start) / 8);
