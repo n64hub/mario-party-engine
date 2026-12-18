@@ -1,0 +1,373 @@
+// The Online menu's room (lobby.h) over UDP on this machine, with no game: a host and guests, each a netplay::Lobby,
+// then the match the room starts, each copy a netplay::Session over the room's socket. Checks:
+//   room      two guests join: names, seats, ping, ready, the ports; the host can start only once both are ready
+//   differs   a guest with another ROM is shown as Different, with the line saying so, and the host can't start
+//   match     the started room's copies connect as one match on the host's delay and ports and play frames
+//   leave     a guest that leaves is gone from the host's room; the host closing it closes the guests'
+//   full      a room of two turns a third player away, saying it is full
+//   cookie    an HI gets no seat and no ROOM until it says back the cookie the host sent its address, and the
+//             cookie is smaller than the HI (a made-up sender's address gets nothing bigger than what was sent)
+//   online    the Online menu's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
+//             "Online"): off with MPNET_ONLINE unset, empty, 0 or anything but 1; on with 1
+//
+// Run with no arguments for all of them, or name some. Exit code 0 when all pass.
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../lobby.h"
+
+using namespace netplay;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond, ...)                                    \
+    do {                                                    \
+        if (!(cond)) {                                      \
+            std::printf("  FAILED: %s: ", #cond);           \
+            std::printf(__VA_ARGS__);                       \
+            std::printf("\n");                              \
+            failures++;                                     \
+        }                                                   \
+    } while (0)
+
+GameSet game(uint8_t rom) {
+    GameSet set;
+    GameItem program;
+    program.kind = ItemKind::Program;
+    program.version = "1.0.0";
+    program.code[0] = 1;
+    set.push_back(program);
+    GameItem r;
+    r.kind = ItemKind::Rom;
+    r.code[0] = rom;
+    set.push_back(r);
+    // a long list of mods, so the set takes several pieces
+    for (int i = 0; i < 40; i++) {
+        GameItem m;
+        m.kind = ItemKind::Mod;
+        m.id = "mod_number_" + std::to_string(i);
+        m.version = "2.3.4";
+        m.name = "A mod with a long display name, number " + std::to_string(i);
+        m.code[1] = uint8_t(i);
+        set.push_back(m);
+    }
+    return set;
+}
+
+LobbyOptions options(const char* name, uint8_t rom = 7) {
+    LobbyOptions o;
+    o.name = name;
+    o.set = game(rom);
+    o.key = 0x1234;
+    o.give_up_ms = 3000;
+    return o;
+}
+
+// Waits up to ms for cond.
+bool wait_for(const std::function<bool()>& cond, int ms = 5000) {
+    for (int t = 0; t < ms; t += 10) {
+        if (cond()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return cond();
+}
+
+Addr local(uint16_t port) {
+    Addr a;
+    parse_addr("127.0.0.1:" + std::to_string(port), a);
+    return a;
+}
+
+const LobbyPlayer* player(const LobbyView& v, const std::string& name) {
+    for (auto& p : v.players)
+        if (p.name == name) return &p;
+    return nullptr;
+}
+
+std::unique_ptr<Lobby> open_host(LobbyOptions o) {
+    std::string why;
+    auto h = Lobby::host(0, std::move(o), why);
+    CHECK(h != nullptr, "%s", why.c_str());
+    return h;
+}
+
+std::unique_ptr<Lobby> open_guest(const Lobby& host, LobbyOptions o) {
+    std::string why;
+    auto g = Lobby::join(local(host.view().port), std::move(o), why);
+    CHECK(g != nullptr, "%s", why.c_str());
+    return g;
+}
+
+void test_room() {
+    auto host = open_host(options("Host"));
+    auto a = open_guest(*host, options("Ann"));
+    auto b = open_guest(*host, options("  Bob\x01  "));
+    bool in = wait_for([&] {
+        auto v = host->view();
+        return v.players.size() == 3 && v.players[1].check == Check::Same && v.players[2].check == Check::Same;
+    });
+    CHECK(in, "both guests in the room, their games checked");
+    auto v = host->view();
+    CHECK(player(v, "Ann") && player(v, "Bob"), "names, cleaned: %s, %s", v.players[1].name.c_str(),
+          v.players[2].name.c_str());
+    CHECK(v.ports[0] == "0.0" && v.ports[1] == "1.0" && v.ports[2] == "2.0" && v.ports[3] == "-",
+          "each player on the next free port: %s %s %s %s", v.ports[0].c_str(), v.ports[1].c_str(), v.ports[2].c_str(),
+          v.ports[3].c_str());
+    CHECK(!v.can_start && !host->start(), "not ready: %s", v.not_yet.c_str());
+    a->set_ready(true);
+    b->set_ready(true);
+    CHECK(wait_for([&] { return host->view().can_start; }), "both ready: %s", host->view().not_yet.c_str());
+    // the guests see the room
+    CHECK(wait_for([&] {
+        auto g = a->view();
+        const LobbyPlayer* me = player(g, "Ann");
+        return g.stage == LobbyStage::InRoom && g.players.size() == 3 && me && me->you && me->ready;
+    }),
+          "Ann sees the room, herself ready");
+    // ping is measured, as the round trip alone: on this machine a few ms, not the host's 100 ms between its sends
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    CHECK(wait_for([&] {
+        auto h = host->view();
+        return h.players.size() == 3;
+    }),
+          "room still whole");
+    for (auto& p : host->view().players) {
+        CHECK(p.ping_ms < 30, "%s's ping on this machine is %u ms", p.name.c_str(), p.ping_ms);
+    }
+    host->set_port(3, "2.1");
+    host->set_port(1, "-");
+    CHECK(!host->view().can_start, "Ann has no port: %s", host->view().not_yet.c_str());
+    host->set_port(1, "1.0");
+    host->set_delay(4);
+    CHECK(wait_for([&] { return b->view().ports[3] == "2.1" && b->view().delay == 4; }), "Bob sees the host's choices");
+    host->leave();
+    CHECK(wait_for([&] { return a->view().stage == LobbyStage::Closed && b->view().stage == LobbyStage::Closed; }),
+          "closing the room closes the guests'");
+    CHECK(a->view().why == "The host closed the room.", "why: %s", a->view().why.c_str());
+}
+
+void test_differs() {
+    auto host = open_host(options("Host"));
+    auto a = open_guest(*host, options("Ann", 9));
+    a->set_ready(true);
+    CHECK(wait_for([&] {
+        auto v = host->view();
+        return v.players.size() == 2 && v.players[1].check == Check::Different;
+    }),
+          "Ann's game is Different");
+    CHECK(!host->start(), "the host can't start: %s", host->view().not_yet.c_str());
+    CHECK(wait_for([&] { return !a->view().differences.empty(); }), "Ann is told what differs");
+    auto d = a->view().differences;
+    CHECK(!d.empty() && d[0].find("ROM") != std::string::npos, "the line: %s", d.empty() ? "" : d[0].c_str());
+}
+
+void test_match() {
+    auto host = open_host(options("Host"));
+    auto a = open_guest(*host, options("Ann"));
+    a->set_ready(true);
+    CHECK(wait_for([&] { return host->view().can_start; }), "ready: %s", host->view().not_yet.c_str());
+    host->set_delay(3);
+    host->set_new_save(true);
+    CHECK(host->start(), "started");
+    CHECK(wait_for([&] {
+        return host->view().stage == LobbyStage::Started && a->view().stage == LobbyStage::Started;
+    }),
+          "both Started");
+    Lobby::Match hm = host->take_match(), gm = a->take_match();
+    CHECK(hm.config.role == Role::Host && hm.config.seats == 2 && hm.config.delay == 3 && hm.new_save,
+          "the host's match: seats %d delay %d", hm.config.seats, hm.config.delay);
+    CHECK(gm.config.role == Role::Join && gm.config.want_seat == 1 && gm.config.port_map == "0.0,1.0,-,-",
+          "the guest's: seat %d ports %s", gm.config.want_seat, gm.config.port_map.c_str());
+    // the match's seat 1 is the guest's address alone, and the room had no seat 2
+    CHECK(hm.config.seat_addr[1].ip && hm.config.seat_addr[1].port == gm.socket.local_addr().port &&
+              !hm.config.seat_addr[2].ip,
+          "the host's match takes seat 1 from %s (the guest is on port %u)", to_string(hm.config.seat_addr[1]).c_str(),
+          gm.socket.local_addr().port);
+    // the match on the room's sockets
+    std::vector<uint8_t> rdram[2] = {std::vector<uint8_t>(1 << 20), std::vector<uint8_t>(1 << 20)};
+    bool ok[2] = {};
+    int frames[2] = {};
+    std::vector<uint8_t> snap[2];
+    auto play = [&](int i, Lobby::Match m) {
+        Game g;
+        g.id = "lobbytest";
+        g.rdram_size = 1 << 20;
+        g.identity = [] { return game(7); };
+        Session s(g, m.config);
+        s.use_socket(std::move(m.socket), m.drop);
+        ok[i] = s.connect();
+        if (!ok[i]) {
+            std::printf("  seat %d: %s\n", i, s.error().c_str());
+            return;
+        }
+        Inputs local, agreed;
+        for (int f = 0; f < 120; f++) {
+            local.pads[0][0] = uint32_t(f * (i + 1));
+            if (s.frame(rdram[i].data(), local, agreed) != Result::Playing) break;
+            rdram[i][0x1000 + f] = uint8_t(agreed.pads[0][0] + agreed.pads[1][0]);
+            frames[i]++;
+        }
+        snap[i] = rdram[i];
+        // a copy that stops first must not end the other's last frames: play on a moment
+        auto until = now_ms() + 300;
+        while (now_ms() < until && s.frame(rdram[i].data(), Inputs{}, agreed) == Result::Playing) {
+        }
+        s.leave();
+    };
+    std::thread t0(play, 0, std::move(hm)), t1(play, 1, std::move(gm));
+    t0.join();
+    t1.join();
+    CHECK(ok[0] && ok[1], "both connected");
+    CHECK(frames[0] == 120 && frames[1] == 120, "frames %d %d", frames[0], frames[1]);
+    CHECK(snap[0] == snap[1], "the same game on both");
+}
+
+void test_leave() {
+    auto host = open_host(options("Host"));
+    auto a = open_guest(*host, options("Ann"));
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Ann in");
+    a->leave();
+    CHECK(wait_for([&] { return host->view().players.size() == 1; }), "Ann gone");
+    CHECK(host->view().ports[1] == "-", "her port emptied: %s", host->view().ports[1].c_str());
+    auto b = open_guest(*host, options("Bob"));
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Bob in");
+    host->remove(1);
+    CHECK(wait_for([&] { return b->view().stage == LobbyStage::Closed; }), "Bob removed");
+    CHECK(b->view().why == "The host removed you from the room.", "why: %s", b->view().why.c_str());
+    // nobody there
+    std::string why;
+    LobbyOptions o = options("Cat");
+    o.give_up_ms = 500;
+    auto c = Lobby::join(local(1), o, why);
+    CHECK(wait_for([&] { return c->view().stage == LobbyStage::Closed; }), "no host: closed");
+    CHECK(c->view().why.find("No answer from 127.0.0.1:1") == 0, "why: %s", c->view().why.c_str());
+}
+
+void test_full() {
+    LobbyOptions o = options("Host");
+    o.max_players = 2;
+    auto host = open_host(o);
+    auto a = open_guest(*host, options("Ann"));
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Ann in");
+    auto b = open_guest(*host, options("Bob"));
+    CHECK(wait_for([&] { return b->view().stage == LobbyStage::Closed; }), "Bob turned away");
+    CHECK(b->view().why == "The room is full.", "why: %s", b->view().why.c_str());
+}
+
+// A room packet by hand: lobby.cpp's head (u32 'MPLB', u8 version 2, u8 type, u16 0, u64 key), then the rest.
+struct Packet {
+    std::vector<uint8_t> b;
+    Packet& u8(uint8_t v) { b.push_back(v); return *this; }
+    Packet& u16(uint16_t v) { return u8(uint8_t(v)).u8(uint8_t(v >> 8)); }
+    Packet& u32(uint32_t v) { return u16(uint16_t(v)).u16(uint16_t(v >> 16)); }
+    Packet& u64(uint64_t v) { return u32(uint32_t(v)).u32(uint32_t(v >> 32)); }
+    Packet(uint8_t type, uint64_t key) { u32(0x424C504Du).u8(2).u8(type).u16(0).u64(key); }
+};
+uint64_t get64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= uint64_t(p[i]) << (8 * i);
+    return v;
+}
+
+void test_cookie() {
+    auto host = open_host(options("Host"));
+    UdpSocket s;
+    CHECK(s.open(0), "a socket");
+    const uint64_t id = 0x5EED5EED12345678ull;
+    auto hi = [&](uint64_t cookie) {
+        Packet p(1, 0x1234);  // HI
+        p.u64(id).u32(0).u32(0).u8(3).u8('E').u8('v').u8('e').u8(0).u32(0).u64(cookie);
+        return p.b;
+    };
+    std::vector<uint8_t> first = hi(0);
+    uint64_t cookie = 0;
+    int cookies = 0, others = 0;
+    size_t biggest = 0;
+    for (int i = 0; i < 10; i++) {
+        s.send_to(local(host->view().port), first.data(), first.size());
+        uint8_t buf[1500];
+        Addr from;
+        int64_t until = now_ms() + 100;
+        for (int n; (n = s.recv_from(buf, sizeof buf, from, int(std::max<int64_t>(0, until - now_ms())))) > 0;) {
+            if (n >= 32 && buf[5] == 5 && get64(buf + 16) == id) {
+                cookies++;
+                cookie = get64(buf + 24);
+                biggest = std::max(biggest, size_t(n));
+            } else {
+                others++;
+            }
+        }
+    }
+    CHECK(cookies >= 5 && others == 0, "%d cookies, %d other packets for 10 HIs with none", cookies, others);
+    CHECK(biggest < first.size(), "a %zu-byte COOKIE for a %zu-byte HI", biggest, first.size());
+    CHECK(host->view().players.size() == 1, "%zu players before the cookie came back", host->view().players.size());
+    std::vector<uint8_t> second = hi(cookie);
+    int rooms = 0;
+    for (int i = 0; i < 10 && !rooms; i++) {
+        s.send_to(local(host->view().port), second.data(), second.size());
+        uint8_t buf[1500];
+        Addr from;
+        int n = s.recv_from(buf, sizeof buf, from, 100);
+        rooms += n >= 24 && buf[5] == 3 && get64(buf + 16) == id;  // ROOM, with the id back
+    }
+    CHECK(rooms > 0, "no ROOM once the cookie came back");
+    CHECK(wait_for([&] { return player(host->view(), "Eve") != nullptr; }), "Eve has a seat with the cookie");
+}
+
+
+// value null: unset.
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");  // "" removes it on Windows
+#else
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+void test_online() {
+    const char* was = std::getenv("MPNET_ONLINE");
+    std::string saved = was ? was : "";
+    set_env("MPNET_ONLINE", nullptr);
+    CHECK(!online_menu_on(), "unset: no Online");
+    for (const char* off : {"0", "", "yes", "true", "10"}) {
+        set_env("MPNET_ONLINE", off);
+        CHECK(!online_menu_on(), "MPNET_ONLINE=%s: no Online", off);
+    }
+    set_env("MPNET_ONLINE", "1");
+    CHECK(online_menu_on(), "MPNET_ONLINE=1: Online");
+    set_env("MPNET_ONLINE", was ? saved.c_str() : nullptr);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    struct Test {
+        const char* name;
+        void (*run)();
+    } tests[] = {{"room", test_room}, {"differs", test_differs}, {"match", test_match}, {"leave", test_leave},
+                 {"full", test_full}, {"cookie", test_cookie}, {"online", test_online}};
+    for (auto& t : tests) {
+        bool want = argc < 2;
+        for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;
+        if (!want) continue;
+        int before = failures;
+        std::printf("%s\n", t.name);
+        t.run();
+        std::printf("  %s\n", failures == before ? "ok" : "FAILED");
+    }
+    std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}

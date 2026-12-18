@@ -1,7 +1,14 @@
 # The engine has no build of its own: Mario Party 1, 2 and 3 are what test it. Each game's CI, called with engine-ref,
 # checks out that game's main, puts lib/mario-party-engine at this commit and runs its own Windows and Linux builds
 # (everything but the ROM-generated sources, no link). A change that needs a game's change too goes red here until that
-# change is on the game's main.
+# change is on the game's main. Mario Party 3's also compiles the src/netplay sources no game lists yet
+# (engine_native.cpp, menu.cpp: they include recompui, librecomp and ultramodern, which the netplay job below lacks).
+#
+# Netplay's core (src/netplay) builds on its own too, without a game: the netplay job builds it on Windows and Linux
+# and runs its loopback test, two copies over UDP on the runner. Then the harness's emulated players (tools/netplay/
+# emu.py): 2, 3 and 4 copies of the core over the network emulator (relay.py) on clean, bad and awful networks, a player
+# dropping and one behind a router, each run judged on sync and on lag (lag_limits.json). Last, room codes: a host and
+# two guests find each other through a stand-in mailbox (tools/netplay/test_room_code.py).
 name: CI
 
 on:
@@ -25,3 +32,37 @@ jobs:
     uses: n64hub/mario-party-3-recomp/.github/workflows/ci.yml@main
     with:
       engine-ref: ${{ github.sha }}
+  netplay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/netplay --config Release
+      - name: Loopback test
+        run: ctest --test-dir build/netplay -C Release --output-on-failure
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Network emulator test
+        run: python -I tools/netplay/test_relay.py
+      - name: Lag numbers test
+        run: python -I tools/netplay/test_lag.py
+      - name: A copy stopped and continued (np_test.py --hold)
+        run: python -I tools/netplay/test_hold.py
+      - name: Emulated players
+        run: python -I tools/netplay/emu.py --emu build/netplay --suite ci --out build/emu-runs
+      - name: Room codes between processes
+        run: python -I tools/netplay/test_room_code.py --emu build/netplay
+      - name: Keep a failed run's logs and dumps
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emu-runs-${{ matrix.os }}
+          path: build/emu-runs
+          retention-days: 7

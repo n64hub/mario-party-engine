@@ -1,0 +1,199 @@
+// room_code.h says what this is.
+#include "room_code.h"
+
+#include "mailbox.h"
+#include "sha256.h"
+#include "stun.h"  // random_bytes
+
+#include <cstdlib>
+#include <cstring>
+
+namespace netplay {
+
+namespace {
+
+const char kAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";  // 32: no 0, O, 1 or I
+constexpr int kChars = 12;
+
+uint32_t check_of(const RoomSecret& s) { return sha256(s.data(), s.size())[0] & 15u; }
+
+std::array<uint8_t, 32> derive(const RoomSecret& s, const char* label) {
+    std::string b(s.begin(), s.end());
+    b += label;
+    return sha256(b.data(), b.size());
+}
+
+// What the two sides put in the mailbox: "h <line>" from the host, "g <line>" from each guest.
+std::string note(char who, const Candidates& c) { return std::string(1, who) + " " + encode(c); }
+bool read_note(const std::string& text, char who, Candidates& c) {
+    return text.size() > 2 && text[0] == who && text[1] == ' ' && decode(std::string_view(text).substr(2), c);
+}
+
+std::string mailbox_why(const std::string& server, const std::string& detail) {
+    return "The room's mailbox (" + server + ") can't be reached: " + detail +
+           ". Host or join by address and port instead.";
+}
+
+// The room code's side of the host's room: the mailbox, read on the room's thread, and the punches to each guest.
+struct HostSide {
+    Mailbox mailbox;
+    PunchHost punches;
+    HostSide(const RoomSecret& s, const std::string& server, Candidates mine, PunchOptions opt)
+        : mailbox(s.data(), s.size(), server), punches(std::move(mine), opt) {}
+};
+
+}  // namespace
+
+RoomSecret new_room_secret() {
+    RoomSecret s;
+    random_bytes(s.data(), s.size());
+    return s;
+}
+
+std::string room_code_text(const RoomSecret& secret) {
+    uint64_t v = 0;
+    for (uint8_t b : secret) v = v << 8 | b;
+    v = v << 4 | check_of(secret);
+    std::string out;
+    for (int c = 0; c < kChars; c++) {
+        if (c && c % 4 == 0) out += '-';
+        out += kAlphabet[v >> (5 * (kChars - 1 - c)) & 31];
+    }
+    return out;
+}
+
+CodeRead read_room_code(std::string_view text, RoomSecret& secret) {
+    std::string c;
+    for (char ch : text) {
+        if (ch == '-' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '"' || ch == '\'') continue;
+        if (ch >= 'a' && ch <= 'z') ch = char(ch - 32);
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z'))) return CodeRead::NotACode;
+        c += ch;
+    }
+    if (c.size() != size_t(kChars)) return CodeRead::NotACode;
+    uint64_t v = 0;
+    for (char ch : c) {
+        const char* p = strchr(kAlphabet, ch);
+        if (!p) return CodeRead::Typo;  // 0, O, 1 or I
+        v = v << 5 | uint64_t(p - kAlphabet);
+    }
+    RoomSecret s;
+    for (int i = int(kRoomSecret) - 1; i >= 0; i--) s[size_t(i)] = uint8_t(v >> (4 + 8 * (kRoomSecret - 1 - size_t(i))));
+    if (check_of(s) != (v & 15)) return CodeRead::Typo;
+    secret = s;
+    return CodeRead::Ok;
+}
+
+std::string code_read_why(CodeRead r, std::string_view text) {
+    if (r == CodeRead::Typo)
+        return "\"" + std::string(text) + "\" has a mistake in it: check it against the host's room code.";
+    return "\"" + std::string(text) + "\" isn't a room code: one is 12 letters and digits, like K7PM-4XQ2-HT9C.";
+}
+
+uint64_t room_code_key(const RoomSecret& secret) {
+    auto h = derive(secret, "mpnet-key");
+    uint64_t k = 0;
+    for (int i = 0; i < 8; i++) k = k << 8 | h[size_t(i)];
+    return k;
+}
+
+RoomCodeOptions room_code_options() {
+    RoomCodeOptions o;
+    o.mailbox = mailbox_server();
+    if (const char* env = std::getenv("MPNET_STUN"); env && *env) {
+        std::string list = env;
+        size_t at = 0;
+        while (at <= list.size()) {
+            size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            std::string one = list.substr(at, end - at);
+            size_t colon = one.rfind(':');
+            Addr a;
+            if (colon != std::string::npos &&
+                resolve(one.substr(0, colon).c_str(), uint16_t(std::atoi(one.c_str() + colon + 1)), a))
+                o.gather.stun_servers.push_back(a);
+            at = end + 1;
+        }
+    }
+    return o;
+}
+
+std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std::string& why,
+                                    const RoomCodeOptions& opt) {
+    if (opt.mailbox.empty()) {
+        why = "Room codes are off (MPNET_MAILBOX=off). Host by address and port instead.";
+        return nullptr;
+    }
+    UdpSocket sock;
+    if (!sock.open(0)) {
+        why = "No network socket could be opened.";
+        return nullptr;
+    }
+    Candidates mine = gather(sock, opt.gather);
+    RoomSecret secret = new_room_secret();
+    auto side = std::make_shared<HostSide>(secret, opt.mailbox, mine, opt.punch);
+    std::string detail;
+    if (!side->mailbox.post(note('h', mine), detail)) {
+        why = mailbox_why(opt.mailbox, detail);
+        return nullptr;
+    }
+    code = room_code_text(secret);
+    options.key = room_code_key(secret);
+    options.tick = [side](UdpSocket& s) {
+        std::string text;
+        Candidates guest;
+        while (side->mailbox.take(text, 0))
+            if (read_note(text, 'g', guest)) side->punches.add(guest);
+        side->punches.tick(s);
+    };
+    options.other = [side](UdpSocket& s, const uint8_t* p, size_t n, Addr from) { side->punches.take(s, p, n, from); };
+    return Lobby::host(std::move(sock), std::move(options));
+}
+
+std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions options, std::string& why,
+                                    const RoomCodeOptions& opt) {
+    RoomSecret secret;
+    CodeRead r = read_room_code(code, secret);
+    if (r != CodeRead::Ok) {
+        why = code_read_why(r, code);
+        return nullptr;
+    }
+    if (opt.mailbox.empty()) {
+        why = "Room codes are off (MPNET_MAILBOX=off). Join by address and port instead.";
+        return nullptr;
+    }
+    UdpSocket sock;
+    if (!sock.open(0)) {
+        why = "No network socket could be opened.";
+        return nullptr;
+    }
+    Candidates mine = gather(sock, opt.gather), host;
+    Mailbox mailbox(secret.data(), secret.size(), opt.mailbox);
+    std::string detail;
+    if (!mailbox.post(note('g', mine), detail)) {
+        why = mailbox_why(opt.mailbox, detail);
+        return nullptr;
+    }
+    const int64_t until = now_ms() + opt.host_line_ms;
+    bool found = false;
+    while (!found && now_ms() < until) {
+        std::string text;
+        if (mailbox.take(text, 250)) found = read_note(text, 'h', host);
+    }
+    if (!found) {
+        std::string trouble = mailbox.trouble();
+        why = !trouble.empty() ? mailbox_why(opt.mailbox, trouble)
+                               : "No room with the code " + room_code_text(secret) +
+                                     " is open: the host may have closed it, or the code is another one.";
+        return nullptr;
+    }
+    PunchResult res = punch(sock, mine, host, opt.punch);
+    if (!res.ok) {
+        why = res.why;
+        return nullptr;
+    }
+    options.key = room_code_key(secret);
+    return Lobby::join(std::move(sock), res.peer, std::move(options));
+}
+
+}  // namespace netplay
