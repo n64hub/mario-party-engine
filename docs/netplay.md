@@ -167,7 +167,10 @@ zeroing and the test tools are his; the credit lines in each file say which part
   to the other guests the moment they come (its receiving thread sends them on as a `RELAY`), and every copy (the
   host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
   and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
-  frames before the first reports are the same on every copy: every fact set, no pads.
+  frames before the first reports are the same on every copy: every fact set, no pads. A report carries its facts'
+  age, `D` when it was taken, and the frame's is its oldest report's: a game that asks whether a sound started after the
+  facts were taken counts back by that (`mp_netplay::facts_age`), the same on every copy. Counting back by its own `D`,
+  copies whose delays differed answered differently and parted (MP3's song and sound-effect facts).
 - **Never a timer between a pad and the wire.** A report goes out the moment the game's flush makes it. Every packet
   carries every report the other side has not confirmed yet (as many as fit in 1400 bytes, a report's zero words left
   out), so a lost packet costs nothing the next one does not carry; resends go every 10 ms while something is
@@ -390,7 +393,9 @@ and mods for the game check, and the save every copy plays on.
 The game's own patch calls the native `mp_netplay_flush(io)` from its once-a-frame pad flush, and lists it in the
 game's `syms.ld` (an engine patch must not call a new native, or every game that has not listed it fails to build):
 `io` holds this frame's facts, two reads and an error word per controller; the native swaps in the agreed frame by game
-port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged.
+port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged. Right after
+it, `mp_netplay::facts_age()` says how many frames old the agreed facts are (from the game's own native, as MP3's
+`mp3_netplay_delay`).
 
 Its play readers (Window shapes in a match, above) call `f32 mp_play_aspect_ratio(void)`. The game lists that in
 its `syms.ld` too, and passes it to `board_back_stage_widened_at`.
@@ -463,7 +468,9 @@ mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online",
 ```
 
 and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
-in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register
+in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl
+`udp.cpp` and `mailbox.cpp` also name their library to the linker, so a program linking another game's netplay
+objects without that game's CMake still links). A program that doesn't register
 shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.

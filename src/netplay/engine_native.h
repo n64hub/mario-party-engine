@@ -60,6 +60,11 @@ Hooks& hooks();
 // The match's session (null when netplay is off): the seat, the stats, error() once it ended, for a menu.
 netplay::Session* session();
 
+// How many frames before this one the agreed facts mp_netplay_flush last gave were taken (netplay::Inputs::age): the
+// same on every copy. A game's patch that asks whether something started after the facts were taken counts back by
+// this, not by Session::delay (this copy's own). 0 with no match.
+uint32_t facts_age();
+
 // The game takes part in online play: its start menu shows Online (menu.h). After hooks() is filled.
 void register_game();
 bool registered();

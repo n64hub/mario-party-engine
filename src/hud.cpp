@@ -152,6 +152,18 @@
 //   joined, and each strip's rows were drawn from the line its top was in, a line ahead, its last line past the last
 //   row it loaded: one row stretched over that line and a step under it, with the texture filter on a smeared band
 //   across the window at every strip (every 45 pixels at 2160 lines, #272).
+//   A sprite that is a picture behind the scene whose every strip under the first loaded only opaque texels (read
+//   from its texture image as the strip's load and tile take them: 16-bit colours by their alpha bit, 32-bit by their
+//   alpha byte, colour indices by their palette entry's, its image's segment as the commands set it) and that no
+//   colour its combiner's alpha reads fades is overlapped as a view backdrop is (join_strips): each strip goes on a
+//   line under the next, drawn over it, as Mario Party 2 draws every sprite blended (its render mode says nothing of
+//   whether the sprite shows through). Such a picture growing or shrinking stays paired from its second step of size
+//   on, every strip sliding over the frames between with no line between them, where it was unpaired at every new
+//   scale and stepped at the game's rate while the scene in front of it zoomed on every frame: Totem Pole Pound's
+//   cliffs as the minigame's camera pulls in on the players (8-bit colour indices from segment 2, n64hub/
+//   mario-party-2-recomp#355). Its first step stays unpaired, as the strips the game frame before laid otherwise
+//   than at the new scale opened a line where they slid. Moved at one scale it is unpaired where its strips lie
+//   otherwise, as before: Honeycomb Havoc's, shaken, slid its strips 4 or 5 lines apart where they were paired.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -699,6 +711,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -1775,11 +1788,13 @@ namespace {
     gpr strips_key = 0;
 
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
-    // picture), how they lay (strip_layout), and the palette its tiles take.
+    // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
+    // growing or shrinking (each strip a line under the next, with no joins).
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
         uint64_t placed, layout;
+        bool grown = false;
     };
 
     // By the sprite's address.
@@ -2058,6 +2073,129 @@ namespace {
         return turn_axis(w1, false) || turn_axis(w1, true);
     }
 
+    // Where a texture image (gDPSetTextureImage's address: a KSEG0 or physical one, or in a segment the same commands
+    // set, segments, each 0 where they didn't) lies in RDRAM, as an address MEM_BU reads; 0 for one in a segment not
+    // known or past 8 MB.
+    gpr image_address(uint32_t address, const uint32_t* segments) {
+        uint32_t segment = (address >> 24) & 0x0F;
+        if (segment != 0) {
+            if ((segments == nullptr) || (segments[segment] == 0)) {
+                return 0;
+            }
+            address = segments[segment] + (address & 0x00FFFFFFu);
+        }
+        uint32_t physical = address & 0x00FFFFFFu;
+        return (physical < 0x800000u) ? (gpr)(int32_t)(0x80000000u | physical) : 0;
+    }
+
+    // Whether every texel a strip loaded (its load, a LoadTile or LoadBlock from its texture image) is opaque as its
+    // own tile reads it: RGBA16 with its alpha bit set, RGBA32 with alpha 255, or colour indices (CI4 in the tile's
+    // palette, CI8) whose entries in the palette last loaded (palette, the texture image a LoadTLUT loaded from;
+    // tlut, its tile's settings; tlut_load, the LoadTLUT) are RGBA16 with the alpha bit set. False for any other
+    // format, a load of none of those, or one larger than a picture's strip loads (a few rows of 320).
+    bool strip_texels_opaque(uint8_t* rdram, const Strip& strip, const Command& palette, const Command& tlut,
+                             const Command& tlut_load, const uint32_t* segments) {
+        constexpr uint32_t MOST_BYTES = 0x4000;
+        uint32_t op = strip.load.w0 >> 24;
+        gpr address = image_address(strip.image.w1, segments);
+        if (((op != 0xF4) && (op != 0xF3)) || (address == 0)) {
+            return false;
+        }
+        uint32_t width = (strip.image.w0 & 0xFFF) + 1;
+        uint32_t image_size = (strip.image.w0 >> 19) & 3;
+        uint32_t uls = ((strip.load.w0 >> 12) & 0xFFF) >> 2;
+        uint32_t ult = (strip.load.w0 & 0xFFF) >> 2;
+        // Each run of bytes it loaded: [first, end) from the image's start; a row each for a LoadTile.
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
+        auto bytes = [&](uint32_t texels) { return (image_size == 0) ? texels / 2 : texels << (image_size - 1); };
+        if (op == 0xF4) {
+            uint32_t lrs = ((strip.load.w1 >> 12) & 0xFFF) >> 2;
+            uint32_t lrt = (strip.load.w1 & 0xFFF) >> 2;
+            if ((lrs < uls) || (lrt < ult) || (bytes((lrs - uls + 1) * (lrt - ult + 1)) > MOST_BYTES)) {
+                return false;
+            }
+            for (uint32_t row = ult; row <= lrt; row++) {
+                runs.push_back({bytes(row * width + uls), bytes(row * width + lrs + 1)});
+            }
+        } else {
+            uint32_t texels = ((strip.load.w1 >> 12) & 0xFFF) + 1;
+            if (bytes(texels) > MOST_BYTES) {
+                return false;
+            }
+            runs.push_back({bytes(ult * width + uls), bytes(ult * width + uls + texels)});
+        }
+        uint32_t format = (strip.own_tile.w0 >> 21) & 7;
+        uint32_t size = (strip.own_tile.w0 >> 19) & 3;
+        // A palette entry's alpha bit, by its index among the tile's 256 (TMEM's upper half, a word each).
+        gpr palette_address = image_address(palette.w1, segments);
+        int32_t first_entry = (int32_t)(tlut.w0 & 0x1FF) - 256 + (int32_t)(((tlut_load.w0 >> 12) & 0xFFF) >> 2);
+        int32_t entries = (int32_t)(((tlut_load.w1 >> 12) & 0xFFF) >> 2) + 1;
+        uint32_t base = ((strip.own_tile.w1 >> 20) & 0xF) * 16;
+        auto entry_opaque = [&](uint32_t index) {
+            int32_t at = (int32_t)(base + index) - first_entry;
+            return (palette_address != 0) && ((tlut_load.w0 >> 24) == 0xF0) && (at >= 0) && (at < entries) &&
+                   ((MEM_BU(at * 2 + 1, palette_address) & 1) != 0);
+        };
+        for (const auto& [first, end] : runs) {
+            for (uint32_t at = first; at < end; at++) {
+                uint8_t byte = MEM_BU(at, address);
+                bool opaque;
+                if ((format == 0) && (size == 2)) {
+                    opaque = ((at & 1) == 0) || ((byte & 1) != 0);
+                } else if ((format == 0) && (size == 3)) {
+                    opaque = ((at & 3) != 3) || (byte == 0xFF);
+                } else if ((format == 2) && (size == 0)) {
+                    opaque = entry_opaque(byte >> 4) && entry_opaque(byte & 0xF);
+                } else if ((format == 2) && (size == 1)) {
+                    base = 0;
+                    opaque = entry_opaque(byte);
+                } else {
+                    opaque = false;
+                }
+                if (!opaque) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Whether a picture's commands fade it: the last combiner they set (gDPSetCombineMode) takes its alpha from the
+    // primitive or environment colour (gDPSetPrimColor, gDPSetEnvColor) and that one's alpha isn't 255 (Mario Party
+    // 2's sprites set a primitive colour of 0 that their combiner, the texel's colour and alpha alone, doesn't read).
+    // Drawn twice over a line, a faded picture is denser. True where they set no combiner (it was set before them).
+    bool faded(const std::vector<Command>& commands) {
+        constexpr uint32_t PRIMITIVE = 3, ENVIRONMENT = 5;  // an alpha input of the combiner's
+        uint32_t primitive = 0xFF, environment = 0xFF;
+        const Command* combine = nullptr;
+        for (const Command& c : commands) {
+            switch (c.w0 >> 24) {
+                case 0xFA:
+                    primitive = c.w1 & 0xFF;
+                    break;
+                case 0xFB:
+                    environment = c.w1 & 0xFF;
+                    break;
+                case 0xFC:
+                    combine = &c;
+                    break;
+            }
+        }
+        if (combine == nullptr) {
+            return true;
+        }
+        // Its alpha's a, b, c and d for each cycle (gbi.h's G_SETCOMBINE fields).
+        const uint32_t inputs[8] = {(combine->w0 >> 12) & 7, (combine->w1 >> 12) & 7, (combine->w0 >> 9) & 7,
+                                    (combine->w1 >> 9) & 7,  (combine->w1 >> 21) & 7, (combine->w1 >> 3) & 7,
+                                    (combine->w1 >> 18) & 7, combine->w1 & 7};
+        for (uint32_t input : inputs) {
+            if (((input == PRIMITIVE) && (primitive != 0xFF)) || ((input == ENVIRONMENT) && (environment != 0xFF))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
     // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
     // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
@@ -2103,9 +2241,11 @@ namespace {
     // N64Recomp-browser v0.333.0, whose RT64 pairs by a palette only for 4-bit colour indices.) With turned, its tiles
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
+    // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
+    // strips lie: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
@@ -2124,10 +2264,12 @@ namespace {
             otherwise = rescaled || (last.placed != place);
         } else if (laid && !rescaled) {
             otherwise = last.placed != place;
+        } else if (laid && overlapped && last.grown) {
+            otherwise = false;
         } else {
             otherwise = last.layout != layout;
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
         if (last.palette == 0) {
             return;
         }
@@ -2148,6 +2290,20 @@ namespace {
         }
     }
 
+    // A strip uncut_left drew uncut (its left edge past the screen's, below 0) written again as RT64's extended
+    // rectangle in its three commands, as the strip now says: its bottom moved on (join_strips' under) goes in its
+    // own field there, where a texture rectangle's low 12 bits of the first word are another field's.
+    void write_uncut(uint8_t* rdram, gpr start, std::vector<Command>& commands, const Strip& strip) {
+        GfxCommand rect[3];
+        gEXTextureRectangle(&rect[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, strip.xl, strip.yl, strip.xh, strip.yh,
+                            strip.tile, strip.s, strip.t, strip.dsdx, strip.dtdy);
+        for (int c = 0; c < 3; c++) {
+            commands[strip.index + c] = {rect[c].values.word0, rect[c].values.word1};
+            MEM_W((strip.index + c) * 8, start) = (int32_t)rect[c].values.word0;
+            MEM_W((strip.index + c) * 8 + 4, start) = (int32_t)rect[c].values.word1;
+        }
+    }
+
     // A picture behind the scene growing or shrinking (join_strips' laid) with each strip the game cut at x 0, its
     // texel there as far into the picture as it cut, drawn uncut from the picture's first texel, its edge as far past
     // the screen's (whole pixels, the game's cut), as RT64's extended rectangle, whose edges are signed (the sprite's
@@ -2163,17 +2319,9 @@ namespace {
             if (cut <= 0) {
                 continue;
             }
-            int32_t s0 = strip.s - cut * strip.dsdx / 128;
-            GfxCommand rect[3];
-            gEXTextureRectangle(&rect[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -cut, strip.yl, strip.xh, strip.yh,
-                                strip.tile, s0, strip.t, strip.dsdx, strip.dtdy);
-            for (int c = 0; c < 3; c++) {
-                commands[strip.index + c] = {rect[c].values.word0, rect[c].values.word1};
-                MEM_W((strip.index + c) * 8, start) = (int32_t)rect[c].values.word0;
-                MEM_W((strip.index + c) * 8 + 4, start) = (int32_t)rect[c].values.word1;
-            }
+            strip.s -= cut * strip.dsdx / 128;
             strip.xl = -cut;
-            strip.s = s0;
+            write_uncut(rdram, start, commands, strip);
         }
     }
 
@@ -2250,13 +2398,19 @@ namespace {
         if (lined) {
             one_image(commands);
         }
-
         // The texture rectangles, and what each is drawn from.
         std::vector<Strip> strips;
-        Command image{}, tiles[8]{}, sizes[8]{}, load{};
+        Command image{}, tiles[8]{}, sizes[8]{}, load{}, palette{}, tlut{}, tlut_load{};
+        // The segments the commands set (gSPSegment: G_MOVEWORD at G_MW_SEGMENT, the segment's number by 4).
+        uint32_t segments[16]{};
         for (int i = 0; i < count; i++) {
             const Command& c = commands[i];
             switch (c.w0 >> 24) {
+                case 0xDB:
+                    if ((c.w0 & 0x00FF0000u) == 0x00060000u) {
+                        segments[((c.w0 & 0xFFFF) / 4) & 0x0F] = c.w1;
+                    }
+                    break;
                 case 0xFD:
                     image = c;
                     break;
@@ -2272,6 +2426,9 @@ namespace {
                     break;
                 case 0xF0:
                     load = {};
+                    palette = image;
+                    tlut = tiles[(c.w1 >> 24) & 7];
+                    tlut_load = c;
                     break;
                 case 0xE4:
                     if ((i + 2 < count) && ((commands[i + 1].w0 >> 24) == 0xE1) &&
@@ -2300,6 +2457,14 @@ namespace {
         }
         if (lined) {
             unpair_rescaled(rdram, key, start, commands, strips, true);
+        }
+        // A picture behind the scene drawn opaque, every strip under the first (each drawn over the one above it),
+        // and not faded, is overlapped as a view backdrop is (see the header).
+        if (laid && !overlapped && (strips.size() > 1) && !faded(commands)) {
+            overlapped = true;
+            for (size_t k = 1; overlapped && (k < strips.size()); k++) {
+                overlapped = strip_texels_opaque(rdram, strips[k], palette, tlut, tlut_load, segments);
+            }
         }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
@@ -2348,9 +2513,40 @@ namespace {
                     uncut_left(rdram, start, commands, strips);
                 }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned);
+            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
+                            overlapped);
+        }
+        // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
+        // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
+        // strip's edges to whole lines, so a strip may move a line less than the one under it between game frames, and
+        // RT64, sliding each from its place in the frame before, opened a line of what lies behind between them in
+        // the frames between (see the header). The strip's rows past its own are its tile's last, clamped, shown only
+        // there. A strip uncut_left drew uncut has its bottom in its extended rectangle's own field (write_uncut).
+        std::vector<int32_t> under(strips.size(), 0);
+        for (size_t k = 0; overlapped && (k + 1 < strips.size()); k++) {
+            const Strip& a = strips[k];
+            const Strip& b = strips[k + 1];
+            if ((joins[k] == 0) && (a.yh == b.yl) && (a.xl == b.xl) && (a.xh == b.xh) && (a.dtdy > 0) && (b.yh > b.yl)) {
+                under[k] = std::min({4, b.yh - b.yl, 0xFFF - a.yh});
+            }
         }
         if (!any) {
+            // Drawn as the game laid them (their edges not moved onto lines' tops), each one's bottom that far on: in
+            // its extended rectangle's own field where uncut_left drew it uncut (its left edge below 0).
+            for (size_t k = 0; k < strips.size(); k++) {
+                if (under[k] == 0) {
+                    continue;
+                }
+                if (strips[k].xl < 0) {
+                    strips[k].yh = std::min(strips[k].yh + under[k], 0xFFF);
+                    write_uncut(rdram, start, commands, strips[k]);
+                    continue;
+                }
+                Command& c = commands[strips[k].index];
+                uint32_t bottom = std::min<uint32_t>((c.w0 & 0xFFF) + (uint32_t)under[k], 0xFFF);
+                c.w0 = (c.w0 & ~0xFFFu) | bottom;
+                MEM_W(strips[k].index * 8, start) = (int32_t)c.w0;
+            }
             return;
         }
 
@@ -2393,7 +2589,7 @@ namespace {
             const Strip& strip = strips[next];
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
-            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below);
+            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below) + under[next];
             int32_t under_join = overlapped ? 4 : 0;
             const Command& coords = commands[i + 1];
             if (strip_bottom > (strip.yl + above)) {
@@ -4745,7 +4941,8 @@ namespace {
     bool strips_stretched = false;
     // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
-    // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
+    // front of the scene (Grab Bag's ring), where one drawn over another could show through it. (A sprite behind the
+    // scene is overlapped by what its texels and combiner say: see the header.)
     bool view_backdrop = false;
     // Whether the next picture mp_hud_view_picture_start starts is tiled to the window's sides
     // (mp_hud_view_picture_tiled), whether the one it started is, its width and how far back its rectangles are aligned

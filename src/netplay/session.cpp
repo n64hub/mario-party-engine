@@ -50,7 +50,7 @@
 namespace netplay {
 
 bool Inputs::operator==(const Inputs& o) const {
-    if (facts != o.facts) {
+    if (facts != o.facts || age != o.age) {
         return false;
     }
     for (int p = 0; p < PORTS; p++) {
@@ -69,7 +69,7 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 3;  // 3: the seat's secret in the key
+constexpr uint8_t VERSION = 4;  // 3: the seat's secret in the key; 4: a report's facts' age
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -196,6 +196,7 @@ struct Reader {
     size_t left() const { return bad ? 0 : n - at; }
 };
 
+// A recording's frame: the facts, the pads, the errors, then (from version 3) the facts' age.
 void write_inputs(Writer& w, const Inputs& in) {
     w.u32(in.facts);
     for (int p = 0; p < PORTS; p++) {
@@ -206,9 +207,10 @@ void write_inputs(Writer& w, const Inputs& in) {
     for (int p = 0; p < PORTS; p++) {
         w.u32(in.err[p]);
     }
+    w.u32(in.age);
 }
 
-Inputs read_inputs(Reader& r) {
+Inputs read_inputs(Reader& r, bool with_age) {
     Inputs in;
     in.facts = r.u32();
     for (int p = 0; p < PORTS; p++) {
@@ -218,6 +220,9 @@ Inputs read_inputs(Reader& r) {
     }
     for (int p = 0; p < PORTS; p++) {
         in.err[p] = r.u32();
+    }
+    if (with_age) {
+        in.age = r.u32();
     }
     return in;
 }
@@ -235,6 +240,7 @@ void input_words(const Inputs& in, uint32_t* w) {
     for (int p = 0; p < PORTS; p++) {
         w[i++] = in.err[p];
     }
+    w[i++] = in.age;
 }
 
 size_t packed_size(const Inputs& in) {
@@ -278,6 +284,7 @@ Inputs read_packed(Reader& r) {
     for (int p = 0; p < PORTS; p++) {
         in.err[p] = v[i++];
     }
+    in.age = v[i++];
     return in;
 }
 
@@ -560,6 +567,7 @@ struct Session::State {
     FILE* rec = nullptr;
     std::vector<uint8_t> match_save;  // the save the match started from (the host's), for the recording
     FILE* play = nullptr;
+    uint32_t play_version = 0;  // the recording's: from 3 a frame carries its facts' age
     bool replay_diff = false;
     FILE* lag = nullptr;  // MPNET_LAG: a line a frame, "frame asked_us played_us delay"
 
@@ -1035,7 +1043,7 @@ struct Session::State {
             if (rec) {
                 Writer w;
                 w.u32(0x524E504Du);  // "MPNR"
-                w.u32(2);
+                w.u32(3);
                 w.u32(uint32_t(seat));
                 w.u32(uint32_t(seats));
                 w.u32(start_delay);
@@ -1720,6 +1728,7 @@ struct Session::State {
             Inputs a;
             for (int s = 0; s < seats; s++) {
                 a.facts |= reps[s].get(f).facts;
+                a.age = std::max(a.age, reps[s].get(f).age);
             }
             for (int p = 0; p < PORTS; p++) {
                 if (!pmap[p]) {
@@ -2280,6 +2289,7 @@ struct Session::State {
     // This copy's report at frame t, for frame t + delay, the delay moved toward the one wanted on the way: up at
     // once (the frames between get the last report again: a pad held a frame longer), down a frame at a time, on a
     // frame whose report is the same as the last (left out, it loses nothing).
+    // Each report carries its facts' age: the frames from the one they were taken on (t) to the one they are for.
     void report(uint32_t t, const Inputs& local) {
         Reports& me = reps[seat];
         uint32_t goal = host ? want_delay[0] : want;
@@ -2287,15 +2297,22 @@ struct Session::State {
         if (goal > delay) {
             Inputs last = me.get(me.upto - 1);
             while (me.upto < t + goal) {
+                last.age++;  // the same facts, for a frame later
                 me.take(me.upto, last, now);
             }
             delay = goal;
         }
-        if (goal < delay && me.upto > t + 1 && local == me.get(me.upto - 1)) {
-            delay--;
-            return;
+        Inputs mine = local;
+        if (goal < delay && me.upto > t + 1) {
+            Inputs last = me.get(me.upto - 1);
+            mine.age = last.age;  // the same as the last but for when its facts were taken
+            if (mine == last) {
+                delay--;
+                return;
+            }
         }
-        me.take(t + delay, local, now);
+        mine.age = delay;
+        me.take(t + delay, mine, now);
     }
 
     // Once a window: the slack and the frame time summed up; the host moves the delays; every copy its pace.
@@ -2530,10 +2547,11 @@ struct Session::State {
         }
         Reader r(h, sizeof h);
         uint32_t magic = r.u32(), version = r.u32();
-        if (magic != 0x524E504Du || version < 1 || version > 2) {
+        if (magic != 0x524E504Du || version < 1 || version > 3) {
             error = "not a netplay recording";
             return false;
         }
+        play_version = version;
         int rec_seat = int(r.u32());
         seats = int(r.u32());
         delay = r.u32();
@@ -2569,6 +2587,8 @@ struct Session::State {
     Result replay_frame(uint8_t* mem, const Inputs& local, Inputs& out) {
         uint32_t t = played;
         uint8_t buf[4 + INPUT_WORDS * 4 + 8];
+        bool with_age = play_version >= 3;  // before, a frame had no age word: its facts read as the delay old
+        size_t size = sizeof buf - (with_age ? 0 : 4);
         if (std::fread(buf, 1, 4, play) != 4) {
             end_match(END_LEFT, "the recording ends here");
             out = local;
@@ -2576,13 +2596,16 @@ struct Session::State {
         }
         Reader head4(buf, 4);
         uint32_t f = head4.u32();
-        if (f == NO_FRAME || std::fread(buf + 4, 1, sizeof buf - 4, play) != sizeof buf - 4) {
+        if (f == NO_FRAME || std::fread(buf + 4, 1, size - 4, play) != size - 4) {
             end_match(END_LEFT, f == NO_FRAME ? "the recording restarted here" : "the recording ends here");
             out = local;
             return Result::Ended;
         }
-        Reader r(buf + 4, sizeof buf - 4);
-        Inputs in = read_inputs(r);
+        Reader r(buf + 4, size - 4);
+        Inputs in = read_inputs(r, with_age);
+        if (!with_age) {
+            in.age = delay;
+        }
         uint64_t sum = r.u64();
         fingerprint(mem, t);
         if (f != t) {

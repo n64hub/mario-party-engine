@@ -54,6 +54,7 @@ std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for th
 std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (UPnP), removed when the match ends
 bool new_save = false;                           // the room's: the match plays on a new save
 uint32_t repairs_seen = 0;
+uint32_t agreed_age = 0;  // facts_age
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
 int64_t fast_us = 0;      // MPNET_FAST_US: test, this copy's clock runs this much fast a frame
 bool paced = true;        // MPNET_NO_PACE=1: test, the pace is not taken (the numbers before it was)
@@ -299,6 +300,8 @@ Hooks& hooks() {
 
 netplay::Session* session() { return current.get(); }
 
+uint32_t facts_age() { return phase == Phase::On && current ? agreed_age : 0; }
+
 void register_game() { is_registered = true; }
 bool registered() { return is_registered; }
 
@@ -350,6 +353,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         repairs_seen = repairs;
         mp_netplay_menu::note("The games differed for a moment, and were mended.");
     }
+    agreed_age = agreed.age;
     MEM_W(0, io) = int32_t(agreed.facts);
     for (int p = 0; p < netplay::PORTS; p++) {
         for (int r = 0; r < netplay::READS; r++) {
