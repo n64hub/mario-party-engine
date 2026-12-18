@@ -2059,31 +2059,97 @@ namespace {
         return turn_axis(w1, false) || turn_axis(w1, true);
     }
 
-    // gbi.h's (F3DEX2's) gDPSetRenderMode (G_SETOTHERMODE_L at G_MDSFT_RENDERMODE, 29 bits), gDPSetCycleType
-    // (G_SETOTHERMODE_H at G_MDSFT_CYCLETYPE, 2 bits) and gDPSetOtherMode (both words whole); FORCE_BL in a render mode,
-    // and G_CYC_COPY in the cycle type's bits.
-    constexpr uint32_t SET_RENDER_MODE = 0xE200001C;
-    constexpr uint32_t SET_CYCLE_TYPE = 0xE3000A01;
-    constexpr uint32_t SET_OTHER_MODE = 0xEF;
-    constexpr uint32_t FORCE_BL = 0x4000;
-    constexpr uint32_t CYC_COPY = 2u << 20;
+    // Where a texture image (gDPSetTextureImage's address, its segment 0's: a KSEG0 or physical address) lies in
+    // RDRAM, as an address MEM_BU reads; 0 for one in another segment or past 8 MB.
+    gpr image_address(uint32_t address) {
+        if (((address >> 24) & 0x0F) != 0) {
+            return 0;
+        }
+        uint32_t physical = address & 0x00FFFFFFu;
+        return (physical < 0x800000u) ? (gpr)(int32_t)(0x80000000u | physical) : 0;
+    }
 
-    // Whether a sprite's or picture's commands draw it opaque: the last render mode they set blends only where its
-    // coverage or alpha compare cuts it (no FORCE_BL: G_RM_OPA_SURF, G_RM_AA_OPA_SURF, G_RM_TEX_EDGE), or the last cycle
-    // type they set copies. Drawn twice over a line, such a picture is the same there; a blended one (a logo's soft
-    // edge, a picture fading in) would be denser. False where they set neither (it was set before them, unknown here).
-    bool drawn_opaque(const std::vector<Command>& commands) {
-        int opaque = -1;
-        for (const Command& c : commands) {
-            if (c.w0 == SET_RENDER_MODE) {
-                opaque = ((c.w1 & FORCE_BL) == 0) ? 1 : 0;
-            } else if ((c.w0 >> 24) == SET_OTHER_MODE) {
-                opaque = (((c.w0 & (3u << 20)) == CYC_COPY) || ((c.w1 & FORCE_BL) == 0)) ? 1 : 0;
-            } else if (c.w0 == SET_CYCLE_TYPE) {
-                opaque = (c.w1 == CYC_COPY) ? 1 : opaque;
+    // Whether every texel a strip loaded (its load, a LoadTile or LoadBlock from its texture image) is opaque as its
+    // own tile reads it: RGBA16 with its alpha bit set, RGBA32 with alpha 255, or colour indices (CI4 in the tile's
+    // palette, CI8) whose entries in the palette last loaded (palette, the texture image a LoadTLUT loaded from;
+    // tlut, its tile's settings; tlut_load, the LoadTLUT) are RGBA16 with the alpha bit set. False for any other
+    // format, a load of none of those, or one larger than a picture's strip loads (a few rows of 320).
+    bool strip_texels_opaque(uint8_t* rdram, const Strip& strip, const Command& palette, const Command& tlut,
+                             const Command& tlut_load) {
+        constexpr uint32_t MOST_BYTES = 0x4000;
+        uint32_t op = strip.load.w0 >> 24;
+        gpr address = image_address(strip.image.w1);
+        if (((op != 0xF4) && (op != 0xF3)) || (address == 0)) {
+            return false;
+        }
+        uint32_t width = (strip.image.w0 & 0xFFF) + 1;
+        uint32_t image_size = (strip.image.w0 >> 19) & 3;
+        uint32_t uls = ((strip.load.w0 >> 12) & 0xFFF) >> 2;
+        uint32_t ult = (strip.load.w0 & 0xFFF) >> 2;
+        // Each run of bytes it loaded: [first, end) from the image's start; a row each for a LoadTile.
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
+        auto bytes = [&](uint32_t texels) { return (image_size == 0) ? texels / 2 : texels << (image_size - 1); };
+        if (op == 0xF4) {
+            uint32_t lrs = ((strip.load.w1 >> 12) & 0xFFF) >> 2;
+            uint32_t lrt = (strip.load.w1 & 0xFFF) >> 2;
+            if ((lrs < uls) || (lrt < ult) || (bytes((lrs - uls + 1) * (lrt - ult + 1)) > MOST_BYTES)) {
+                return false;
+            }
+            for (uint32_t row = ult; row <= lrt; row++) {
+                runs.push_back({bytes(row * width + uls), bytes(row * width + lrs + 1)});
+            }
+        } else {
+            uint32_t texels = ((strip.load.w1 >> 12) & 0xFFF) + 1;
+            if (bytes(texels) > MOST_BYTES) {
+                return false;
+            }
+            runs.push_back({bytes(ult * width + uls), bytes(ult * width + uls + texels)});
+        }
+        uint32_t format = (strip.own_tile.w0 >> 21) & 7;
+        uint32_t size = (strip.own_tile.w0 >> 19) & 3;
+        // A palette entry's alpha bit, by its index among the tile's 256 (TMEM's upper half, a word each).
+        gpr palette_address = image_address(palette.w1);
+        int32_t first_entry = (int32_t)(tlut.w0 & 0x1FF) - 256 + (int32_t)(((tlut_load.w0 >> 12) & 0xFFF) >> 2);
+        int32_t entries = (int32_t)(((tlut_load.w1 >> 12) & 0xFFF) >> 2) + 1;
+        uint32_t base = ((strip.own_tile.w1 >> 20) & 0xF) * 16;
+        auto entry_opaque = [&](uint32_t index) {
+            int32_t at = (int32_t)(base + index) - first_entry;
+            return (palette_address != 0) && ((tlut_load.w0 >> 24) == 0xF0) && (at >= 0) && (at < entries) &&
+                   ((MEM_BU(at * 2 + 1, palette_address) & 1) != 0);
+        };
+        for (const auto& [first, end] : runs) {
+            for (uint32_t at = first; at < end; at++) {
+                uint8_t byte = MEM_BU(at, address);
+                bool opaque;
+                if ((format == 0) && (size == 2)) {
+                    opaque = ((at & 1) == 0) || ((byte & 1) != 0);
+                } else if ((format == 0) && (size == 3)) {
+                    opaque = ((at & 3) != 3) || (byte == 0xFF);
+                } else if ((format == 2) && (size == 0)) {
+                    opaque = entry_opaque(byte >> 4) && entry_opaque(byte & 0xF);
+                } else if ((format == 2) && (size == 1)) {
+                    base = 0;
+                    opaque = entry_opaque(byte);
+                } else {
+                    opaque = false;
+                }
+                if (!opaque) {
+                    return false;
+                }
             }
         }
-        return opaque == 1;
+        return true;
+    }
+
+    // Whether a picture's commands fade it: a primitive or environment colour (gDPSetPrimColor, gDPSetEnvColor) whose
+    // alpha isn't 255, which a combiner may take its alpha from. Drawn twice over a line, a faded picture is denser.
+    bool faded(const std::vector<Command>& commands) {
+        for (const Command& c : commands) {
+            if ((((c.w0 >> 24) == 0xFA) || ((c.w0 >> 24) == 0xFB)) && ((c.w1 & 0xFF) != 0xFF)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
@@ -2282,12 +2348,9 @@ namespace {
         if (lined) {
             one_image(commands);
         }
-        // A picture behind the scene drawn opaque is overlapped as a view backdrop is (see the header).
-        overlapped = overlapped || (laid && drawn_opaque(commands));
-
         // The texture rectangles, and what each is drawn from.
         std::vector<Strip> strips;
-        Command image{}, tiles[8]{}, sizes[8]{}, load{};
+        Command image{}, tiles[8]{}, sizes[8]{}, load{}, palette{}, tlut{}, tlut_load{};
         for (int i = 0; i < count; i++) {
             const Command& c = commands[i];
             switch (c.w0 >> 24) {
@@ -2306,6 +2369,9 @@ namespace {
                     break;
                 case 0xF0:
                     load = {};
+                    palette = image;
+                    tlut = tiles[(c.w1 >> 24) & 7];
+                    tlut_load = c;
                     break;
                 case 0xE4:
                     if ((i + 2 < count) && ((commands[i + 1].w0 >> 24) == 0xE1) &&
@@ -2334,6 +2400,14 @@ namespace {
         }
         if (lined) {
             unpair_rescaled(rdram, key, start, commands, strips, true);
+        }
+        // A picture behind the scene drawn opaque, every strip under the first (each drawn over the one above it),
+        // and not faded, is overlapped as a view backdrop is (see the header).
+        if (laid && !overlapped && (strips.size() > 1) && !faded(commands)) {
+            overlapped = true;
+            for (size_t k = 1; overlapped && (k < strips.size()); k++) {
+                overlapped = strip_texels_opaque(rdram, strips[k], palette, tlut, tlut_load);
+            }
         }
 
         // A picture drawn behind the scene (lined) may edge its strips part way down a line: each strip's texture
@@ -2388,8 +2462,12 @@ namespace {
         // DEBUG 17974955685410000: which laid pictures overlap (removed before landing).
         static std::unordered_set<gpr> told;
         if (laid && told.insert(key).second) {
-            fprintf(stderr, "[overlap] laid key %08X strips %zu overlapped %d\n", (uint32_t)key, strips.size(),
-                    overlapped ? 1 : 0);
+            const Strip& s1 = strips.empty() ? Strip{} : strips[1 % strips.size()];
+            fprintf(stderr,
+                    "[overlap] laid key %08X strips %zu overlapped %d faded %d image %08X %08X tile %08X %08X load "
+                    "%08X %08X tlut %08X %08X\n",
+                    (uint32_t)key, strips.size(), overlapped ? 1 : 0, faded(commands) ? 1 : 0, s1.image.w0,
+                    s1.image.w1, s1.own_tile.w0, s1.own_tile.w1, s1.load.w0, s1.load.w1, tlut_load.w0, tlut_load.w1);
         }
 
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
