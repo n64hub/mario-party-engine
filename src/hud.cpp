@@ -2146,11 +2146,36 @@ namespace {
         return true;
     }
 
-    // Whether a picture's commands fade it: a primitive or environment colour (gDPSetPrimColor, gDPSetEnvColor) whose
-    // alpha isn't 255, which a combiner may take its alpha from. Drawn twice over a line, a faded picture is denser.
+    // Whether a picture's commands fade it: the last combiner they set (gDPSetCombineMode) takes its alpha from the
+    // primitive or environment colour (gDPSetPrimColor, gDPSetEnvColor) and that one's alpha isn't 255 (Mario Party
+    // 2's sprites set a primitive colour of 0 that their combiner, the texel's colour and alpha alone, doesn't read).
+    // Drawn twice over a line, a faded picture is denser. True where they set no combiner (it was set before them).
     bool faded(const std::vector<Command>& commands) {
+        constexpr uint32_t PRIMITIVE = 3, ENVIRONMENT = 5;  // an alpha input of the combiner's
+        uint32_t primitive = 0xFF, environment = 0xFF;
+        const Command* combine = nullptr;
         for (const Command& c : commands) {
-            if ((((c.w0 >> 24) == 0xFA) || ((c.w0 >> 24) == 0xFB)) && ((c.w1 & 0xFF) != 0xFF)) {
+            switch (c.w0 >> 24) {
+                case 0xFA:
+                    primitive = c.w1 & 0xFF;
+                    break;
+                case 0xFB:
+                    environment = c.w1 & 0xFF;
+                    break;
+                case 0xFC:
+                    combine = &c;
+                    break;
+            }
+        }
+        if (combine == nullptr) {
+            return true;
+        }
+        // Its alpha's a, b, c and d for each cycle (gbi.h's G_SETCOMBINE fields).
+        const uint32_t inputs[8] = {(combine->w0 >> 12) & 7, (combine->w1 >> 12) & 7, (combine->w0 >> 9) & 7,
+                                    (combine->w1 >> 9) & 7,  (combine->w1 >> 21) & 7, (combine->w1 >> 3) & 7,
+                                    (combine->w1 >> 18) & 7, combine->w1 & 7};
+        for (uint32_t input : inputs) {
+            if (((input == PRIMITIVE) && (primitive != 0xFF)) || ((input == ENVIRONMENT) && (environment != 0xFF))) {
                 return true;
             }
         }
