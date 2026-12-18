@@ -19,14 +19,17 @@ namespace netplay {
 namespace {
 
 constexpr uint32_t MAGIC = 0x424C504Du;  // "MPLB"
-constexpr uint8_t VERSION = 2;  // 2: the cookie, and the guest's id back in ROOM and BYE
-enum Type : uint8_t { HI = 1, SET, ROOM, BYE, COOKIE };
+constexpr uint8_t VERSION = 3;  // 2: the cookie, and the guest's id back in ROOM and BYE; 3: LINK, the guests' own links
+enum Type : uint8_t { HI = 1, SET, ROOM, BYE, COOKIE, LINK };
 constexpr size_t MAX_PACKET = 1400;
 constexpr size_t SET_PIECE = 1100;
 constexpr size_t MAX_SET = 64 * 1024;
 constexpr size_t MAX_NAME = 24;
 constexpr size_t MAX_LINES_BYTES = 900;
 constexpr int64_t TICK_MS = 100;
+constexpr size_t LINK_SIZE = 16 + 8 + 2;   // the head, the pair's secret, the two seats
+constexpr int64_t LINK_HEARD_MS = 1000;    // a guest heard from this recently is linked to
+constexpr int64_t LINK_WAIT_MS = 2000;     // two guests in the room this long without a link: through the host
 
 struct Writer {
     std::vector<uint8_t> b;
@@ -139,8 +142,11 @@ struct Lobby::State {
         bool checked = false;
         std::vector<std::string> lines;  // what differs, for it
         int match_seat = -1;      // once started
+        int64_t since = 0;        // in the room since
+        uint8_t hears = 0;        // the other guests whose LINK it heard in the last second (bits by seat)
     };
     Guest guests[MAX_SEATS];
+    uint64_t pair_secret[MAX_SEATS][MAX_SEATS] = {};  // each two guests' LINK secret, new when either takes its seat
     bool go = false;
     int64_t go_at = 0;
     int match_seats = 0;
@@ -168,6 +174,20 @@ struct Lobby::State {
     uint64_t my_id = random64();
     uint64_t my_cookie = 0;
     int my_seat = -1;
+    // the other guests, as the host's ROOM says them: where to send our LINK, and when theirs last came
+    struct Other {
+        int seat = 0;
+        Addr addr;
+        uint64_t secret = 0;
+        int64_t heard = 0;
+        // an address no guest should send to (none, a broadcast or multicast one, or this machine's own unless the
+        // host is on it), as the match's START has it: kept unsent to, so that pair shows as through the host
+        bool sendable(Addr host) const {
+            uint32_t top = addr.ip >> 24;
+            return addr.port && top != 0 && top < 224 && (top != 127 || (host.ip >> 24) == 127);
+        }
+    };
+    std::vector<Other> others;
     int64_t heard = 0, started_ms = 0;
     uint32_t set_have = 0;        // how much of my set the host has
     uint32_t last_ping = 0;
@@ -233,6 +253,16 @@ struct Lobby::State {
             if (!has) v.not_yet = p.name + " has no controller port.";
         }
         v.can_start = v.not_yet.empty();
+        // two guests in the room together for 2 s that don't both hear the other's LINK: through the host
+        int64_t now = now_ms();
+        v.via_host.clear();
+        for (int a = 1; a < MAX_SEATS; a++) {
+            for (int b = a + 1; b < MAX_SEATS; b++) {
+                const Guest &ga = guests[a], &gb = guests[b];
+                if (!ga.in || !gb.in || now - std::max(ga.since, gb.since) < LINK_WAIT_MS) continue;
+                if (!(ga.hears >> b & 1) || !(gb.hears >> a & 1)) v.via_host.emplace_back(a, b);
+            }
+        }
     }
 
     // The seat a new guest gets (-1: none); it takes the first free port.
@@ -247,6 +277,8 @@ struct Lobby::State {
             guests[s].in = true;
             guests[s].id = id;
             guests[s].addr = from;
+            guests[s].since = now_ms();
+            for (int k = 1; k < MAX_SEATS; k++) pair_secret[s][k] = pair_secret[k][s] = random64();
             for (auto& port : v.ports) {
                 if (port == "-") {
                     port = std::to_string(s) + ".0";
@@ -268,6 +300,7 @@ struct Lobby::State {
     }
 
     void host_packet(uint8_t type, Reader& r, Addr from, int64_t now) {
+        if (type == LINK) return;  // the guests' own, never the host's
         uint64_t id = r.u64();
         if (r.bad) return;
         int s = -1;
@@ -310,7 +343,10 @@ struct Lobby::State {
             std::string name = clean_name(r.text());
             bool ready_ = r.u8() != 0;
             uint32_t set_size = r.u32();
+            r.u64();  // the cookie, said already
+            uint8_t hears = r.u8();
             if (r.bad) return;
+            g.hears = uint8_t(hears & ~(1u << s) & ~1u & ((1u << MAX_SEATS) - 1));
             g.clock = clock;
             g.clock_at = now;
             g.name = name;
@@ -362,6 +398,22 @@ struct Lobby::State {
         for (auto& port : v.ports) w.text(port, 8);
         w.u8(uint8_t(v.delay));
         w.u8(uint8_t(v.new_save));
+        // the other guests, for its LINKs, and the pairs that go through the host
+        uint8_t n = 0;
+        for (int k = 1; k < MAX_SEATS; k++) n += k != s && guests[k].in;
+        w.u8(n);
+        for (int k = 1; k < MAX_SEATS; k++) {
+            if (k == s || !guests[k].in) continue;
+            w.u8(uint8_t(k));
+            w.u32(guests[k].addr.ip);
+            w.u16(guests[k].addr.port);
+            w.u64(pair_secret[s][k]);
+        }
+        w.u8(uint8_t(v.via_host.size()));
+        for (auto& pr : v.via_host) {
+            w.u8(uint8_t(pr.first));
+            w.u8(uint8_t(pr.second));
+        }
         // what differs in its game: as many lines as fit
         std::vector<std::string> lines;
         size_t bytes = 0;
@@ -440,6 +492,28 @@ struct Lobby::State {
         for (auto& port : ports) port = r.text();
         int delay = r.u8();
         bool new_save = r.u8() != 0;
+        int n_others = r.u8();
+        std::vector<Other> others_;
+        for (int i = 0; i < n_others && i < MAX_SEATS && !r.bad; i++) {
+            Other o;
+            o.seat = r.u8();
+            o.addr.ip = r.u32();
+            o.addr.port = r.u16();
+            o.secret = r.u64();
+            // a LINK heard before stays heard while the host still says the same seat, address and secret
+            for (auto& old : others) {
+                if (old.seat == o.seat && old.addr == o.addr && old.secret == o.secret) o.heard = old.heard;
+            }
+            if (o.seat > 0 && o.seat < MAX_SEATS && o.seat != seat) others_.push_back(o);
+        }
+        if (n_others >= MAX_SEATS) r.bad = true;
+        int n_pairs = r.u8();
+        std::vector<std::pair<int, int>> via;
+        for (int i = 0; i < n_pairs && !r.bad; i++) {
+            int a = r.u8(), b = r.u8();
+            if (a > 0 && a < b && b < MAX_SEATS) via.emplace_back(a, b);
+        }
+        if (n_pairs > MAX_SEATS * (MAX_SEATS - 1) / 2) r.bad = true;
         int lines = r.u8();
         std::vector<std::string> diff;
         for (int i = 0; i < lines && !r.bad; i++) diff.push_back(r.text());
@@ -461,6 +535,8 @@ struct Lobby::State {
         for (int p = 0; p < PORTS; p++) v.ports[p] = ports[p];
         v.delay = delay;
         v.new_save = new_save;
+        others = std::move(others_);
+        v.via_host = std::move(via);
         v.differences = std::move(diff);
         if (v.stage == LobbyStage::Connecting) v.stage = LobbyStage::InRoom;
         if (started && v.stage == LobbyStage::InRoom && mseat > 0 && mseat < seats && seats <= MAX_SEATS) {
@@ -486,7 +562,24 @@ struct Lobby::State {
         w.u8(uint8_t(ready));
         w.u32(uint32_t(my_set.size()));
         w.u64(my_cookie);
+        uint8_t hears = 0;
+        for (auto& o : others) {
+            if (o.heard && now - o.heard < LINK_HEARD_MS) hears |= uint8_t(1u << o.seat);
+        }
+        w.u8(hears);
         send(host_addr, w);
+        // each other guest's LINK: 26 bytes to each of at most 3, every 100 ms
+        if (my_seat > 0) {
+            for (auto& o : others) {
+                if (!o.sendable(host_addr)) continue;
+                Writer l;
+                head(l, LINK);
+                l.u64(o.secret);
+                l.u8(uint8_t(my_seat));
+                l.u8(uint8_t(o.seat));
+                send(o.addr, l);
+            }
+        }
         // the piece of the game set the host lacks next (it takes them only in order), resent until it has it
         if (my_seat > 0 && set_have < my_set.size()) {
             uint32_t len = uint32_t(std::min(SET_PIECE, my_set.size() - set_have));
@@ -497,6 +590,16 @@ struct Lobby::State {
             p.u16(uint16_t(len));
             p.bytes(my_set.data() + set_have, len);
             send(host_addr, p);
+        }
+    }
+
+    // Another guest's LINK: only from the address the host gave for its seat, with their pair's secret, to my seat.
+    void guest_link(Reader& r, Addr from, size_t n, int64_t now) {
+        uint64_t secret = r.u64();
+        int seat = r.u8(), to = r.u8();
+        if (r.bad || n != LINK_SIZE || to != my_seat || my_seat <= 0) return;
+        for (auto& o : others) {
+            if (o.seat == seat && o.addr == from && o.secret == secret) o.heard = now;
         }
     }
 
@@ -545,6 +648,8 @@ struct Lobby::State {
                             host_packet(type, r, from, now);
                         } else if (from == host_addr || from.ip == 0) {
                             guest_packet(type, r, now);
+                        } else if (type == LINK) {
+                            guest_link(r, from, size_t(n), now);
                         }
                     }
                 } else if (opt.other) {

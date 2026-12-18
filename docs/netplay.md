@@ -94,6 +94,13 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   address can have each guest send under 1 KB a second there for the match. `netplay_loopback links` forges PEERs as
   every seat with the room's key, none and the wrong generation at every guest the whole match; every link opens
   and the copies agree.
+- **The guests' links in the room** (`LINK`, rooms of 3-4). The host's ROOM gives each guest the other guests'
+  addresses (as the host has them, from their own packets) and a random 64-bit secret for each two, made anew when
+  either takes its seat. A guest sends each other guest one 26-byte LINK every 100 ms (at most 3, under 1 KB a second
+  in all, to addresses checked as the match's are), takes one only from the address the host gave for that seat, with
+  that pair's secret, addressed to its own seat and exactly 26 bytes long, and tells the host in its HI which ones it
+  heard in the last second. The host drops every LINK. `netplay_lobby links` forges LINKs as every seat, with the
+  room's key and guessed secrets, at the guests the whole test; the room's answer doesn't change.
 - **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
   from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
   100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
@@ -460,7 +467,11 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
-  one). Start is open only when every player is ready, on the same game and has a port. Hosting asks STUN for the public address to show (the table
+  one). Start is open only when every player is ready, on the same game and has a port. In a room of 3-4 the guests
+  test their own links to each other on the room's socket (`LINK`), and once two have been in the room together for
+  2 s without each hearing the other, every player's room page says so under the players: "Ann and Bob can't reach
+  each other directly: their pads will go through the host, which adds input delay for both." The host can still
+  start; the line goes when the two hear each other. Hosting asks STUN for the public address to show (the table
   above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
   the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
 - **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
@@ -477,7 +488,7 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
 The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
-to a new one, SET for its game set in pieces, ROOM from the host, BYE), keyed by `room_key(game_id)`: a room joined by address is open to
+to a new one, SET for its game set in pieces, ROOM from the host, BYE, and LINK between two guests), keyed by `room_key(game_id)`: a room joined by address is open to
 anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
 can't do, above).
 
@@ -501,7 +512,8 @@ The harness joins a game's room as a player does: `netplay_emu --join-room HOST:
 header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
 with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
 Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
-ports, starting a match on the room's socket, leaving and a full room.
+ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
+only the host is named on every room page, with each other guest, as going through the host).
 
 ### Testing the core
 
@@ -522,7 +534,7 @@ build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
-build/netplay/netplay_lobby             # or: room differs match leave full cookie online
+build/netplay/netplay_lobby             # or: room differs match leave full cookie links online
 ```
 
 ## The harness: emulated players
