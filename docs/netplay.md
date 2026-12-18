@@ -352,11 +352,12 @@ recording: replay with the same ones.
 
 ### Running it
 
-Nothing in a release starts netplay: no game calls it yet, and with no `MPNET_*` variable set the native does nothing.
-For a test, set these before the game starts:
+Nothing in a release starts netplay by itself: with no `MPNET_*` variable set the native does nothing, and a player
+sees no Online menu (The Online menu, below). For a test, set these before the game starts:
 
 | Variable | Meaning |
 | --- | --- |
+| `MPNET_ONLINE=1` | show the Online menu (a tester's switch: hidden without it, and with any other value) |
 | `MPNET_HOST=<port>` | host on this UDP port |
 | `MPNET_JOIN=<host:port>` | join a host |
 | `MPNET_REPLAY=<file>` | play a recording back |
@@ -401,6 +402,25 @@ different path to the same state leaves different garbage) and would read as a d
 
 ### The Online menu
 
+**Hidden from players until online play is tested.** Every build is the same, but the menu shows only when a tester
+sets `MPNET_ONLINE=1` before the game starts (`netplay::online_menu_on`, asked by `mp_netplay_menu::add_option`):
+
+- **Windows:** a `.bat` file beside the game's `.exe`, started instead of the game:
+
+  ```bat
+  @echo off
+  set MPNET_ONLINE=1
+  start "" "%~dp0<the game>.exe"
+  ```
+
+  or a user environment variable (Settings, "Edit environment variables for your account": `MPNET_ONLINE`, value
+  `1`; or `setx MPNET_ONLINE 1` in a terminal), which every game started afterwards sees.
+- **Linux:** `MPNET_ONLINE=1 ./<the game>` (or `export MPNET_ONLINE=1` in the shell that starts it).
+
+Each game's release card that adds online play ships it this way, off. Turning it on for everybody is amazingalek's
+call once online play is tested; that is a card of its own, which removes the switch. The test knobs under Running it
+(`MPNET_HOST`, `MPNET_JOIN`, ...) need no switch: they are the testers' and the harness's.
+
 `src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
 outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
 
@@ -443,7 +463,8 @@ mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online",
 ```
 
 and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
-in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register shows no Online. The match starts from the room's
+in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere). A program that doesn't register
+shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.
 
