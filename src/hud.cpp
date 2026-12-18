@@ -2058,6 +2058,33 @@ namespace {
         return turn_axis(w1, false) || turn_axis(w1, true);
     }
 
+    // gbi.h's (F3DEX2's) gDPSetRenderMode (G_SETOTHERMODE_L at G_MDSFT_RENDERMODE, 29 bits), gDPSetCycleType
+    // (G_SETOTHERMODE_H at G_MDSFT_CYCLETYPE, 2 bits) and gDPSetOtherMode (both words whole); FORCE_BL in a render mode,
+    // and G_CYC_COPY in the cycle type's bits.
+    constexpr uint32_t SET_RENDER_MODE = 0xE200001C;
+    constexpr uint32_t SET_CYCLE_TYPE = 0xE3000A01;
+    constexpr uint32_t SET_OTHER_MODE = 0xEF;
+    constexpr uint32_t FORCE_BL = 0x4000;
+    constexpr uint32_t CYC_COPY = 2u << 20;
+
+    // Whether a sprite's or picture's commands draw it opaque: the last render mode they set blends only where its
+    // coverage or alpha compare cuts it (no FORCE_BL: G_RM_OPA_SURF, G_RM_AA_OPA_SURF, G_RM_TEX_EDGE), or the last cycle
+    // type they set copies. Drawn twice over a line, such a picture is the same there; a blended one (a logo's soft
+    // edge, a picture fading in) would be denser. False where they set neither (it was set before them, unknown here).
+    bool drawn_opaque(const std::vector<Command>& commands) {
+        int opaque = -1;
+        for (const Command& c : commands) {
+            if (c.w0 == SET_RENDER_MODE) {
+                opaque = ((c.w1 & FORCE_BL) == 0) ? 1 : 0;
+            } else if ((c.w0 >> 24) == SET_OTHER_MODE) {
+                opaque = (((c.w0 & (3u << 20)) == CYC_COPY) || ((c.w1 & FORCE_BL) == 0)) ? 1 : 0;
+            } else if (c.w0 == SET_CYCLE_TYPE) {
+                opaque = (c.w1 == CYC_COPY) ? 1 : opaque;
+            }
+        }
+        return opaque == 1;
+    }
+
     // How a sprite's strips lie against each other, as a hash: how many draw, each one's tile and the texel its texture
     // coordinates start at, and which of its joins join_strips draws (joins, each strip's with the next). Any two frames
     // that differ in one of them differ in it; one drawn at another scale alone does not. A strip with no area draws
@@ -2103,9 +2130,11 @@ namespace {
     // N64Recomp-browser v0.333.0, whose RT64 pairs by a palette only for 4-bit colour indices.) With turned, its tiles
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
+    // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
+    // strips lie: see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
@@ -2122,8 +2151,10 @@ namespace {
         bool otherwise;
         if (placed) {
             otherwise = rescaled || (last.placed != place);
-        } else if (laid) {
-            otherwise = false;   // EXPERIMENT 17974955685410000
+        } else if (laid && overlapped) {
+            otherwise = false;
+        } else if (laid && !rescaled) {
+            otherwise = last.placed != place;
         } else {
             otherwise = last.layout != layout;
         }
@@ -2250,6 +2281,8 @@ namespace {
         if (lined) {
             one_image(commands);
         }
+        // A picture behind the scene drawn opaque is overlapped as a view backdrop is (see the header).
+        overlapped = overlapped || (laid && drawn_opaque(commands));
 
         // The texture rectangles, and what each is drawn from.
         std::vector<Strip> strips;
@@ -2348,9 +2381,40 @@ namespace {
                     uncut_left(rdram, start, commands, strips);
                 }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned);
+            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
+                            overlapped);
+        }
+        // DEBUG 17974955685410000: which laid pictures overlap (removed before landing).
+        static std::unordered_set<gpr> told;
+        if (laid && told.insert(key).second) {
+            fprintf(stderr, "[overlap] laid key %08X strips %zu overlapped %d\n", (uint32_t)key, strips.size(),
+                    overlapped ? 1 : 0);
+        }
+
+        // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
+        // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
+        // strip's edges to whole lines, so a strip may move a line less than the one under it between game frames, and
+        // RT64, sliding each from its place in the frame before, opened a line of what lies behind between them in
+        // the frames between (see the header). The strip's rows past its own are its tile's, clamped, and shown only there.
+        std::vector<int32_t> under(strips.size(), 0);
+        for (size_t k = 0; overlapped && (k + 1 < strips.size()); k++) {
+            const Strip& a = strips[k];
+            const Strip& b = strips[k + 1];
+            if ((joins[k] == 0) && (a.yh == b.yl) && (a.xl == b.xl) && (a.xh == b.xh) && (a.dtdy > 0) && (b.yh > b.yl)) {
+                under[k] = std::min({4, b.yh - b.yl, 0xFFF - a.yh});
+            }
         }
         if (!any) {
+            // Drawn as the game laid them (their edges not moved onto lines' tops), each one's bottom that far on.
+            for (size_t k = 0; k < strips.size(); k++) {
+                if (under[k] == 0) {
+                    continue;
+                }
+                Command& c = commands[strips[k].index];
+                uint32_t bottom = std::min<uint32_t>((c.w0 & 0xFFF) + (uint32_t)under[k], 0xFFF);
+                c.w0 = (c.w0 & ~0xFFFu) | bottom;
+                MEM_W(strips[k].index * 8, start) = (int32_t)c.w0;
+            }
             return;
         }
 
@@ -2393,7 +2457,7 @@ namespace {
             const Strip& strip = strips[next];
             int32_t above = (next > 0) ? joins[next - 1] : 0;
             int32_t below = joins[next];
-            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below);
+            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below) + under[next];
             int32_t under_join = overlapped ? 4 : 0;
             const Command& coords = commands[i + 1];
             if (strip_bottom > (strip.yl + above)) {
