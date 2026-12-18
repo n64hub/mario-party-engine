@@ -14,9 +14,10 @@ connectivity checks for the punch itself. No other project's punch code was read
    codes, below). The nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
 3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
    through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
-   side is done when the other says it heard it; the socket is then connected to the address the peer's probes came
-   from and handed to the netplay core. The core passes each datagram to `punch_answer_late()` first, which answers a
-   probe from a peer still punching and tells the core to drop it.
+   side is done when the other says it heard it; the socket keeps the address the peer's probes came from and goes
+   to the netplay core. It is not `connect()`ed: in a match of 3-4 the other guests' straight links (How a match runs)
+   come in on it too. The core passes each datagram to `punch_answer_late()` first, which answers a probe from the
+   peer's address while the peer is still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
    UPnP). The Online menu shows it on its page, where Join by address is.
@@ -83,6 +84,16 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   address the room had for it (`Config::seat_addr`); a match started by `MPNET_JOIN` (tests, the harness) gives a
   seat to the first HELLO with the key. `netplay_loopback takeover` sends both copies every kind of packet as the
   other seat, with and without the key, the whole match; the match plays on unharmed.
+- **Two guests' own link** (`PEER`, matches of 3-4). The host makes a random 64-bit secret for every two guests and
+  sends it, with each other guest's address, in each one's START, so only those two have it; a PEER's key is the
+  room's XOR it. A guest takes a PEER only from a guest seat of this match other than its own, with that pair's key
+  and this match's generation, and only the sender's own reports, each checked as the host's are before any is used.
+  The address a PEER came from becomes where that guest's reports go. An announced address must be a public or home
+  one (never 0, a port of 0, multicast or broadcast; loopback only when the host is on loopback). Until the other
+  guest answers, a guest sends it at most 10 probes a second of at most 92 bytes, so a host that announces a false
+  address can have each guest send under 1 KB a second there for the match. `netplay_loopback links` forges PEERs as
+  every seat with the room's key, none and the wrong generation at every guest the whole match; every link opens
+  and the copies agree.
 - **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
   from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
   100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
@@ -99,7 +110,8 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **The host is trusted with the game, not the PC.** The host decides every frame, sends the save, the options and
   the turn save, and a repair writes its RDRAM into the others'. So a host can play anyone's pads and change the
   game's state on every copy, as a host of a board game can. It can't reach past the game's emulated memory and
-  save. A guest only ever hears the host (the host passes the others' pads on).
+  save. A guest hears the host, and in a match of 3-4 the other guests' own reports over their pair's link; the host
+  passes the others' pads on too.
 - **The mailbox** (room codes). ntfy.sh sees each player's public IP, when they post and read, the topic, the sealed
   notes' sizes and the User-Agent `mario-party-engine-netplay`: so which IPs met in one room, but not the notes'
   addresses, names or anything of the game. The code's 56 random bits can't be guessed through the mailbox, but the
@@ -162,10 +174,16 @@ zeroing and the test tools are his; the credit lines in each file say which part
 
 ### How a match runs
 
-- **A star through the host.** Seat 0 hosts; every other copy (up to 4) talks only to it. At game frame `t` a copy
-  reports its local pads and facts for frame `t + D`, `D` its own input delay. The host passes each guest's reports on
-  to the other guests the moment they come (its receiving thread sends them on as a `RELAY`), and every copy (the
-  host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
+- **Every two players linked; the host decides.** Seat 0 hosts (up to 4 players) and decides the match: the start,
+  the delays, repair and restart. At game frame `t` a copy reports its local pads and facts for frame `t + D`, `D` its
+  own input delay, to every other copy straight: a guest to the host, and in a match of 3-4 to each other guest as a
+  `PEER` over the pair's own link. The host gives every guest the others' addresses (the ones their HELLOs came from,
+  or their room's) and a secret for each pair in the START, and each two guests send to each other from then on;
+  where routers keep each destination's port the same (the punch's own case), that opens the way both ways. The host
+  also passes each guest's reports on to the other guests the moment they come (its receiving thread sends them on as
+  a `RELAY`), and a guest takes whichever copy comes first: a pair whose link never opens (a symmetric NAT, a firewall)
+  plays on through the host, at the longer way's delay, and the harness's `linked` says which links opened. Every copy
+  (the host too) makes frame `f` itself once every seat's report for `f` is in: each game port takes the pads of the seat
   and controller `MPNET_PORTS` maps to it (a port no one has reads as "no controller"), and the facts are OR'd. The
   frames before the first reports are the same on every copy: every fact set, no pads. A report carries its facts'
   age, `D` when it was taken, and the frame's is its oldest report's: a game that asks whether a sound started after the
@@ -179,8 +197,9 @@ zeroing and the test tools are his; the credit lines in each file say which part
 - **The input delay** is each seat's own, the least that does not stall. At connect the host works each one out from
   the pings and the game's frame rate (`Game::frame_rate`): a report must reach every other copy by the time that copy
   asks for its frame, so the host's delay covers the slowest guest's one-way time, and a guest's its own way to the
-  host plus the host's way on to the farthest other guest (plus a frame for the host's turn in 3 and 4 player
-  matches), with 2 ms to spare. Every seat starts at the highest of these, so the first frames are the same
+  host and its straight way to the farthest other guest, with 2 ms to spare. The guests' own links aren't timed before
+  the start, so two guests are taken to be as far apart as the farther of them is from the host; a pair farther apart,
+  or one that goes through the host, is caught up by the first window's timing. Every seat starts at the highest of these, so the first frames are the same
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
   30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
   the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
@@ -200,7 +219,7 @@ zeroing and the test tools are his; the credit lines in each file say which part
   its 33 on average (p95 32 ms), and a pad took up to 101 ms to the last copy's screen (p95 97); with it, both copies
   waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
   keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
-- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (2), `u8` type, `u8` seat,
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (5), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
   the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the

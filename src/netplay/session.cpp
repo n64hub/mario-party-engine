@@ -99,6 +99,7 @@ constexpr int64_t LINK_LIVE_MS = 1000;
 constexpr int64_t LINK_PROBE_MS = 100;
 constexpr size_t LINK_PROBE_BYTES = 64;  // the reports in one such, of its last LINK_PROBE_SPAN frames at most
 constexpr uint32_t LINK_PROBE_SPAN = 4;
+constexpr int64_t LINK_TELL_MS = 5000;   // a guest link not heard by then is logged as going through the host
 constexpr uint32_t LINK_SPAN = 64;       // a live link's PEER: the reports of the last LINK_SPAN frames at most
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
@@ -440,7 +441,7 @@ struct Peer {
     // whether the address the host gave can be sent to (else only once that guest's PEER comes); its have[seat] is
     // how far it has this copy's reports, sent_upto[seat] how far the last PEER to it went
     int64_t link_heard = 0, link_sent = 0;
-    bool link_to = false;
+    bool link_to = false, link_told = false;  // told: the log said it hasn't opened
     // connecting (host)
     std::vector<int64_t> pongs;
     uint32_t ping = 0;
@@ -511,6 +512,7 @@ struct Session::State {
     int64_t ask_us = 0, prev_ask_us = 0;
     uint32_t ask_t = 0;
     int64_t period_us = 16667;
+    int64_t links_since = 0;  // guest: when its links to the other guests started (ms)
     std::vector<int64_t> gaps;
     int32_t win_slack[MAX_SEATS] = {}, last_slack[MAX_SEATS] = {};
     uint32_t last_slack_end = 0;
@@ -2044,9 +2046,16 @@ struct Session::State {
             return;
         }
         const Reports& mine = reps[seat];
+        if (!links_since) links_since = now;
         for (int k = 1; k < seats; k++) {
             Peer& p = peers[k];
-            if (k == seat || !p.known || !p.link_to) continue;
+            if (k == seat || !p.known) continue;
+            if (!p.link_heard && !p.link_told && now - links_since > LINK_TELL_MS) {
+                p.link_told = true;
+                say("seat %d's player: no straight link after %d s; their pads come through the host", k,
+                    int(LINK_TELL_MS / 1000));
+            }
+            if (!p.link_to) continue;
             bool live = p.link_heard && now - p.link_heard < LINK_LIVE_MS;
             bool fresh = mine.upto > p.sent_upto[seat];
             if (live ? !fresh && now - p.link_sent < RESEND_MS : now - p.link_sent < LINK_PROBE_MS) {
