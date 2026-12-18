@@ -1,14 +1,17 @@
 """Emulated players over an emulated bad network, against the engine's netplay core, with no game and no GPU: the
 harness's part that runs in engine CI on every pull request. Each player is a netplay_emu process (the core and a
 made-up game, src/netplay/test/emu_player.cpp, set up by MPNET_* as a game is), fed pads from a script, a recording
-or seeded random input; every guest reaches the host through its own link of relay.py, the network emulator. A run
-ends PASS or FAIL: it fails when a copy did not play every frame, the copies went out of step (the host found a
-difference, a copy restarted, or the recordings differ), or lag went past the limits (lag_limits.json). A failure
-names the first differing frame and the 32 KB buckets that differ, from the copies' memory at that frame.
+or seeded random input; every guest reaches the host through its own link of relay.py, the network emulator, and in
+a match of 3-4 every two guests have a link of their own too (the later seat is its sender, the earlier one its target,
+with the profile's conditions; a seat's outage downs its pair links too, and its router sits on the ones it sends on).
+A run ends PASS or FAIL: it fails when a copy did not play every frame, the copies went out of step (the host found a
+difference, a copy restarted, or the recordings differ), a guest's straight link to another didn't open, or lag went
+past the limits (lag_limits.json). A failure names the first differing frame and the 32 KB buckets that differ, from
+the copies' memory at that frame.
 
 python -I emu.py --emu PATH [--seats 2] [--profile bad] [--seed 1] [--frames 900] [--fps 60] [--delay D]
-                 [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--break-at F] [--limits FILE]
-                 [--no-limits] [--out DIR] [--keep]
+                 [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--no-link A-B] [--break-at F]
+                 [--limits FILE] [--no-limits] [--out DIR] [--keep]
 python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--tries N] [--table] [--out DIR] [--keep]
 
 --emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
@@ -20,10 +23,12 @@ network's random draws, so a failed run's network can be played again.
 --pads SEAT:SPEC: that seat's pads (MPNET_PADS: random:SEED[:HOLD], script:FILE, record:FILE[@PORT]; default
 random:<1000 + seat>). --outage SEAT:A-B: that guest's link carries nothing from A to B seconds (the player drops and
 comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds (with an
-outage longer than it, the player comes back from a new port). --break-at F: seat 1 changes a byte at frame F (the
-checker's own test: the run must FAIL there).
+outage longer than it, the player comes back from a new port). --no-link A-B: guests A and B get no link of their
+own (their reports go through the host: the fallback). --break-at F: seat 1 changes a byte at frame F (the checker's
+own test: the run must FAIL there).
 --limits FILE: lag limits per profile (default lag_limits.json beside this file); --no-limits: report lag only.
-A run with an outage is held to the sync checks only: its stall is the outage.
+A run with an outage, or a pair with no link, is held to the sync checks only: its stall is the outage, its delay
+the long way round.
 A busy machine: while a run plays, a thread sleeps 1 ms at a time and notes how late it wakes (Probe below; the
 core waits by sleeping, so its own hitches leave the probe on time). A run whose lag alone went over the limits while
 the probe found the machine busy is played again, up to --tries N in all (default 3); lag over the limits on a quiet
@@ -64,6 +69,7 @@ SUITES = {
         dict(name='4p bad', seats=4, profile='bad'),
         dict(name='4p bad, drop and router', seats=4, profile='bad', outage={2: (9.0, 12.0), 3: (14.0, 17.0)},
              nat={3: 2.0}),
+        dict(name='4p bad, 1-2 via the host', seats=4, profile='bad', no_link=[(1, 2)]),
         dict(name='2p awful', seats=2, profile='awful'),
         dict(name='2p checker', seats=2, profile='good', break_at=300, expect_fail=True),
     ],
@@ -225,14 +231,20 @@ def check_limits(lags, limits, profile, held):
 
 
 def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, delay=None, pads=None, outage=None,
-        nat=None, break_at=None, limits=None, name=None, expect_fail=False, **_):
+        nat=None, no_link=None, break_at=None, limits=None, name=None, expect_fail=False, **_):
     pads, outage, nat = pads or {}, outage or {}, nat or {}
+    unlinked = {tuple(sorted(p)) for p in no_link or []}
     name = name or '%dp %s' % (seats, profile)
     run_dir = tempfile.mkdtemp(prefix='emu-%dp-%s-' % (seats, profile), dir=out_root)
     cond = relay.PROFILES[profile]
     host_port = free_udp_port()
+    guest_port = {s: free_udp_port() for s in range(1, seats)}
     links = [relay.Link(name='seat%d' % s, target=('127.0.0.1', host_port), to_target=cond,
                         outages=[outage[s]] if s in outage else [], nat_timeout=nat.get(s)) for s in range(1, seats)]
+    pairs = [(a, b) for a in range(1, seats) for b in range(a + 1, seats) if (a, b) not in unlinked]
+    links += [relay.Link(name='pair%d-%d' % (a, b), target=('127.0.0.1', guest_port[a]), to_target=cond,
+                         outages=[outage[s] for s in (a, b) if s in outage], nat_timeout=nat.get(b))
+              for a, b in pairs]
     key = str(random.getrandbits(48))
     procs = []
     result = {'name': name, 'seats': seats, 'profile': profile, 'seed': seed, 'frames': frames, 'dir': run_dir}
@@ -242,12 +254,16 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
             os.makedirs(d)
             env = dict(os.environ, MPNET_KEY=key, MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'),
                        MPNET_LAG=os.path.join(d, 'lag.txt'), MPNET_SNAPS='8', MPNET_GIVE_UP='30')
-            for k in ('MPNET_HOST', 'MPNET_JOIN', 'MPNET_REPLAY', 'MPNET_PADS', 'MPNET_DELAY', 'MPNET_BREAK_AT'):
+            for k in ('MPNET_HOST', 'MPNET_JOIN', 'MPNET_REPLAY', 'MPNET_PADS', 'MPNET_DELAY', 'MPNET_BREAK_AT',
+                      'MPNET_PORT', 'MPNET_PEER_VIA'):
                 env.pop(k, None)
             if s == 0:
                 env.update(MPNET_HOST=str(host_port), MPNET_SEATS=str(seats))
             else:
-                env.update(MPNET_JOIN='127.0.0.1:%d' % net.port('seat%d' % s), MPNET_SEAT=str(s))
+                env.update(MPNET_JOIN='127.0.0.1:%d' % net.port('seat%d' % s), MPNET_SEAT=str(s),
+                           MPNET_PORT=str(guest_port[s]),
+                           MPNET_PEER_VIA=','.join('%d=127.0.0.1:%d' % (a, net.port('pair%d-%d' % (a, b)))
+                                                   for a, b in pairs if b == s))
             if delay is not None:
                 env['MPNET_DELAY'] = str(delay)
             if s in pads:
@@ -279,6 +295,11 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
                                                                ': ' + c['ended'] if c.get('ended') else ''))
         if c.get('restarts'):
             fails.append('seat %d restarted %d times' % (s, c['restarts']))
+        # every guest's straight link to every other it has a pair link with opened (bits by seat)
+        want = sorted(b if a == s else a for a, b in pairs if s in (a, b))
+        got = sorted(k for k in range(seats) if int(c.get('linked') or 0) >> k & 1)
+        if s and c.get('played') == frames and got != want:
+            fails.append('seat %d linked straight to seats %s, not %s' % (s, got or 'none', want))
     host = copies[0] if copies else {}
     if host.get('mismatches'):
         fails.append('the host found %d differing frames, the first %s (%d repairs, %d held)' % (
@@ -298,7 +319,7 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
     result['machine'] = probe.stats()
     result['sync_ok'] = not fails
     if limits is not None and not expect_fail:
-        fails += check_limits(lags, limits, profile, held=not outage)
+        fails += check_limits(lags, limits, profile, held=not outage and not unlinked)
     result['problems'] = fails
     if expect_fail:  # the checker's own test: it must find the planted byte at its very frame
         result['pass'] = host.get('first_difference') == break_at
@@ -367,6 +388,8 @@ def main(args):
                      delay=int(opt(args, '--delay')) if opt(args, '--delay') else None,
                      pads=dict(per_seat(args, '--pads')), outage=ranges('--outage'),
                      nat={s: float(v) for s, v in per_seat(args, '--nat')},
+                     no_link=[tuple(int(x) for x in args[i + 1].split('-', 1)) for i in range(len(args) - 1)
+                              if args[i] == '--no-link'],
                      break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None)]
     jobs = int(opt(args, '--jobs', '1'))
     tries = int(opt(args, '--tries', '3'))

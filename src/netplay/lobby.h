@@ -91,7 +91,7 @@ public:
     static std::unique_ptr<Lobby> host(uint16_t port, LobbyOptions options, std::string& why);
     // Joins the room at `host` (from `port`, 0: any).
     static std::unique_ptr<Lobby> join(Addr host, LobbyOptions options, std::string& why, uint16_t port = 0);
-    // Over a socket someone else opened (a punched one, connected to the host for a guest).
+    // Over a socket someone else opened (a punched one).
     static std::unique_ptr<Lobby> host(UdpSocket socket, LobbyOptions options);
     static std::unique_ptr<Lobby> join(UdpSocket socket, Addr host, LobbyOptions options);
     ~Lobby();

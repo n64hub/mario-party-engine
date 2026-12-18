@@ -123,6 +123,8 @@ struct Config {
     uint32_t break_offset = 0x00100000u;
     int snaps = 0;           // frames of RDRAM kept, so a difference found late saves that very frame (8 MB each)
     bool repair = true;
+    // a guest, a test tool: reach the other guest in seat s at peer_via[s] (port 0: where the host says it is)
+    Addr peer_via[MAX_SEATS];
     uint32_t give_up_ms = 60000;  // without the frame for this long, the match ends (3x before the first frames)
 };
 
@@ -144,6 +146,7 @@ struct Stats {
     uint32_t restarts = 0;
     uint32_t waits = 0, wait_max_ms = 0;
     uint32_t ping_ms = 0;             // the worst ping the delay was picked from
+    uint32_t linked = 0;              // guest: the other guests (a bit by seat) whose straight link opened
 };
 
 class Session {
@@ -153,8 +156,7 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
-    // Before connect: plays over this socket rather than opening one on config.port (a punched one, connected to the
-    // host: punch.h). Every datagram goes to drop first, and is dropped when it says so (punch_answer_late).
+    // Before connect: plays over this socket rather than opening one on config.port (a punched one: punch.h). Every datagram goes to drop first, and is dropped when it says so (punch_answer_late).
     void use_socket(UdpSocket socket, std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop = {});
     // Connects: the host waits for every seat, a guest for the host; the game sets are compared, the delay picked,
     // the host's options and save taken up. Blocks (calling hold_screen). False with error() when refused or no one

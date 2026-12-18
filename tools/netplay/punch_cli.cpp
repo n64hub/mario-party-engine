@@ -5,7 +5,7 @@
 //   punch_cli run --stun <a.b.c.d:port>[,...] --out <file> --in <file> [--no-probe] [--timeout <ms>] [--messages <n>]
 //
 // run: gathers (the named STUN servers only), writes this side's line to --out, waits for the other's at --in, punches,
-// then sends <n> numbered datagrams over the connected socket and counts the other's. Prints "gather: ...",
+// then sends <n> numbered datagrams over the punched socket and counts the other's. Prints "gather: ...",
 // "punch: ok <peer>" or "punch: failed <why>", and "data: sent <n> got <m>"; exits 0 only when the punch worked and
 // every datagram came.
 //
@@ -172,13 +172,13 @@ static int run(int argc, char** argv) {
         if (sent < messages && now_ms() >= next_send) {
             char msg[32];
             int n = snprintf(msg, sizeof msg, "data %d", sent++);
-            sock.send(msg, (size_t)n);
+            sock.send_to(r.peer, msg, (size_t)n);
             next_send = now_ms() + 5;
         }
         uint8_t buf[64];
         Addr from;
         int n = sock.recv_from(buf, sizeof buf - 1, from, 5);
-        if (n <= 0 || punch_answer_late(sock, buf, (size_t)n, mine, theirs)) continue;
+        if (n <= 0 || punch_answer_late(sock, buf, (size_t)n, from, mine, theirs) || from != r.peer) continue;
         buf[n] = 0;
         int k = -1;
         if (sscanf((const char*)buf, "data %d", &k) == 1 && k >= 0 && k < messages && !seen[k]) {
@@ -191,7 +191,7 @@ static int run(int argc, char** argv) {
         uint8_t buf[64];
         Addr from;
         int n = sock.recv_from(buf, sizeof buf, from, 20);
-        if (n > 0) punch_answer_late(sock, buf, (size_t)n, mine, theirs);
+        if (n > 0) punch_answer_late(sock, buf, (size_t)n, from, mine, theirs);
     }
     printf("data: sent %d got %d\n", sent, got);
     return got == messages ? 0 : 1;

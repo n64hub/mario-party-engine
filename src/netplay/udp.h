@@ -1,5 +1,5 @@
 // A UDP socket and an IPv4 address, the same on Windows and POSIX: what the hole punch (punch.h) and its STUN client
-// (stun.h) work with, and the socket the punch hands on to the netplay core, connected to the peer. Written for the
+// (stun.h) work with, and the socket the punch hands on to the netplay core. Written for the
 // engine's netplay (docs/netplay.md, Joining without port forwarding).
 
 #pragma once

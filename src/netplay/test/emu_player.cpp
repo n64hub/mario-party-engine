@@ -320,10 +320,10 @@ int main(int argc, char** argv) {
     std::printf(
         "{\"seat\": %d, \"seats\": %d, \"delay\": %d, \"wanted\": %u, \"played\": %u, \"ended\": %s, "
         "\"mismatches\": %u, \"first_difference\": %lld, \"repairs\": %u, \"repairs_ok\": %u, \"restarts\": %d, "
-        "\"waits\": %u, \"wait_max_ms\": %u, \"ping_ms\": %u}\n",
+        "\"waits\": %u, \"wait_max_ms\": %u, \"ping_ms\": %u, \"linked\": %u}\n",
         s.seat(), s.seats(), s.delay(), frames, played, json_text(why).c_str(), st.mismatches,
         st.first_difference == 0xFFFFFFFFu ? -1LL : (long long)st.first_difference, st.repairs, st.repairs_ok,
-        restarts_seen, st.waits, st.wait_max_ms, st.ping_ms);
+        restarts_seen, st.waits, st.wait_max_ms, st.ping_ms, st.linked);
     std::fflush(stdout);
     return played == frames ? 0 : 1;
 }

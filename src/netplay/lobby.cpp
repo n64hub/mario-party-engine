@@ -185,10 +185,7 @@ struct Lobby::State {
         w.u64(opt.key);
     }
 
-    // A socket punched for a guest is connected to the host, and send_to on a connected socket fails on some systems.
-    static void send_via(UdpSocket& via, Addr to, const Writer& w) {
-        if (!via.send_to(to, w.b.data(), w.b.size())) via.send(w.b.data(), w.b.size());
-    }
+    static void send_via(UdpSocket& via, Addr to, const Writer& w) { via.send_to(to, w.b.data(), w.b.size()); }
     void send(Addr to, const Writer& w) { send_via(sock, to, w); }
 
     // ---- the host ----
