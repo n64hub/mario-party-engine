@@ -3,9 +3,11 @@
 python -I np_record.py show FILE [--from F] [--count N]
 python -I np_record.py compare A.rec B.rec [C.rec ...]
 
-A recording is little-endian: a head (u32 0x524E504D "MPNR", u32 version 2, u32 seat, u32 seats, u32 input delay,
-f32 the play aspect (the window shape the match played by; version 1 has none), u8 length + the game id), then one record a frame: u32 frame, 13 u32 (the facts, pads[4 ports][2 reads], err[4
-ports]), u64 the fingerprint's sum. A u32 0xFFFFFFFF marks a restart: the next frames are the new match's, from 0.
+A recording is little-endian: a head (u32 0x524E504D "MPNR", u32 version 3, u32 seat, u32 seats, u32 input delay,
+f32 the play aspect (the window shape the match played by; version 1 has none), u8 length + the game id), then one
+record a frame: u32 frame, 13 u32 (the facts, pads[4 ports][2 reads], err[4 ports]), u32 the facts' age (how many
+frames before this one they were taken; versions 1 and 2 have none), u64 the fingerprint's sum. A u32 0xFFFFFFFF marks
+a restart: the next frames are the new match's, from 0.
 A pad reading is button << 16 | stick x << 8 | stick y (shown as buttons(x,y)); err 8 is "no controller in that
 port" (shown as --).
 
@@ -21,19 +23,23 @@ import sys
 
 MAGIC = 0x524E504D
 RESTART = 0xFFFFFFFF
-FRAME = struct.Struct('<I13IQ')  # frame, facts, pads[4][2], err[4], sum
+FRAME = struct.Struct('<I14IQ')  # frame, facts, pads[4][2], err[4], age, sum
+FRAME_2 = struct.Struct('<I13IQ')  # versions 1 and 2: no age
 PORTS, READS = 4, 2
 NO_CONTROLLER = 8
 
 
 def load(path):
-    """The head and the matches: a list (one per match, restarts split them) of (frame, inputs[13], sum)."""
+    """The head and the matches: a list (one per match, restarts split them) of (frame, inputs, sum): inputs the
+    13 words, then the facts' age from version 3."""
     data = open(path, 'rb').read()
     if len(data) < 21:
         raise ValueError('%s: too short for a recording' % path)
     magic, version, seat, seats, delay = struct.unpack_from('<5I', data, 0)
-    if magic != MAGIC or version not in (1, 2):
-        raise ValueError('%s: not a netplay recording (version 1 or 2)' % path)
+    if magic != MAGIC or version not in (1, 2, 3):
+        raise ValueError('%s: not a netplay recording (version 1 to 3)' % path)
+    frame = FRAME if version >= 3 else FRAME_2
+    words = 14 if version >= 3 else 13
     at = 20
     aspect = 0.0
     if version >= 2:  # the play aspect, a float
@@ -50,12 +56,12 @@ def load(path):
             rec['matches'].append([])
             at += 4
             continue
-        if at + FRAME.size > len(data):
+        if at + frame.size > len(data):
             rec['cut'] = True  # the game closed in the middle of a write
             break
-        v = FRAME.unpack_from(data, at)
-        rec['matches'][-1].append((v[0], v[1:14], v[14]))
-        at += FRAME.size
+        v = frame.unpack_from(data, at)
+        rec['matches'][-1].append((v[0], v[1:1 + words], v[1 + words]))
+        at += frame.size
     return rec
 
 

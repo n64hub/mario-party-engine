@@ -51,13 +51,19 @@ constexpr uint32_t RDRAM_8MB = 8 * 1024 * 1024;
 
 // One frame's inputs: a copy's own (its controllers, by local controller) or the agreed ones (every copy's, by game
 // port). A pad reading is button << 16 | (uint8_t)stick_x << 8 | (uint8_t)stick_y.
+// age: how many frames before the frame they are for the facts were taken. A copy's report at frame t is for t + its
+// delay, so its facts are that old, and each seat's delay is its own and moves; the agreed frame's age is its oldest
+// report's (the most), the same on every copy. A game that asks "did this start after the facts were taken?" counts
+// back by it (mp_netplay::facts_age), not by its own delay: copies with different delays answered that differently,
+// and parted.
 struct Inputs {
     uint32_t facts = 0;
     uint32_t pads[PORTS][READS] = {};
     uint32_t err[PORTS] = {};
+    uint32_t age = 0;
     bool operator==(const Inputs& o) const;
 };
-constexpr int INPUT_WORDS = 1 + PORTS * READS + PORTS;
+constexpr int INPUT_WORDS = 1 + PORTS * READS + PORTS + 1;
 
 // What a game gives the core. Everything is optional but the RDRAM size.
 struct Game {
