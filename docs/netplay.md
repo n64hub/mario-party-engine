@@ -483,7 +483,8 @@ difference with repair off restarts both from the turn save, that a guest with a
 that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
 all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
 the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
-a started match playing frames, leaving, a full room). Engine CI builds and runs both on Linux and Windows (`ctest`).
+a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: no Online
+with `MPNET_ONLINE` unset, `0` or anything but `1`). Engine CI builds and runs both on Linux and Windows (`ctest`).
 `engine_native.cpp` and `menu.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
 build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
 `src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
@@ -492,7 +493,7 @@ build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
-build/netplay/netplay_lobby             # or: room differs match leave full
+build/netplay/netplay_lobby             # or: room differs match leave full cookie online
 ```
 
 ## The harness: emulated players
