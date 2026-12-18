@@ -2098,8 +2098,8 @@ namespace {
         bool otherwise;
         if (placed) {
             otherwise = rescaled || (last.placed != place);
-        } else if (laid && !rescaled) {
-            otherwise = last.placed != place;
+        } else if (laid) {
+            otherwise = false;   // EXPERIMENT 17974955685410000
         } else {
             otherwise = last.layout != layout;
         }
