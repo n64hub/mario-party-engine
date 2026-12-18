@@ -124,6 +124,11 @@ struct Config {
 // MPNET_JOIN nor MPNET_REPLAY is set. error says what is wrong with one that is set wrong (role Off then).
 Config config_from_env(std::string& error);
 
+// Whether a game shows the Online menu (menu.h): only with MPNET_ONLINE=1, a tester's switch, until online play is
+// tested enough to ship to every player (docs/netplay.md, The Online menu). The MPNET_HOST/JOIN test knobs don't
+// need it.
+bool online_menu_on();
+
 enum class Result { Playing, Restarted, Ended };
 
 struct Stats {

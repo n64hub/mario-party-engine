@@ -7,11 +7,14 @@
 //   full      a room of two turns a third player away, saying it is full
 //   cookie    an HI gets no seat and no ROOM until it says back the cookie the host sent its address, and the
 //             cookie is smaller than the HI (a made-up sender's address gets nothing bigger than what was sent)
+//   online    the Online menu's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
+//             "Online"): off with MPNET_ONLINE unset, empty, 0 or anything but 1; on with 1
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -320,6 +323,34 @@ void test_cookie() {
     CHECK(wait_for([&] { return player(host->view(), "Eve") != nullptr; }), "Eve has a seat with the cookie");
 }
 
+
+// value null: unset.
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");  // "" removes it on Windows
+#else
+    if (value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+void test_online() {
+    const char* was = std::getenv("MPNET_ONLINE");
+    std::string saved = was ? was : "";
+    set_env("MPNET_ONLINE", nullptr);
+    CHECK(!online_menu_on(), "unset: no Online");
+    for (const char* off : {"0", "", "yes", "true", "10"}) {
+        set_env("MPNET_ONLINE", off);
+        CHECK(!online_menu_on(), "MPNET_ONLINE=%s: no Online", off);
+    }
+    set_env("MPNET_ONLINE", "1");
+    CHECK(online_menu_on(), "MPNET_ONLINE=1: Online");
+    set_env("MPNET_ONLINE", was ? saved.c_str() : nullptr);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -327,7 +358,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"room", test_room}, {"differs", test_differs}, {"match", test_match}, {"leave", test_leave},
-                 {"full", test_full}, {"cookie", test_cookie}};
+                 {"full", test_full}, {"cookie", test_cookie}, {"online", test_online}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;
