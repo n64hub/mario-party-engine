@@ -1415,14 +1415,12 @@ struct Session::State {
         }
         read_reports(r, &reps[k], cur_at);
         Peer& p = peers[k];
-        if (!p.link_to || from != p.addr) {
+        if (!p.link_heard || !p.link_to || from != p.addr) {
             say("seat %d's player: linked straight, at %s", k, to_string(from).c_str());
             p.addr = from;
             p.link_to = true;
         }
-        if (!p.link_heard) {
-            stats.linked |= 1u << k;
-        }
+        stats.linked |= 1u << k;
         p.link_heard = now_ms();
         p.have[seat] = std::max(p.have[seat], std::min(have, reps[seat].upto));
     }
