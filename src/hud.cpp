@@ -2278,6 +2278,20 @@ namespace {
         }
     }
 
+    // A strip uncut_left drew uncut (its left edge past the screen's, below 0) written again as RT64's extended
+    // rectangle in its three commands, as the strip now says: its bottom moved on (join_strips' under) goes in its
+    // own field there, where a texture rectangle's low 12 bits of the first word are another field's.
+    void write_uncut(uint8_t* rdram, gpr start, std::vector<Command>& commands, const Strip& strip) {
+        GfxCommand rect[3];
+        gEXTextureRectangle(&rect[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, strip.xl, strip.yl, strip.xh, strip.yh,
+                            strip.tile, strip.s, strip.t, strip.dsdx, strip.dtdy);
+        for (int c = 0; c < 3; c++) {
+            commands[strip.index + c] = {rect[c].values.word0, rect[c].values.word1};
+            MEM_W((strip.index + c) * 8, start) = (int32_t)rect[c].values.word0;
+            MEM_W((strip.index + c) * 8 + 4, start) = (int32_t)rect[c].values.word1;
+        }
+    }
+
     // A picture behind the scene growing or shrinking (join_strips' laid) with each strip the game cut at x 0, its
     // texel there as far into the picture as it cut, drawn uncut from the picture's first texel, its edge as far past
     // the screen's (whole pixels, the game's cut), as RT64's extended rectangle, whose edges are signed (the sprite's
@@ -2293,17 +2307,9 @@ namespace {
             if (cut <= 0) {
                 continue;
             }
-            int32_t s0 = strip.s - cut * strip.dsdx / 128;
-            GfxCommand rect[3];
-            gEXTextureRectangle(&rect[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, -cut, strip.yl, strip.xh, strip.yh,
-                                strip.tile, s0, strip.t, strip.dsdx, strip.dtdy);
-            for (int c = 0; c < 3; c++) {
-                commands[strip.index + c] = {rect[c].values.word0, rect[c].values.word1};
-                MEM_W((strip.index + c) * 8, start) = (int32_t)rect[c].values.word0;
-                MEM_W((strip.index + c) * 8 + 4, start) = (int32_t)rect[c].values.word1;
-            }
+            strip.s -= cut * strip.dsdx / 128;
             strip.xl = -cut;
-            strip.s = s0;
+            write_uncut(rdram, start, commands, strip);
         }
     }
 
@@ -2498,23 +2504,6 @@ namespace {
             unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
                             overlapped);
         }
-        // DEBUG 17974955685410000: which laid pictures overlap (removed before landing).
-        static std::unordered_set<gpr> told;
-        if (laid && told.insert(key).second) {
-            const Strip& s1 = strips.empty() ? Strip{} : strips[1 % strips.size()];
-            fprintf(stderr,
-                    "[overlap] laid key %08X strips %zu overlapped %d faded %d image %08X %08X tile %08X %08X load "
-                    "%08X %08X tlut %08X %08X\n",
-                    (uint32_t)key, strips.size(), overlapped ? 1 : 0, faded(commands) ? 1 : 0, s1.image.w0,
-                    s1.image.w1, s1.own_tile.w0, s1.own_tile.w1, s1.load.w0, s1.load.w1, tlut_load.w0, tlut_load.w1);
-            for (const Command& c : commands) {
-                uint32_t op = c.w0 >> 24;
-                if ((op == 0xFA) || (op == 0xFB) || (op == 0xDB) || (op == 0xFC) || (op == 0xE2) || (op == 0xE3) || (op == 0xEF)) {
-                    fprintf(stderr, "[overlap]   %08X %08X\n", c.w0, c.w1);
-                }
-            }
-        }
-
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
         // strip's edges to whole lines, so a strip may move a line less than the one under it between game frames, and
@@ -2529,9 +2518,15 @@ namespace {
             }
         }
         if (!any) {
-            // Drawn as the game laid them (their edges not moved onto lines' tops), each one's bottom that far on.
+            // Drawn as the game laid them (their edges not moved onto lines' tops), each one's bottom that far on: in
+            // its extended rectangle's own field where uncut_left drew it uncut (its left edge below 0).
             for (size_t k = 0; k < strips.size(); k++) {
                 if (under[k] == 0) {
+                    continue;
+                }
+                if (strips[k].xl < 0) {
+                    strips[k].yh = std::min(strips[k].yh + under[k], 0xFFF);
+                    write_uncut(rdram, start, commands, strips[k]);
                     continue;
                 }
                 Command& c = commands[strips[k].index];
