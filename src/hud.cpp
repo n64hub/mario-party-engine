@@ -152,6 +152,18 @@
 //   joined, and each strip's rows were drawn from the line its top was in, a line ahead, its last line past the last
 //   row it loaded: one row stretched over that line and a step under it, with the texture filter on a smeared band
 //   across the window at every strip (every 45 pixels at 2160 lines, #272).
+//   A sprite that is a picture behind the scene whose every strip under the first loaded only opaque texels (read
+//   from its texture image as the strip's load and tile take them: 16-bit colours by their alpha bit, 32-bit by their
+//   alpha byte, colour indices by their palette entry's, its image's segment as the commands set it) and that no
+//   colour its combiner's alpha reads fades is overlapped as a view backdrop is (join_strips): each strip goes on a
+//   line under the next, drawn over it, as Mario Party 2 draws every sprite blended (its render mode says nothing of
+//   whether the sprite shows through). Such a picture growing or shrinking stays paired from its second step of size
+//   on, every strip sliding over the frames between with no line between them, where it was unpaired at every new
+//   scale and stepped at the game's rate while the scene in front of it zoomed on every frame: Totem Pole Pound's
+//   cliffs as the minigame's camera pulls in on the players (8-bit colour indices from segment 2, n64hub/
+//   mario-party-2-recomp#355). Its first step stays unpaired, as the strips the game frame before laid otherwise
+//   than at the new scale opened a line where they slid. Moved at one scale it is unpaired where its strips lie
+//   otherwise, as before: Honeycomb Havoc's, shaken, slid its strips 4 or 5 lines apart where they were paired.
 // - mp_hud_sprite_shift, from a game's hook where the function that draws a sprite reads its x for the matrix it
 //   draws a sprite through (two triangles, which RT64's rectangle alignment doesn't move: Mario Party 3's items in a
 //   panel's item select), how far to move that x: as far in the screen's pixels as the alignment moves the
@@ -2508,7 +2520,8 @@ namespace {
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
         // strip's edges to whole lines, so a strip may move a line less than the one under it between game frames, and
         // RT64, sliding each from its place in the frame before, opened a line of what lies behind between them in
-        // the frames between (see the header). The strip's rows past its own are its tile's, clamped, and shown only there.
+        // the frames between (see the header). The strip's rows past its own are its tile's last, clamped, shown only
+        // there. A strip uncut_left drew uncut has its bottom in its extended rectangle's own field (write_uncut).
         std::vector<int32_t> under(strips.size(), 0);
         for (size_t k = 0; overlapped && (k + 1 < strips.size()); k++) {
             const Strip& a = strips[k];
@@ -4928,7 +4941,8 @@ namespace {
     bool strips_stretched = false;
     // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
-    // front of the scene (Grab Bag's ring), where one drawn over another could show through it.
+    // front of the scene (Grab Bag's ring), where one drawn over another could show through it. (A sprite behind the
+    // scene is overlapped by what its texels and combiner say: see the header.)
     bool view_backdrop = false;
     // Whether the next picture mp_hud_view_picture_start starts is tiled to the window's sides
     // (mp_hud_view_picture_tiled), whether the one it started is, its width and how far back its rectangles are aligned
