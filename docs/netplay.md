@@ -385,6 +385,7 @@ sees no Online menu (The Online menu, below). For a test, set these before the g
 | `MPNET_REPLAY=<file>` | play a recording back |
 | `MPNET_SEATS` | players the host waits for (2 to 4, default 2) |
 | `MPNET_PORT` | a guest's own UDP port (default: any) |
+| `MPNET_PEER_VIA=<seat>=<host>:<port>,...` | a test tool: where this guest sends to another guest, instead of the address the host gave (the harness's pair links) |
 | `MPNET_SEAT` | the seat a guest asks for (default: the next free one) |
 | `MPNET_PORTS` | which seat and controller each game port takes, `seat.controller` or `-`, e.g. `0.0,1.0,-,-` |
 | `MPNET_DELAY` | the player's least input delay in frames, 0 (default, Auto): the least that does not stall |
@@ -530,19 +531,22 @@ lag numbers:
 1. **No game, no GPU, in engine CI on every pull request.** `tools/netplay/emu.py` starts 2 to 4 `netplay_emu`
    processes (`src/netplay/test/emu_player.cpp`: the core and a made-up game, paced at 60 frames a second and set up
    by `MPNET_*` as a game is) and puts `tools/netplay/relay.py`, the network emulator, between every guest and the
-   host. Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
+   host, and in a match of 3-4 between every two guests too (their own link, the same network; `--no-link A-B`
+   leaves a pair without one, so its reports go through the host). Its `ci` suite is what the CI's netplay job runs, on Linux and Windows:
 
    | Run | Players | Network |
    | --- | --- | --- |
    | 2p clean | 2 | none added |
    | 2p, 3p, 4p bad | 2, 3, 4 | 90 ms each way, 40 ms jitter, 3% loss, 1% duplicated, 2% reordered |
    | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
+   | 4p bad, 1-2 via the host | 4 | bad; guests 1 and 2 have no link of their own, so theirs go through the host |
    | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
    | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
 
    A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings
-   are the same frame for frame, and the lag is within `tools/netplay/lag_limits.json` for its network (a run with a
-   drop is held to sync only: its stall is the drop). A failure names the first differing frame and the 32 KB buckets
+   are the same frame for frame, every two guests with a link of their own linked straight, and the lag is within
+   `tools/netplay/lag_limits.json` for its network (a run with a drop, or a pair with no link, is held to sync only:
+   its stall is the drop, its delay the long way round). A failure names the first differing frame and the 32 KB buckets
    each guest's memory differs from the host's in, from the copies' RDRAM at that frame, and keeps the run's folder
    (CI uploads it). By hand:
 
