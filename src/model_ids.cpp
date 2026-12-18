@@ -264,6 +264,13 @@
 // quarter's scenery as models whose parts are all at one place, and as a camera went along, a part coming into view
 // drew the whole quarter's scenery at its own matrix with it: the quarter held still for the frames between and then
 // stepped a game frame's move, about 160 times in a minute and a half of play at 120 frames a second.
+// So is a part come back from 0 (its matrix collapsed what it drew in the frame before): the game showed a part it hid
+// there, and a part of another model it comes back beside didn't go anywhere. Mario Party 3's Swinging with Sharks
+// leaves a wake behind each shark, a ripple every 8 frames from a few models it takes in turn, each grown from 0 where
+// the shark was 2 frames before, within a hundredth of its distance of the shark: the shark Baby Bowser rides, and
+// Baby Bowser, were drawn at their own matrix with it: at 120 Hz (4 presents a frame) they moved 3.1 to 3.2 pixels of
+// 640 on the first present and 0.04 to 0.2 on the other three, where they otherwise go 0.95 every present
+// (n64hub/mario-party-3-recomp#415).
 // And a model new in a frame (not drawn in the frame before) draws at their own matrix only the parts at its very place,
 // within a thousandth of their distance from the eye: the setup's BONUS dial is put at the front's own place. Mario
 // Party 2's Give Me a Brake draws the player at the brake lever, in the middle of the train's ring 15,000 units from
@@ -2703,6 +2710,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     auto last_seen = seen.find(id);
     here.stepped = (last_seen != seen.end()) && (last_seen->second.frame == frame - 1);
+    // Whether it comes back from 0: its matrix collapsed what it drew in the frame before and doesn't now.
+    const bool came_back = here.stepped && (last_seen->second.pose.sign == 0) && (now.sign != 0);
     if (here.stepped) {
         std::memcpy(here.was, last_seen->second.origin, sizeof(here.was));
         std::memcpy(here.was_rows, last_seen->second.rows, sizeof(here.was_rows));
@@ -2776,9 +2785,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.wrap_id = 0;
     here.wrapped = -1;
     here.own = (now.sign != 0) && (!keep || !paired);
-    // A part new to a model drawn in the frame before draws only itself at its own matrix (the header says why).
+    // A part new to a model drawn in the frame before, or come back from 0, draws only itself at its own matrix (the
+    // header says why).
     const bool model_before = model_drawn_before(id, frame);
-    here.spreads = here.own && !(keep && !paired && model_before);
+    here.spreads = here.own && !(keep && !paired && model_before) && !came_back;
     here.fresh = here.own && keep && !paired && !model_before;
     here.went_on = went_on && keep;
     here.spun = spun && keep;
