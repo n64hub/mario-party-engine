@@ -129,15 +129,21 @@ void Mask::build(const std::vector<NoiseRange>& noise, uint32_t noise_mask, cons
                  uint32_t rdram_size) {
     std::vector<Range> all;
     all.reserve(noise.size() + dynamic.size());
-    for (const NoiseRange& n : noise) {
-        if (n.when < 0 || ((noise_mask >> n.when) & 1u)) {
-            all.push_back(n.range);
-        }
-    }
-    for (Range r : dynamic) {
+    // Whole words, as the hash reads them: RDRAM holds each word in the host's order, so the N64's halfword at 4n+2 is
+    // the host's bytes 4n..4n+1. A range ending inside a word (a game's own list, which parse_noise never saw) would
+    // leave out the word's wrong half and hash the half it names.
+    auto whole = [](Range r) {
         r.start &= ~3u;
         r.end = (r.end + 3) & ~3u;
-        all.push_back(r);
+        return r;
+    };
+    for (const NoiseRange& n : noise) {
+        if (n.when < 0 || ((noise_mask >> n.when) & 1u)) {
+            all.push_back(whole(n.range));
+        }
+    }
+    for (const Range& r : dynamic) {
+        all.push_back(whole(r));
     }
     ranges_.clear();
     for (Range& r : all) {

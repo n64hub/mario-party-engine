@@ -588,6 +588,15 @@ void test_noise_list() {
     out.clear();
     CHECK(!parse_noise("80100000 80100100\n", out, error), "a range with no reason was taken");
     CHECK(!parse_noise("80100100 80100000 backwards\n", out, error), "a backwards range was taken");
+
+    // A game's own list may end a range on a halfword (MP2's ring places, 0x800D8180-0x800D8186): the mask leaves
+    // out the whole word, so the half the range names, held at the host's bytes 0x186..0x187, is not hashed.
+    std::vector<uint8_t> a(BUCKET_SIZE), b(BUCKET_SIZE);
+    b[0x186] = 1;  // the N64's halfword at 0x184 (word 0x184, host order)
+    Mask mask;
+    mask.build({NoiseRange{Range{0x180, 0x186}, -1, "a halfword-ended range"}}, 0, {}, BUCKET_SIZE);
+    CHECK(mask.ranges().size() == 1 && mask.ranges()[0].end == 0x188, "the range wasn't made whole words");
+    CHECK(mask.bucket(a.data(), 0) == mask.bucket(b.data(), 0), "a byte inside the range's last word was hashed");
 }
 
 }  // namespace
