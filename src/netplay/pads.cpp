@@ -146,13 +146,18 @@ bool PadSource::open(const std::string& spec, int seat, std::string& error) {
             std::memcpy(&v, data.data() + at, 4);
             return v;
         };
-        if (data.size() < 21 || u32(0) != 0x524E504Du || u32(4) != 1) {
+        // The head: 20 bytes, the play aspect from version 2, the game id (np_record.py has the format). Only
+        // version 1 was read here, so a recording of the last two versions was "not a netplay recording".
+        uint32_t version = data.size() >= 8 ? u32(4) : 0;
+        size_t head = version >= 2 ? 24 : 20;
+        if (data.size() < head + 1 || u32(0) != 0x524E504Du || version < 1 || version > 3 ||
+            data.size() < head + 1 + data[head]) {
             error = "MPNET_PADS: " + file + " is not a netplay recording";
             return false;
         }
         record_.clear();
-        constexpr size_t FRAME = 4 + 13 * 4 + 8;  // frame, the agreed inputs, the sum
-        for (size_t at = 21 + data[20]; at + 4 <= data.size();) {
+        const size_t FRAME = 4 + (version >= 3 ? 14 : 13) * 4 + 8;  // frame, the agreed inputs (and age), the sum
+        for (size_t at = head + 1 + data[head]; at + 4 <= data.size();) {
             uint32_t frame = u32(at);
             if (frame == 0xFFFFFFFFu || at + FRAME > data.size()) break;  // the first match only
             if (frame < 1000000) {
