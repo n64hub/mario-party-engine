@@ -2059,11 +2059,16 @@ namespace {
         return turn_axis(w1, false) || turn_axis(w1, true);
     }
 
-    // Where a texture image (gDPSetTextureImage's address, its segment 0's: a KSEG0 or physical address) lies in
-    // RDRAM, as an address MEM_BU reads; 0 for one in another segment or past 8 MB.
-    gpr image_address(uint32_t address) {
-        if (((address >> 24) & 0x0F) != 0) {
-            return 0;
+    // Where a texture image (gDPSetTextureImage's address: a KSEG0 or physical one, or in a segment the same commands
+    // set, segments, each 0 where they didn't) lies in RDRAM, as an address MEM_BU reads; 0 for one in a segment not
+    // known or past 8 MB.
+    gpr image_address(uint32_t address, const uint32_t* segments) {
+        uint32_t segment = (address >> 24) & 0x0F;
+        if (segment != 0) {
+            if ((segments == nullptr) || (segments[segment] == 0)) {
+                return 0;
+            }
+            address = segments[segment] + (address & 0x00FFFFFFu);
         }
         uint32_t physical = address & 0x00FFFFFFu;
         return (physical < 0x800000u) ? (gpr)(int32_t)(0x80000000u | physical) : 0;
@@ -2075,10 +2080,10 @@ namespace {
     // tlut, its tile's settings; tlut_load, the LoadTLUT) are RGBA16 with the alpha bit set. False for any other
     // format, a load of none of those, or one larger than a picture's strip loads (a few rows of 320).
     bool strip_texels_opaque(uint8_t* rdram, const Strip& strip, const Command& palette, const Command& tlut,
-                             const Command& tlut_load) {
+                             const Command& tlut_load, const uint32_t* segments) {
         constexpr uint32_t MOST_BYTES = 0x4000;
         uint32_t op = strip.load.w0 >> 24;
-        gpr address = image_address(strip.image.w1);
+        gpr address = image_address(strip.image.w1, segments);
         if (((op != 0xF4) && (op != 0xF3)) || (address == 0)) {
             return false;
         }
@@ -2108,7 +2113,7 @@ namespace {
         uint32_t format = (strip.own_tile.w0 >> 21) & 7;
         uint32_t size = (strip.own_tile.w0 >> 19) & 3;
         // A palette entry's alpha bit, by its index among the tile's 256 (TMEM's upper half, a word each).
-        gpr palette_address = image_address(palette.w1);
+        gpr palette_address = image_address(palette.w1, segments);
         int32_t first_entry = (int32_t)(tlut.w0 & 0x1FF) - 256 + (int32_t)(((tlut_load.w0 >> 12) & 0xFFF) >> 2);
         int32_t entries = (int32_t)(((tlut_load.w1 >> 12) & 0xFFF) >> 2) + 1;
         uint32_t base = ((strip.own_tile.w1 >> 20) & 0xF) * 16;
@@ -2218,10 +2223,10 @@ namespace {
         bool otherwise;
         if (placed) {
             otherwise = rescaled || (last.placed != place);
-        } else if (laid && overlapped) {
-            otherwise = false;
         } else if (laid && !rescaled) {
             otherwise = last.placed != place;
+        } else if (laid && overlapped) {
+            otherwise = false;
         } else {
             otherwise = last.layout != layout;
         }
@@ -2351,9 +2356,16 @@ namespace {
         // The texture rectangles, and what each is drawn from.
         std::vector<Strip> strips;
         Command image{}, tiles[8]{}, sizes[8]{}, load{}, palette{}, tlut{}, tlut_load{};
+        // The segments the commands set (gSPSegment: G_MOVEWORD at G_MW_SEGMENT, the segment's number by 4).
+        uint32_t segments[16]{};
         for (int i = 0; i < count; i++) {
             const Command& c = commands[i];
             switch (c.w0 >> 24) {
+                case 0xDB:
+                    if ((c.w0 & 0x00FF0000u) == 0x00060000u) {
+                        segments[((c.w0 & 0xFFFF) / 4) & 0x0F] = c.w1;
+                    }
+                    break;
                 case 0xFD:
                     image = c;
                     break;
@@ -2406,7 +2418,7 @@ namespace {
         if (laid && !overlapped && (strips.size() > 1) && !faded(commands)) {
             overlapped = true;
             for (size_t k = 1; overlapped && (k < strips.size()); k++) {
-                overlapped = strip_texels_opaque(rdram, strips[k], palette, tlut, tlut_load);
+                overlapped = strip_texels_opaque(rdram, strips[k], palette, tlut, tlut_load, segments);
             }
         }
 
@@ -2468,6 +2480,13 @@ namespace {
                     "%08X %08X tlut %08X %08X\n",
                     (uint32_t)key, strips.size(), overlapped ? 1 : 0, faded(commands) ? 1 : 0, s1.image.w0,
                     s1.image.w1, s1.own_tile.w0, s1.own_tile.w1, s1.load.w0, s1.load.w1, tlut_load.w0, tlut_load.w1);
+            for (const Command& c : commands) {
+                uint32_t op = c.w0 >> 24;
+                if ((op == 0xFA) || (op == 0xFB) || (op == 0xDB) || (op == 0xFC) || (op == 0xE2) || (op == 0xE3) || (op == 0xEF)) {
+                    fprintf(stderr, "[overlap]   %08X %08X
+", c.w0, c.w1);
+                }
+            }
         }
 
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
