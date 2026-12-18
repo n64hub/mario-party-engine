@@ -475,6 +475,13 @@
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
 //   desert, Archer-ival's wall).
+// - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
+//   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
+//   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
+//   reaches the window's, as much of its top and bottom cut off as the window is wider than 4:3, its strips joined
+//   first, as mp_hud_zoomed_picture_end zooms one (zoom_to_sides, below). The game's patch asks it only where its
+//   2D Backgrounds option says to zoom. Mario Party 2's Rainbow Run's sky, clouds and land far below scrolling behind
+//   the rainbow, was the picture turned back at 4:3's sides, as in a mirror (#368 in that game).
 // - recomp_hud_scene_centre, from a game's patch as a scene starts, with the line of the 4:3 screen (0 to 239) its
 //   scene zoomed whole (recomp_hud_scene_zoom) is zoomed about, 0 for the screen's middle: that line stays where it is,
 //   and the zoom cuts as much less off the side of the picture it is nearer, as much more off the other. The game's
@@ -4517,6 +4524,18 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
+}
+
+// recomp_hud_backdrop_zoom(gfx, start), a native the patches call, the address of the display list's pointer in a0 and
+// where the picture starts in it in a1: see the header.
+extern "C" void recomp_hud_backdrop_zoom(uint8_t* rdram, recomp_context* ctx) {
+    gpr gfx = ctx->r4;
+    gpr start = ctx->r5;
+    if ((gfx == 0) || (start == 0)) {
+        return;
+    }
+    join_own_picture(rdram, gfx, start, false);
+    zoom_to_sides(rdram, gfx, start, picture_aspect() * 0.75f);
 }
 
 extern "C" void mp_hud_front_picture_start(uint8_t* rdram, gpr gfx) {
