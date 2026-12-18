@@ -942,11 +942,26 @@ namespace {
         bool jumps;
         float jump[3];
         int32_t wrapped;
+        // Its sparkles' groups (split_sparkles): the first's place in sparkle_groups, and how many.
+        uint16_t sparkle_first;
+        uint16_t sparkles;
     };
     constexpr size_t PLACED = 512;
     Placed placed[PLACED];
     size_t placed_count = 0;
     int32_t placed_frame = 0;
+    // The part being drawn's place in `placed`, or -1, for split_sparkles.
+    int32_t part_placed = -1;
+    // A sparkle's group in the frame's display list (split_sparkles): where it is, its ID and whether the sparkle jumped,
+    // written again with its part's group (regroup).
+    struct SparkleGroup {
+        gpr at;
+        uint32_t id;
+        bool jumped;
+    };
+    constexpr size_t SPARKLE_GROUPS = 2048;
+    SparkleGroup sparkle_groups[SPARKLE_GROUPS];
+    size_t sparkle_group_count = 0;
     // Each camera's parts interpolated and paired in the frame so far, how many of them turned, how many moved 5
     // units or more since the frame before and how many flew, and whether either of the first two is most of them,
     // which their groups say.
@@ -2253,7 +2268,31 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
     }
 }
 
-// A part's group (above) written again, and those of its draws again with it.
+// The second word of a group's parameters (gEXMatrixGroup's) with only its perspective and vertices set, for their bits.
+static uint32_t group_parameters(uint8_t perspective, uint8_t vertices) {
+    GfxCommand commands[2];
+    gEXMatrixGroup(&commands[0], 0, G_EX_INTERPOLATE_SIMPLE, G_EX_NOPUSH, 0, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP,
+                   G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, perspective, vertices, G_EX_COMPONENT_SKIP, 0, G_EX_EDIT_NONE,
+                   0, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP);
+    return commands[1].values.word0;
+}
+
+// A sparkle's group (split_sparkles) at `at`: its part's group at `part` with the sparkle's ID, and its vertices
+// interpolated where its part is (its perspective not SKIP) and the sparkle didn't jump.
+static void sparkle_group(uint8_t* rdram, gpr part, gpr at, uint32_t id, bool jumped) {
+    static const uint32_t perspective_bits = group_parameters(3, G_EX_COMPONENT_SKIP);
+    static const uint32_t vertex_bits = group_parameters(G_EX_COMPONENT_SKIP, 3);
+    static const uint32_t vertices_auto = group_parameters(G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
+    uint32_t parameters = (uint32_t)MEM_W(8, part);
+    const bool keep = (parameters & perspective_bits) != 0;
+    parameters = (parameters & ~vertex_bits) | ((keep && !jumped) ? vertices_auto : 0);
+    MEM_W(0, at) = MEM_W(0, part);
+    MEM_W(4, at) = (int32_t)id;
+    MEM_W(8, at) = (int32_t)parameters;
+    MEM_W(12, at) = MEM_W(12, part);
+}
+
+// A part's group (above) written again, and those of its draws again and its sparkles with it.
 // A part in its stand-in's group (put back, the header says how) is drawn partway from the stand-in however its camera
 // turned or moved, and its draws again at their new place.
 static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
@@ -2267,6 +2306,10 @@ static void regroup(uint8_t* rdram, Placed& p, bool keep, uint8_t turned) {
     for (int i = 0; i < p.agains; i++) {
         group(rdram, p.again[i], p.id | AGAIN_ID, keep, (p.wrap_id != 0) ? G_EX_COMPONENT_SKIP : position,
               (p.wrap_id == 0) && p.spun, (p.wrap_id == 0) ? turned : STILL);
+    }
+    for (uint16_t i = 0; i < p.sparkles; i++) {
+        const SparkleGroup& sparkle = sparkle_groups[p.sparkle_first + i];
+        sparkle_group(rdram, p.group, sparkle.at, sparkle.id, sparkle.jumped);
     }
 }
 
@@ -2537,6 +2580,7 @@ extern "C" void mp_model_scrolled(uint8_t* rdram, int32_t slot, int32_t width, i
 extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int32_t frame, gpr list,
                               int32_t list_bytes) {
     pushed = false;
+    part_placed = -1;
     push_frame = frame;
     queueing_drawn = true;
     part_start = at;
@@ -2765,6 +2809,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (frame != placed_frame) {
         placed_count = 0;
         placed_frame = frame;
+        sparkle_group_count = 0;
         for (int c = 0; c < CAMERAS; c++) {
             paired_parts[c] = 0;
             turned_parts[c] = 0;
@@ -2778,6 +2823,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         here.origin[c] = origin[c];
     }
     here.agains = 0;
+    here.sparkle_first = 0;
+    here.sparkles = 0;
     here.doubt = false;
     here.jumped = jumped;
     here.jumped_before = jumped;
@@ -2919,6 +2966,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     at += 16;
     if (placed_count < PLACED) {
+        part_placed = (int32_t)placed_count;
         placed[placed_count++] = here;
     }
     pushed = true;
@@ -3402,10 +3450,271 @@ namespace {
     }
 }
 
+// Mario Party 3's Millennium Star comes down at a board's opening in a rain of sparkles, and above 30 fps the sparkles
+// moved at the game's 30 while the Star and the board went smoothly (seen at Chilly Waters' opening at 60 fps). The game
+// draws the sparkles in five batches, each a part of its own through one matrix that hardly moves: each frame it writes
+// every sparkle's three corners (a triangle, its own three vertices) to a vertex buffer of the frame's (segment 1), and
+// the part calls a list of its own that loads them from there a few triangles at a time. RT64 interpolates a group's
+// matrix and, where asked, its vertices by their index, but a part's group can't ask for its vertices: a sparkle shrinks
+// to nothing where it falls and its slot then starts a new one at full size elsewhere, which those vertices would draw
+// in the frames between as a streak from one to the other. So the part's call to that list is made the list's own
+// commands in the frame's display list instead, each sparkle in a group of its own: its own ID (SPARKLE_ID_BASE, its
+// batch's place in sparkle_batches and its triangle's number in the list), its part's group's components with its
+// vertices interpolated as well, and the part's matrix loaded again inside it, as RT64 takes a group's matrix from the
+// loads made in it. A sparkle that jumped is drawn at its new corners in the frames between, its vertices not
+// interpolated: one that grew (each shrinks the whole of its life, from 67 of the game's units across to nothing, by 4
+// to 6 a frame) or that moved SPARKLE_FAR times its size or more (going on, they move 7 to 38 a frame, at most 6.5
+// times their size as they go out). The list is told by its commands: vertex loads from segment 1, at the first index
+// and a multiple of three, each triangle three of them in a row from a multiple of three, at least SPARKLE_FEWEST
+// triangles, and else only commands that set modes, colours and lights (the Star's own list loads up to 47 vertices
+// at a time with shared corners, and is left alone).
+namespace {
+    constexpr uint32_t SPARKLE_ID_BASE = 0x02000000;
+    constexpr int SPARKLE_TRIANGLE_BITS = 6;
+    constexpr int32_t SPARKLE_TRIANGLES = 1 << SPARKLE_TRIANGLE_BITS;
+    constexpr int32_t SPARKLE_BATCHES = 32;
+    constexpr int32_t SPARKLE_FEWEST = 8;
+    // How far into the list its end is looked for, in commands.
+    constexpr uint32_t SPARKLE_COMMANDS = 1024;
+    constexpr float SPARKLE_GROWN = 1.25f;
+    constexpr float SPARKLE_FAR = 8.0f;
+    // A sparkle's commands: its group (two), the matrix's load, its three vertices' load (gsSPVertex(segment 1, 3, 0)),
+    // its triangle and the group's pop.
+    constexpr uint32_t SPARKLE_BYTES = 6 * 8;
+    constexpr uint32_t G_SETSEGMENT_1 = 0xDB060004;
+    constexpr uint32_t VERTICES_THREE = 0x01003006;
+    constexpr uint32_t TRIANGLE_FIRST = 0x05000204;
+
+    struct Sparkle {
+        bool drawn = false;
+        int32_t frame = 0;
+        float corners[9] = {};
+    };
+    // A part's sparkles by its ID, the frame it was last drawn in and each sparkle's corners then.
+    struct SparkleBatch {
+        bool used = false;
+        uint32_t id = 0;
+        int32_t frame = 0;
+        Sparkle sparkles[SPARKLE_TRIANGLES];
+    };
+    SparkleBatch sparkle_batches[SPARKLE_BATCHES];
+
+    // Which sparkle a triangle's indices (gSP1Triangle's, each doubled, in the low 24 bits) draw, of a load of `count`
+    // vertices: three in a row from a multiple of three. Or -1.
+    int32_t sparkle_of(uint32_t word, uint32_t count) {
+        uint32_t a = (word >> 16) & 0xFF, b = (word >> 8) & 0xFF, c = word & 0xFF;
+        if (((a | b | c) & 1) || ((a / 2) % 3 != 0) || (b != a + 2) || (c != a + 4) || ((c / 2) >= count)) {
+            return -1;
+        }
+        return (int32_t)(a / 6);
+    }
+
+    // Whether a list's command (its first word's opcode, F3DEX2's) only sets modes, colours or lights.
+    bool sparkle_setting(uint32_t word0) {
+        uint32_t op = word0 >> 24;
+        if (op == 0xDB) {
+            return ((word0 >> 16) & 0xFF) != 0x06;
+        }
+        if (op == 0xDC) {
+            return ((word0 & 0xFF) == 0x0A) || ((word0 & 0xFF) == 0x08);
+        }
+        return (op == 0x00) || (op == 0xD7) || (op == 0xD9) || (op == 0xE2) || (op == 0xE3) || (op == 0xE7) ||
+               ((op >= 0xE6) && (op != 0xF1));
+    }
+
+    float longest_edge(const float* corners) {
+        float longest = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            const float* a = corners + i * 3;
+            const float* b = corners + ((i + 1) % 3) * 3;
+            longest = std::max(longest, std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
+                                                  (a[2] - b[2]) * (a[2] - b[2])));
+        }
+        return longest;
+    }
+
+    bool sparkle_jumped(const float* was, const float* now) {
+        float was_edge = longest_edge(was), now_edge = longest_edge(now);
+        if (now_edge > (was_edge * SPARKLE_GROWN + 1.0f)) {
+            return true;
+        }
+        float moved = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            float step = ((now[c] + now[3 + c] + now[6 + c]) - (was[c] + was[3 + c] + was[6 + c])) / 3.0f;
+            moved += step * step;
+        }
+        float far = SPARKLE_FAR * std::max(was_edge, now_edge);
+        return moved > (far * far);
+    }
+
+    // The part's call to a sparkles' list, the last of its commands, made the list's own commands as above, at the call.
+    void split_sparkles(uint8_t* rdram, gpr gfx) {
+        if (!pushed || (part_placed < 0) || (part_start == 0)) {
+            return;
+        }
+        Placed& part = placed[part_placed];
+        uint32_t start = (uint32_t)part_start, end = (uint32_t)MEM_W(0, gfx), list = (uint32_t)part_list;
+        if ((part.wrap_id != 0) || (part.sparkles != 0) || (start < list) || (end < start + 16) ||
+            ((end - start) > PART_BYTES) || ((sparkle_group_count + SPARKLE_TRIANGLES) > SPARKLE_GROUPS)) {
+            return;
+        }
+        gpr call = (gpr)(int32_t)(end - 8);
+        uint32_t mesh = (uint32_t)MEM_W(4, call);
+        if (((uint32_t)MEM_W(0, call) != G_DL) || !kseg0(mesh, 8)) {
+            return;
+        }
+        // The part's modelview and segment 1, the last set before the call, and nothing between that loads or pops
+        // another matrix.
+        uint32_t modelview = 0, segment = 0;
+        for (uint32_t c = start; c < (uint32_t)call; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            if ((word0 >> 24) == G_MTX_COMMAND) {
+                modelview = (word0 == G_MTX_MODELVIEW_LOAD) ? word1 : 0;
+            }
+            else if (word0 == G_SETSEGMENT_1) {
+                segment = word1;
+            }
+            else if (((word0 >> 24) == 0xD8) || ((word0 == G_DL) && !matrix_free(rdram, word1, SPARKLE_COMMANDS))) {
+                modelview = 0;
+            }
+        }
+        if ((modelview == 0) || (segment == 0) || ((segment & 0x7F000000u) != 0)) {
+            return;
+        }
+        uint32_t base = 0x80000000u | segment;
+        // The list told and the room it takes: its commands, the sparkles' and the matrix loaded again after them.
+        uint32_t bytes = 8;
+        int32_t triangles = 0;
+        uint32_t count = 0;
+        bool ended = false;
+        for (uint32_t i = 0; i < SPARKLE_COMMANDS; i++) {
+            uint32_t c = mesh + 8 * i;
+            if (!kseg0(c, 8)) {
+                return;
+            }
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            uint32_t op = word0 >> 24;
+            if (op == 0xDF) {
+                ended = true;
+                break;
+            }
+            if (op == 0x01) {
+                count = (word0 >> 12) & 0xFF;
+                if (((word1 >> 24) != 1) || (count == 0) || ((count % 3) != 0) || ((word0 & 0xFF) != (count * 2)) ||
+                    !kseg0(base + (word1 & 0xFFFFFF), count * 16)) {
+                    return;
+                }
+                continue;
+            }
+            if ((op == 0x05) || (op == 0x06)) {
+                for (int w = 0; w < ((op == 0x06) ? 2 : 1); w++) {
+                    if (sparkle_of(w ? word1 : word0, count) < 0) {
+                        return;
+                    }
+                    triangles++;
+                    bytes += SPARKLE_BYTES;
+                }
+                continue;
+            }
+            if (!sparkle_setting(word0)) {
+                return;
+            }
+            bytes += 8;
+        }
+        if (!ended || (triangles < SPARKLE_FEWEST) || (triangles > SPARKLE_TRIANGLES) ||
+            (((int64_t)list + part_list_bytes - ((int64_t)(uint32_t)call + bytes) - TAG_BYTES) < (part_list_bytes / 4))) {
+            return;
+        }
+        // Its batch, by its part's ID: one drawn twice in a frame is left alone, and one new takes a batch not drawn in
+        // the frame before (the oldest), so no sparkle's ID is paired with another part's.
+        SparkleBatch* batch = nullptr;
+        SparkleBatch* oldest = nullptr;
+        for (SparkleBatch& b : sparkle_batches) {
+            if (b.used && (b.id == part.id)) {
+                batch = &b;
+                break;
+            }
+            if ((!b.used || (b.frame < push_frame - 1)) &&
+                ((oldest == nullptr) || !b.used || (oldest->used && (b.frame < oldest->frame)))) {
+                oldest = &b;
+            }
+        }
+        if ((batch != nullptr) && (batch->frame == push_frame)) {
+            return;
+        }
+        if (batch == nullptr) {
+            if (oldest == nullptr) {
+                return;
+            }
+            batch = oldest;
+            *batch = SparkleBatch{};
+            batch->used = true;
+            batch->id = part.id;
+        }
+        batch->frame = push_frame;
+        const uint32_t number = (uint32_t)(batch - sparkle_batches);
+        gpr at = call;
+        auto put = [&](uint32_t word0, uint32_t word1) {
+            MEM_W(0, at) = (int32_t)word0;
+            MEM_W(4, at) = (int32_t)word1;
+            at += 8;
+        };
+        GfxCommand pop;
+        gEXPopMatrixGroup(&pop, MODELVIEW);
+        part.sparkle_first = (uint16_t)sparkle_group_count;
+        int32_t t = 0;
+        uint32_t vertices = 0;
+        count = 0;
+        for (uint32_t c = mesh;; c += 8) {
+            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+            uint32_t op = word0 >> 24;
+            if (op == 0xDF) {
+                break;
+            }
+            if (op == 0x01) {
+                count = (word0 >> 12) & 0xFF;
+                vertices = word1;
+                continue;
+            }
+            if ((op != 0x05) && (op != 0x06)) {
+                put(word0, word1);
+                continue;
+            }
+            for (int w = 0; w < ((op == 0x06) ? 2 : 1); w++, t++) {
+                uint32_t first = (uint32_t)sparkle_of(w ? word1 : word0, count) * 3;
+                gpr corner = (gpr)(int32_t)(base + (vertices & 0xFFFFFF) + first * 16);
+                float now[9];
+                for (int k = 0; k < 9; k++) {
+                    now[k] = (float)(int16_t)MEM_H((k / 3) * 16 + (k % 3) * 2, corner);
+                }
+                Sparkle& sparkle = batch->sparkles[t];
+                const bool jumped = !sparkle.drawn || (sparkle.frame != push_frame - 1) ||
+                                    sparkle_jumped(sparkle.corners, now);
+                sparkle.drawn = true;
+                sparkle.frame = push_frame;
+                std::memcpy(sparkle.corners, now, sizeof(now));
+                uint32_t id = SPARKLE_ID_BASE | (number << SPARKLE_TRIANGLE_BITS) | (uint32_t)t;
+                sparkle_group(rdram, part.group, at, id, jumped);
+                sparkle_groups[sparkle_group_count++] = SparkleGroup{ at, id, jumped };
+                at += 16;
+                put(G_MTX_MODELVIEW_LOAD, modelview);
+                put(VERTICES_THREE, vertices + first * 16);
+                put(TRIANGLE_FIRST, 0);
+                put(pop.values.word0, pop.values.word1);
+            }
+        }
+        // Loaded again in the part's own group, for what is drawn after the part before another matrix is loaded.
+        put(G_MTX_MODELVIEW_LOAD, modelview);
+        part.sparkles = (uint16_t)t;
+        MEM_W(0, gfx) = (int32_t)(uint32_t)at;
+    }
+}
+
 extern "C" void mp_model_pop(uint8_t* rdram, gpr gfx) {
     banner_nearer(rdram, part_start, gfx, part_list, part_list_bytes);
     boo_writes_depth(rdram, part_start, MEM_W(0, gfx));
     pupils_blend(rdram, part_start, MEM_W(0, gfx));
+    split_sparkles(rdram, gfx);
     part_start = 0;
     // A part drawn through the last course part's load: its own gSPMatrix taken out, and loaded with its ID at the next
     // part's push (load_unloaded), or the part left to RT64 where the game's command isn't that load.
