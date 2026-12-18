@@ -53,6 +53,8 @@ jobs:
         run: python -I tools/netplay/test_relay.py
       - name: Lag numbers test
         run: python -I tools/netplay/test_lag.py
+      - name: A copy stopped and continued (np_test.py --hold)
+        run: python -I tools/netplay/test_hold.py
       - name: Emulated players
         run: python -I tools/netplay/emu.py --emu build/netplay --suite ci --out build/emu-runs
       - name: Room codes between processes
