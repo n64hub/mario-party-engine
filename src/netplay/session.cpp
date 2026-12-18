@@ -2736,4 +2736,6 @@ Config config_from_env(std::string& error) {
     return c;
 }
 
+bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }
+
 }  // namespace netplay

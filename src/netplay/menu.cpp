@@ -731,7 +731,7 @@ void overlay_show() {
 }  // namespace
 
 void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id) {
-    if (!mp_netplay::registered()) return;
+    if (!mp_netplay::registered() || !netplay::online_menu_on()) return;  // hidden from players for now
     Page& p = page();
     p.game_id = std::move(game_id);
     p.mod_game_id = std::move(mod_game_id);
