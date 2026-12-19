@@ -345,7 +345,8 @@ to `mp_play_aspect_ratio`:
 
 ### The desync checker
 
-Each agreed frame every copy hashes RDRAM in 256 buckets of 32 KB (8 MB; a 4 MB game uses the first 128), with the
+Each agreed frame every copy hashes RDRAM in 256 buckets of 32 KB (8 MB; a 4 MB game uses the first 128; a game whose
+patches keep state past the 8 MB, one bucket more: Hooking a game in), with the
 game's noise list blanked first: the ranges that differ between copies without the game going out of step (a copy's own
 pad buffers, the audio thread's state, the stack the scheduler leaves behind). Every range in a noise list has its
 reason beside it. A range with `when=<bit>` is noise only on frames the game sets that bit of its noise mask (a buffer that is only
@@ -364,7 +365,8 @@ A difference is repaired before anyone sees it, when it is small:
 
 1. Host and guest pick a frame a little ahead (`agreed + min(2 * delay + 6, 120) + 15`), both stop there and snapshot
    RDRAM with the noise blanked.
-2. The guest sends its 256 area hashes; the host answers which areas differ (more than 100: too many, go to step 5).
+2. The guest sends its area hashes (256, 128 to an RSYNC); the host answers which areas differ (more than 100: too
+   many, go to step 5).
 3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
    into its RDRAM outside the noise ranges.
 4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.
@@ -420,6 +422,14 @@ A game fills `mp_netplay::hooks()` (`src/netplay/engine_native.h`) before its fi
 options and how to apply them, the settings that must match, its turn save and restart, a held screen while waiting,
 and a message box. The engine fills in the rest of `netplay::Game` itself: the game's id and RDRAM, the program, ROM
 and mods for the game check, and the save every copy plays on.
+
+A game's patches live in their own memory past the 8 MB (the runtime's `patch_rdram_start`, 0x80801000), which the
+checker doesn't see: a patch's static that is game state (MP3's sound-effect stand-ins, `patches/frame_facts.c`) could
+part between copies, and every repair copied the host's 8 MB and left it parted, so the difference came back. Such
+statics go in a section of their own that the game's `patches.ld` puts first, at 0x80801000, padded to a size the game
+names in `hooks().patch_state` (0x7000 at most): the checker then covers one 32 KB area more, 0x80800000-0x80808000,
+with the runtime's PI handles below the patches and whatever follows the section left out as noise, and a repair mends
+the state like any other. `MPNET_BREAK_AT=<frame>@<addr>` with an address in the section plants a difference there.
 
 The game's own patch calls the native `mp_netplay_flush(io)` from its once-a-frame pad flush, and lists it in the
 game's `syms.ld` (an engine patch must not call a new native, or every game that has not listed it fails to build):
