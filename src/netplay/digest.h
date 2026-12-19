@@ -1,7 +1,7 @@
-// The desync checker's fingerprint of game memory: RDRAM in 256 buckets of 32 KB (8 MB), each hashed apart, minus
-// the noise list (the ranges two copies in step may hold differently: screen buffers, sound, a process's dead stack
-// when the game doesn't zero it), and one sum over all of them. Two copies in step have the same sum each frame; the
-// buckets that differ say roughly where.
+// The desync checker's fingerprint of game memory: RDRAM in 256 buckets of 32 KB (8 MB, or Game::rdram_size), each
+// hashed apart, minus the noise list (the ranges two copies in step may hold differently: screen buffers, sound, a
+// process's dead stack when the game doesn't zero it), and one sum over all of them. Two copies in step have the same
+// sum each frame; the buckets that differ say roughly where.
 //
 // From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c), Copyright (C) 2026 drwienerful,
 // GPL-3.0-or-later; written here as engine C++ that knows no one game.
