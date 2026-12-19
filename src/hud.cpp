@@ -617,7 +617,10 @@
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor on another row than the last time leapt, and every sprite drawn in that game frame (from the call until
 //   a sprite is drawn a second time) is unpaired from the frame before, its tiles turned on both axes (turn_axis, so a
-//   tint's turn of s never cancels it), so RT64 draws each where the game put it. Mario Party 3's minigame roulette
+//   tint's turn of s never cancels it), so RT64 draws each where the game put it. In the game frames after, while the
+//   calls go on, they stay as they are, turned or not, and the next leap turns them back: a cursor that steps in
+//   back-to-back game frames, each of them turned, would have the two paired again. A game frame with no call draws
+//   them unturned, and calls with no sprite drawn between are one game frame's. Mario Party 3's minigame roulette
 //   steps its hand and green highlight down its list of names a row (20 lines) at a time and wraps from the last name
 //   to the first, the highlighted name's window drawn unlike the others (green, in front): RT64 paired the hand with
 //   itself and the highlighted window with the one highlighted the frame before, so in the frames between it drew
@@ -959,13 +962,19 @@ namespace {
     };
     std::unordered_map<gpr, Owned> own_sprites;
     uint32_t own_next = 0;
-    // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether a cursor
-    // leapt, so the sprites drawn now are unpaired, those drawn since (the first drawn a second time ends the game
-    // frame), and whether the sprite being drawn is one, for mp_hud_sprite_end.
+    // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether the sprites
+    // drawn now have their tiles turned, those drawn since (the first drawn a second time ends the game frame), and
+    // whether the sprite being drawn is one, for mp_hud_sprite_end. And whether this game frame's leapt sprites are
+    // turned, whether the frame before's were, whether a cursor leapt in this one, and whether a sprite was drawn since
+    // the last call (the next call is the next game frame's).
     std::unordered_map<gpr, int32_t> cursor_rows;
     bool leap_unpairing = false;
     std::unordered_set<gpr> leap_seen;
     bool sprite_leapt = false;
+    bool leap_flipped = false;
+    bool leap_was = false;
+    bool leap_turned = false;
+    bool leap_drawn = true;
     // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
     // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
     // generation above it, a new one each time the sprite is drawn at least TURNED_JUMP pixels from where it was drawn
@@ -1708,6 +1717,10 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     leap_unpairing = false;
     leap_seen.clear();
     sprite_leapt = false;
+    leap_flipped = false;
+    leap_was = false;
+    leap_turned = false;
+    leap_drawn = true;
     sprite_stepped = false;
     sprite_step_moved = false;
     tints_frame = 0;
@@ -3186,17 +3199,25 @@ extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
 }
 
 // mp_hud_cursor_at(key, row), from a game's hook where a list's cursor is placed: a cursor on another row than the last
-// time leapt, and the sprites drawn in this game frame are unpaired from the frame before (see the header).
+// time leapt, and the sprites drawn in this game frame are unpaired from the frame before, their tiles turned if the
+// frame before's weren't and back if they were; in a game frame it stays, they are drawn as the frame before's (see the
+// header). Calls with no sprite drawn between are one game frame's, which a cursor leaps in once however many say so.
 extern "C" void mp_hud_cursor_at(uint8_t* rdram, gpr key, int32_t row) {
-    auto [found, fresh] = cursor_rows.emplace(key, row);
-    if (fresh) {
-        return;
+    if (leap_drawn) {
+        leap_drawn = false;
+        leap_was = leap_flipped;
+        leap_turned = false;
     }
-    if (row != found->second) {
+    auto [found, fresh] = cursor_rows.emplace(key, row);
+    if (!fresh && (row != found->second)) {
+        leap_flipped = !leap_was;
+        leap_turned = true;
+    }
+    found->second = row;
+    if (leap_flipped) {
         leap_unpairing = true;
         leap_seen.clear();
     }
-    found->second = row;
 }
 
 // recomp_hud_cursor_at(key, row), a native the patches call: mp_hud_cursor_at.
@@ -3523,12 +3544,15 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
     sprite_leapt = false;
+    leap_drawn = true;
     if (leap_unpairing) {
         if (leap_seen.insert(sprite).second) {
             sprite_leapt = true;
         } else {
+            // A game frame with no call: its sprites are drawn as they are, the next leap's turned.
             leap_unpairing = false;
             leap_seen.clear();
+            leap_flipped = false;
         }
     }
     sprite_reach_pending = false;
@@ -5202,10 +5226,11 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
     }
-    // A leapt sprite of a window whose tints moved is unpaired by their flip alone: both flip the same bits.
+    // A sprite of a window whose tints moved, in the game frame a cursor leapt in, is unpaired by their flip alone: both
+    // flip the same bits.
     if (sprite_leapt) {
         sprite_leapt = false;
-        if (!sprite_step_moved) {
+        if (!(sprite_step_moved && leap_turned)) {
             unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
         }
     }
