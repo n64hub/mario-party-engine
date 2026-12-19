@@ -489,7 +489,15 @@
 //   (mp_hud_sprite_behind; Speed Hockey's walls inside its rink), one sprite by its patch (recomp_hud_sprite_zoom), and
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
-//   desert, Archer-ival's wall).
+//   desert, Archer-ival's wall). A sprite half the screen wide and as tall as it is a piece of the picture too, unless
+//   it is of one colour (a window's tint): Mario Party 3's Eatsa Pizza draws its pizza as two such halves on a plate
+//   the screen's size, and left to the sprite's own widening a 32:9 window stretched each to its side while the plate
+//   was zoomed. One drawn in triangles, which have no texture rectangles to zoom, is zoomed by the game itself where
+//   its hook calls mp_hud_sprite_zoom_fields with its place and scales (Log Jam's hills and grass). A picture a
+//   function draws from a viewport (mp_hud_view_picture_start) or in strips that fill the screen
+//   (mp_hud_wide_strips_picture_start) is zoomed with the scene at mp_hud_view_picture_end and not moved, tiled or
+//   stretched: Winner's Wheel's star behind the wheel, grown past the screen, was stretched over a 32:9 window three
+//   times as wide as high, and Three Door Monty's wall, stretched, was twice as wide as the zoomed players before it.
 // - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
 //   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
 //   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
@@ -953,6 +961,11 @@ namespace {
     bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
+    // A zoomed sprite drawn in triangles, zoomed in its own fields (mp_hud_sprite_zoom_fields): the address of its x,
+    // and its x, y and scales as the game had them, put back at its end. 0 for none.
+    gpr sprite_fields = 0;
+    gpr sprite_fields_scale = 0;
+    uint32_t sprite_fields_kept[4] = {};
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
@@ -1364,6 +1377,19 @@ namespace {
         uint32_t word;
         std::memcpy(&word, &value, sizeof(word));
         return word;
+    }
+
+    // A sprite zoomed in its own fields (mp_hud_sprite_zoom_fields) has them put back as the game had them: at its end,
+    // and at the next sprite's start in case the game dropped it before its end.
+    void put_back_fields(uint8_t* rdram) {
+        if (sprite_fields == 0) {
+            return;
+        }
+        const gpr places[4] = {sprite_fields, sprite_fields + 4, sprite_fields_scale, sprite_fields_scale + 4};
+        for (int i = 0; i < 4; i++) {
+            MEM_W(0, places[i]) = (int32_t)sprite_fields_kept[i];
+        }
+        sprite_fields = 0;
     }
 
     // How a sprite is drawn with the bar: as a Piece of it (drawn from one of its pieces' pictures), Over it (drawn with
@@ -3535,6 +3561,7 @@ static bool reaches_past_4x3(float x, float width) {
 }
 
 extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
+    put_back_fields(rdram);
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
@@ -3618,7 +3645,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // it.
     bool behind = sprite_behind;
     sprite_behind = false;
-    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind)) {
+    // One half the screen wide and as tall as it is a piece of a zoomed scene's picture, unless it is of one colour (a
+    // window's tint): see the header.
+    bool scene_piece = (scene_zoom() > 1.0f) && (width == HALF) && (height >= SCREEN_H) &&
+                       !((texels != 0) && one_colour(rdram, texels, texel_bytes));
+    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind || scene_piece)) {
         sprite_zoom = scene_zoom();
     }
     if (sprite_zoom > 1.0f) {
@@ -4010,6 +4041,31 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
     sprite_moved = x;
     sprite_moved_float = true;
     reach_align(rdram, gfx);
+}
+
+// mp_hud_sprite_zoom_fields(at, scale, rects): the sprite mp_hud_sprite_start began, zoomed (with the scene, or by
+// recomp_hud_sprite_zoom), has its x and y as floats at at and at + 4 and its scales across and down at scale and
+// scale + 4, and is drawn as texture rectangles (rects, not 0) or not. One drawn in triangles has no rectangles for
+// zoom_to_sides to zoom at its end: its x and y are moved from the point it is zoomed about as many times as far, and
+// its scales made as many times larger, so the game draws it zoomed, and they are put back at its end
+// (mp_hud_sprite_end). Log Jam's hills and grass, pictures the screen's width under its zoomed sky, stood at 4:3's
+// size, the window black past them. After mp_hud_sprite_reach_float, which leaves a zoomed sprite as it is.
+extern "C" void mp_hud_sprite_zoom_fields(uint8_t* rdram, gpr at, gpr scale, int32_t rects) {
+    if ((sprite_zoom <= 1.0f) || (rects != 0)) {
+        return;
+    }
+    const gpr places[4] = {at, at + 4, scale, scale + 4};
+    // About the line the scene is zoomed about if it is zoomed as much as the scene (zoom_to_sides), else the middle.
+    const float centre_y = (std::fabs(sprite_zoom - scene_zoom()) < 0.001f) ? (float)scene_centre / 4.0f : SCREEN_H / 2.0f;
+    const float centre[2] = {(float)HALF, centre_y};
+    for (int i = 0; i < 4; i++) {
+        sprite_fields_kept[i] = (uint32_t)MEM_W(0, places[i]);
+        float value = word_float(sprite_fields_kept[i]);
+        value = (i < 2) ? (centre[i] + (value - centre[i]) * sprite_zoom) : (value * sprite_zoom);
+        MEM_W(0, places[i]) = (int32_t)float_word(value);
+    }
+    sprite_fields = at;
+    sprite_fields_scale = scale;
 }
 
 // mp_hud_sprite_lift_float(gfx, y, height, rects): the sprite mp_hud_sprite_start began has its y, its centre, as a
@@ -4985,6 +5041,9 @@ namespace {
     // Whether mp_hud_wide_strips_picture_start's picture is stretched over the window (a picture wider than 4:3), for
     // mp_hud_view_picture_end to carry its strips on to the screen's side (picture_to_sides).
     bool strips_stretched = false;
+    // Whether mp_hud_wide_strips_picture_start's picture is in a scene zoomed whole (recomp_hud_scene_zoom), for
+    // mp_hud_view_picture_end to zoom its strips with the scene (zoom_to_sides).
+    bool strips_zoomed = false;
     // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
     // front of the scene (Grab Bag's ring), where one drawn over another could show through it. (A sprite behind the
@@ -5016,6 +5075,16 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_tile_width = (right - left) * 4;
     view_tile_dx = 0;
     view_tile_dy = 0;
+    // In a scene zoomed whole (recomp_hud_scene_zoom), the picture is zoomed with it at mp_hud_view_picture_end
+    // (zoom_to_sides), not moved or tiled: what showed past 4:3 is outside the zoomed window. Left as RT64 draws it, a
+    // picture that grows past the screen was stretched over the window: Winner's Wheel's star behind the wheel, a
+    // ring a 32:9 window drew three times as wide as it is high.
+    if (scene_zoom() > 1.0f) {
+        view_tiled = false;
+        strips_zoomed = true;
+        view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
+        return;
+    }
     // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
     // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
     // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
@@ -5086,6 +5155,11 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
 // the scissor go on to the screen's right edge (picture_to_sides, scissor_to_side), or the column short of it is a
 // black line down the window's edge, and puts the game's scissor back after them.
 extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    if (scene_zoom() > 1.0f) {
+        mp_hud_strips_picture_start(rdram, gfx, key);
+        strips_zoomed = true;
+        return;
+    }
     GfxCommand commands[2];
     gEXEnable(&commands[0]);
     gEXSetRectAspect(&commands[1], picture_4x3 ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_STRETCH);
@@ -5097,6 +5171,10 @@ extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, view_strips, strips_key, true, false, view_backdrop);
+    if (strips_zoomed) {
+        strips_zoomed = false;
+        zoom_to_sides(rdram, gfx, view_strips, scene_zoom(), scene_pattern);
+    }
     if (strips_stretched) {
         strips_stretched = false;
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -5221,6 +5299,7 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_zoom > 1.0f) {
+        put_back_fields(rdram);
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
         join_strips(rdram, gfx, sprite_start, sprite_drawn);
