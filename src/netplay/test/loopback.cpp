@@ -96,6 +96,7 @@ struct Copy {
     std::string rom = "same";
     bool restartable = false;
     uint32_t frames = 400;
+    uint32_t ram_size = RDRAM;  // the game memory the checker covers
     std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop;
     UdpSocket sock;
     // results
@@ -117,11 +118,11 @@ struct Copy {
     float play_aspect = -1.0f; // the one the match played by
 
     void run() {
-        ram.assign(RDRAM, 0);
+        ram.assign(ram_size, 0);
         std::mt19937 own(1234u + uint32_t(seat) * 77u);
         Game g;
         g.id = "loopback";
-        g.rdram_size = RDRAM;
+        g.rdram_size = ram_size;
         g.noise.push_back(NoiseRange{Range{NOISE_AT, NOISE_END}, -1, "each copy's own noise"});
         g.identity = [this] { return identity(rom); };
         g.apply_options = [this](const std::vector<std::pair<std::string, std::string>>& o) { options = o; };
@@ -228,10 +229,10 @@ void run_pair(Copy& h, Copy& g) {
 }
 
 bool same_ram(const Copy& a, const Copy& b) {
-    if (a.ram_at_end.size() != RDRAM || b.ram_at_end.size() != RDRAM) {
+    if (a.ram_at_end.size() != a.ram_size || b.ram_at_end.size() != b.ram_size || a.ram_size != b.ram_size) {
         return false;
     }
-    for (uint32_t i = 0; i < RDRAM; i++) {
+    for (uint32_t i = 0; i < a.ram_size; i++) {
         if ((i < NOISE_AT || i >= NOISE_END) && a.ram_at_end[i] != b.ram_at_end[i]) {
             std::printf("  RDRAM differs first at 0x%08X\n", 0x80000000u + i);
             return false;
@@ -391,6 +392,37 @@ void test_repair_planted(const std::string& logs) {
         dump = dump || e.path().filename().string().rfind("autopsy-", 0) == 0;
     }
     CHECK(dump, "no RDRAM was saved at the difference");
+}
+
+// A game whose memory runs past the 8 MB (a recomp's patches keep state there: Hooks::patch_state): a difference
+// planted past it is found, and the repair, whose area hashes then take three RSYNCs, mends it for good.
+void test_repair_past_8mb(const std::string& logs) {
+    Copy h, g;
+    h.cfg = host_cfg();
+    h.cfg.log_dir = logs;
+    h.frames = g.frames = 300;
+    h.ram_size = g.ram_size = RDRAM_8MB + BUCKET_SIZE;
+    h.seat = 0;
+    g.seat = 1;
+    if (!h.sock.open(0)) {
+        failures++;
+        return;
+    }
+    g.cfg = guest_cfg(h.sock.local_addr().port);
+    g.cfg.break_at = 100;
+    g.cfg.break_offset = RDRAM_8MB + 0x1100;
+    g.cfg.log_dir = logs;
+    std::thread a([&] { h.run(); });
+    std::thread b([&] { g.run(); });
+    a.join();
+    b.join();
+    CHECK(h.connected && g.connected, "host: %s; guest: %s", h.error.c_str(), g.error.c_str());
+    CHECK(h.stats.mismatches > 0 && h.stats.first_difference == 100, "the difference at frame 100 wasn't found "
+          "(%u mismatches, first %u)", h.stats.mismatches, h.stats.first_difference);
+    CHECK(g.stats.repairs == 1 && g.stats.repairs_ok == 1, "repairs: %u, %u took", g.stats.repairs,
+          g.stats.repairs_ok);
+    CHECK(g.stats.repair_bytes == 256, "the repair moved %u bytes, not one piece", g.stats.repair_bytes);
+    CHECK(same_ram(h, g), "the copies' memory still differs");
 }
 
 void test_restart() {
@@ -678,6 +710,7 @@ int main(int argc, char** argv) {
         {"delay", test_ping_delay},
         {"loss", test_loss},
         {"repair", [&] { test_repair_planted(logs + "/repair"); }},
+        {"repair8mb", [&] { test_repair_past_8mb(logs + "/repair8mb"); }},
         {"restart", test_restart},
         {"refused", test_refused},
         {"replay", [&] { test_replay(logs); }},
@@ -687,6 +720,7 @@ int main(int argc, char** argv) {
         {"links", test_links},
     };
     std::filesystem::create_directories(logs + "/repair");
+    std::filesystem::create_directories(logs + "/repair8mb");
     for (auto& t : tests) {
         bool wanted = argc < 2;
         for (int i = 1; i < argc; i++) {

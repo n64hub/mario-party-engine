@@ -110,6 +110,9 @@ constexpr uint32_t RS_TRIES = 3;
 constexpr uint32_t RS_CHECK = 60;        // frames a repair must hold before its tries are given back
 constexpr int64_t RS_GIVE_UP_MS = 20000;
 constexpr uint32_t RS_MAX_AREAS = 100;   // more differ than this (3 MB): restart instead
+// Area hashes in one RSYNC: 8 MB's 256 go in two, a game's memory past them (Game::rdram_size, 16 MB at most) in more.
+constexpr uint32_t RS_AREAS_PER_PKT = 128;
+uint32_t rs_parts(uint32_t areas) { return (areas + RS_AREAS_PER_PKT - 1) / RS_AREAS_PER_PKT; }
 constexpr uint32_t RS_PER_PKT = 5;       // pieces in one RSYNC
 constexpr uint32_t RS_ASK = 30;          // pieces asked for in one RSYNC
 constexpr uint32_t RS_ASKS_AT_ONCE = 4;  // RSYNCs asking for pieces each resend
@@ -2155,16 +2158,16 @@ struct Session::State {
         }
         uint32_t areas = game.rdram_size / BUCKET_SIZE;
         if (kind == RS_AREAS) {
-            uint32_t half = r.u8();
-            uint32_t from = half * 128;
-            for (uint32_t i = 0; i < 128 && from + i < areas; i++) {
+            uint32_t part = r.u8();
+            uint32_t from = part * RS_AREAS_PER_PKT;
+            for (uint32_t i = 0; i < RS_AREAS_PER_PKT && from + i < areas; i++) {
                 rs_their[from + i] = r.u64();
             }
-            if (r.bad || half > 1) {
+            if (r.bad || part >= rs_parts(areas)) {
                 return;
             }
-            rs_their_got |= 1u << half;
-            if (rs_their_got == 3 && rs_ndiff < 0) {
+            rs_their_got |= 1u << part;
+            if (rs_their_got == (1u << rs_parts(areas)) - 1 && rs_ndiff < 0) {
                 rs_diff.clear();
                 for (uint32_t b = 0; b < areas; b++) {
                     if (rs_their[b] != rs_area[b]) {
@@ -2347,12 +2350,12 @@ struct Session::State {
             if (now - last >= 30) {
                 last = now;
                 if (!g_diff_known) {
-                    for (uint8_t half = 0; half < 2; half++) {
+                    for (uint32_t part = 0; part < rs_parts(areas); part++) {
                         Writer w;
                         rsync_head(w, RS_AREAS, g_rs_seq);
-                        w.u8(half);
-                        for (uint32_t i = 0; i < 128 && half * 128 + i < areas; i++) {
-                            w.u64(own[half * 128 + i]);
+                        w.u8(uint8_t(part));
+                        for (uint32_t i = 0; i < RS_AREAS_PER_PKT && part * RS_AREAS_PER_PKT + i < areas; i++) {
+                            w.u64(own[part * RS_AREAS_PER_PKT + i]);
                         }
                         send(0, w);
                     }

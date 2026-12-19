@@ -39,6 +39,11 @@ struct Option {
 
 struct Hooks {
     std::vector<netplay::NoiseRange> noise;  // with MPNET_NOISE, that file's ranges are added
+    // Bytes of game state the game's patches keep at the start of their own memory (the runtime's patch_rdram_start,
+    // 0x80801000, past the 8 MB): statics two copies must share, which the patches' linker script puts first (a
+    // section of this size). The checker covers them and a repair mends them; without this a difference there came
+    // back after every repair, which copied only the 8 MB. 0: none. At most 0x7000 (the 32 KB area past the 8 MB).
+    uint32_t patch_state = 0;
     std::function<void(const uint8_t* rdram, std::vector<netplay::Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
     // The play options a match uses the host's of (they are never a reason to refuse), and taking them up. A guest's
     // apply_options gets only keys options() lists, each once; their values are the host's words, so it takes a value

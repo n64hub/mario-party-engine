@@ -209,6 +209,15 @@ netplay::Game make_game() {
     g.id = u8_to_string(recomp::current_game_id());
     g.rdram_size = netplay::RDRAM_8MB;
     g.noise = h.noise;
+    if (h.patch_state) {
+        // One area more: the runtime's PI handles, then the patches' state, then the start of their code and their
+        // other statics (each copy's own: what they draw, this PC's controllers).
+        constexpr uint32_t PATCHES = 0x00801000u;  // recomp::patch_rdram_start, as an offset
+        uint32_t end = PATCHES + std::min(h.patch_state, netplay::RDRAM_8MB + netplay::BUCKET_SIZE - PATCHES);
+        g.rdram_size = netplay::RDRAM_8MB + netplay::BUCKET_SIZE;
+        g.noise.push_back({{netplay::RDRAM_8MB, PATCHES}, -1, "the runtime's PI handles, below the patches"});
+        g.noise.push_back({{end, g.rdram_size}, -1, "the patches' code and own statics, past their state"});
+    }
     const char* file = std::getenv("MPNET_NOISE");
     if (file && *file) {
         std::string error;
