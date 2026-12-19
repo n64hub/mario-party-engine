@@ -115,6 +115,17 @@
 //   game frame, made that first step whole, held for a game frame (Chilly Waters' at 4096x2160: 291 pixels wide in
 //   the dump, then 388 for three presents). Its first step now pairs and is drawn between (291, 315, 339), as every
 //   step after it is.
+//   A sprite that stood still with its joins and then grows or shrinks keeps them in its first step of size where
+//   they are the joins it stood with (strip_layout's at the new scale the same as the last time), drawn over its
+//   strips laid whole. Drawn without them, its strips lay otherwise than in the frame before and it was unpaired for
+//   that step; paired so, each strip a texel short at each join in the one game frame and whole in the other, a line
+//   of what lies behind would open at each join in the frames between. Mario Party 2's FINISH, standing at its own
+//   size at the end of Bob-omb Barrage and then shrinking (240 pixels of the 320 wide, then 225), was drawn whole at
+//   its first step in the frame between, held for a present (one of the 4 frames held amid motion on that play); now
+//   it shrinks in every frame between. Its joins pair with those it stood with, its strips with the frame before's a
+//   texel shorter at each end (RT64 pairs a rect at another scale by its texels at its corners, within a texel) and
+//   with the next step's laid whole as these are. Where a join's rows are blended rather than opaque they are drawn
+//   twice in that game frame, a line each side of the join.
 //   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
 //   the same joins) is unpaired from the frame before: its tiles take a mask of 10 and the clamp bit on an axis they
 //   have no mask for (unpair_tile, which samples the same) until they lie otherwise again, as a scene's do
@@ -2277,10 +2288,11 @@ namespace {
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
-    // strips lie: see the header.
+    // strips lie: see the header. Nor is one kept, whose joins join_strips found to lie as the last time and draws over
+    // its strips laid whole (layout says how they lie without them, for the next time): see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false, bool overlapped = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false, bool kept = false) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
@@ -2302,7 +2314,7 @@ namespace {
         } else if (laid && overlapped && last.grown) {
             otherwise = false;
         } else {
-            otherwise = last.layout != layout;
+            otherwise = !kept && (last.layout != layout);
         }
         last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
         if (last.palette == 0) {
@@ -2529,27 +2541,37 @@ namespace {
             joins[k] = join_height(strips[k], strips[k + 1], (k > 0) ? joins[k - 1] : 0);
             any = any || (joins[k] != 0);
         }
+        bool over = false;
         if (!lined && (key != 0) && (strips.size() > 1)) {
             // A sprite growing or shrinking, its scale another than the last time it was drawn or the time before, is
             // drawn without joins (see the header), a picture behind the scene too, and so is one drawn for the first
             // time, which may start growing in its next.
+            // One that stood still with its joins and now takes its first step of size keeps them, drawn over its
+            // strips laid whole, where they are the joins it stood with (the header says why).
             auto found = sprite_steps.find(key);
+            bool from_rest = false;
             if (found == sprite_steps.end()) {
                 sprite_steps[key] = {strips[0].dsdx, strips[0].dtdy, 1};
             } else if ((found->second.dsdx != strips[0].dsdx) || (found->second.dtdy != strips[0].dtdy)) {
+                from_rest = found->second.still >= 2;
                 found->second = {strips[0].dsdx, strips[0].dtdy, 0};
             } else if (found->second.still < 2) {
                 found->second.still++;
             }
-            if (sprite_steps[key].still < 2) {
+            uint64_t layout = strip_layout(strips, joins);
+            auto last = scaled.find(key);
+            over = from_rest && any && !laid && !turned && (last != scaled.end()) && (last->second.layout == layout);
+            if (over) {
+                layout = strip_layout(strips, std::vector<int32_t>(strips.size(), 0));
+            } else if (sprite_steps[key].still < 2) {
                 std::fill(joins.begin(), joins.end(), 0);
                 any = false;
+                layout = strip_layout(strips, joins);
                 if (laid && (nudges.find(key) == nudges.end())) {
                     uncut_left(rdram, start, commands, strips);
                 }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
-                            overlapped);
+            unpair_rescaled(rdram, key, start, commands, strips, false, laid, layout, turned, overlapped, over);
         }
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
@@ -2622,9 +2644,10 @@ namespace {
             // In an overlapped picture the strip goes on under its join and the join a line under the next strip, each
             // drawn over the one before it, so neither edge between them is one RT64 can move apart: see the header.
             const Strip& strip = strips[next];
-            int32_t above = (next > 0) ? joins[next - 1] : 0;
+            // A sprite's first step of size from rest (over) has its strips laid whole and its joins drawn over them.
+            int32_t above = ((next > 0) && !over) ? joins[next - 1] : 0;
             int32_t below = joins[next];
-            int32_t strip_bottom = strip.yh - (overlapped ? 0 : below) + under[next];
+            int32_t strip_bottom = strip.yh - ((overlapped || over) ? 0 : below) + under[next];
             int32_t under_join = overlapped ? 4 : 0;
             const Command& coords = commands[i + 1];
             if (strip_bottom > (strip.yl + above)) {
