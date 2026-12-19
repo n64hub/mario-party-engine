@@ -40,7 +40,9 @@
 //   window's edge on the side its x is on, as far in from it as it is from 4:3's, as a panel at its corner. The game
 //   puts them at hardcoded 4:3 places, so in a wider window they sat in its middle, the right ones over the scene.
 //   mp_hud_side_group does the same for one sprite group a minigame made itself, with the x it put it at (Mario
-//   Party 3's Rockin' Raceway, each player's portrait and carrots).
+//   Party 3's Rockin' Raceway, each player's portrait and carrots), and mp_hud_side_member for one member of such a
+//   group, where one group holds the left corners and the right (Mario Party 2's Quicksand Cache: its counters stayed
+//   at their 4:3 places, inside a wide window's corners).
 // - mp_hud_split_group where a minigame drawn as a split screen (CAMERA_VIEW_SPLIT, patches/camera_view.c) has put a
 //   sprite group over one of its pieces, with the x of that piece's middle: in a wider window each piece is drawn
 //   wider and its middle moves out from the window's, so the group is moved as far, and stays over its piece's scene
@@ -831,9 +833,11 @@ namespace {
     };
 
     Panel panels[PANELS];
-    // The groups drawn at a side of the window (mp_hud_side_sprites), 0 for none, with that side: -1 left, 1 right.
+    // The groups drawn at a side of the window (mp_hud_side_sprites), 0 for none, with that side: -1 left, 1 right,
+    // and the one member drawn there (mp_hud_side_member), -1 for all of them.
     struct Side {
         gpr group;
+        int member;
         int side;
     };
     Side sides[SIDES];
@@ -1337,10 +1341,13 @@ namespace {
         return false;
     }
 
-    // The side of the window this sprite's group is drawn at, as mp_hud_side_sprites set: -1 left, 1 right, 0 none.
+    // The side of the window this sprite's group, or this member of it, is drawn at, as mp_hud_side_sprites and
+    // mp_hud_side_member set: -1 left, 1 right, 0 none.
     int side_of(uint8_t* rdram, gpr sprite) {
         for (const Side& known : sides) {
-            if ((known.group != 0) && has_member(rdram, known.group, side_members, sprite)) {
+            if ((known.group != 0) &&
+                ((known.member < 0) ? has_member(rdram, known.group, side_members, sprite) :
+                 ((gpr)(int32_t)MEM_W(side_members + known.member * 4, known.group) == sprite))) {
                 return known.side;
             }
         }
@@ -1492,12 +1499,13 @@ extern "C" void mp_hud_message_group(uint8_t* rdram, gpr group, int32_t members)
     messages_next = (messages_next + 1) % MESSAGES;
 }
 
-// The group drawn at the side of the window x (where the game has put it) is on, left or right of the screen's centre.
+// The group, or its one member (-1 for all of them), drawn at the side of the window x (where the game has put it) is
+// on, left or right of the screen's centre.
 namespace {
-    void side_set(gpr group, int32_t x) {
+    void side_set(gpr group, int32_t member, int32_t x) {
         Side* slot = nullptr;
         for (Side& known : sides) {
-            if (known.group == group) {
+            if ((known.group == group) && (known.member == member)) {
                 slot = &known;
             }
         }
@@ -1513,6 +1521,7 @@ namespace {
             sides_next = (sides_next + 1) % SIDES;
         }
         slot->group = group;
+        slot->member = member;
         slot->side = (x < HALF) ? -1 : 1;
     }
 }
@@ -1536,7 +1545,7 @@ extern "C" void mp_hud_side_sprites(uint8_t* rdram, gpr ids, int32_t count, gpr 
         }
         gpr group = (gpr)(int32_t)MEM_W(index * 4, groups);
         if (group != 0) {
-            side_set(group, x);
+            side_set(group, -1, x);
         }
     }
 }
@@ -1548,7 +1557,18 @@ extern "C" void mp_hud_side_sprites(uint8_t* rdram, gpr ids, int32_t count, gpr 
 extern "C" void mp_hud_side_group(uint8_t* rdram, gpr group, int32_t members, int32_t x) {
     side_members = members;
     if (group != 0) {
-        side_set(group, x);
+        side_set(group, -1, x);
+    }
+}
+
+// mp_hud_side_member(group, members, member, x): as mp_hud_side_group, for one member of the group (its index, the
+// members' order), put at x on the screen, where one group holds all four corners: Mario Party 2's Quicksand Cache, each
+// player's name, coin, "x" and digits, the left corners' and the right's in one group. Called again for the member, it
+// takes the new x.
+extern "C" void mp_hud_side_member(uint8_t* rdram, gpr group, int32_t members, int32_t member, int32_t x) {
+    side_members = members;
+    if (group != 0) {
+        side_set(group, member, x);
     }
 }
 
