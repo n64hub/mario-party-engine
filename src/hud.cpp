@@ -127,6 +127,15 @@
 //   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
 //   8-bit colour indices in 15 strips of 8 rows) were drawn in the frames between with some strips at the size of the
 //   game frame before and the rest at the new one, torn into bands.
+//   One at the same scale whose strips only scrolled is left paired though they lie otherwise (scrolled): each strip
+//   drawn both times near where it was kept its size, but at the edge of them all, where the game cuts a picture
+//   scrolling on or off the screen, and RT64 pairs each with the frame before's by itself. A strip cut at the screen's
+//   left or top edge is counted by the texel it meets the next at, which stays as the cut moves (strip_layout). Mario
+//   Party 3's Ridiculous Relay draws its scenery zoomed (recomp_hud_scene_zoom) as two sprites in columns 40 pixels
+//   wide, its layers scrolling each at its own speed, the first column cut at the left edge by more texels each game
+//   frame and a column gone off there drawn again at the right: every game frame laid them otherwise, so the scenery
+//   was unpaired and stepped at the game's rate while the course in front of it slid on every frame
+//   (n64hub/mario-party-3-recomp#467).
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
@@ -1860,11 +1869,21 @@ namespace {
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
     // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
     // growing or shrinking (each strip a line under the next, with no joins).
+    // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
+    // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
+    // where that corner is and its edges (quarter pixels).
+    struct Laid {
+        uint32_t image;
+        int32_t tile, s, t, joined;
+        int32_t x, y, xl, yl, xh, yh;
+    };
+
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
         uint64_t placed, layout;
         bool grown = false;
+        std::vector<Laid> lying;
     };
 
     // By the sprite's address.
@@ -1892,6 +1911,9 @@ namespace {
     constexpr int32_t TEXEL = 32;
     // One texel a pixel in s5.10, a texture rectangle's steps' format.
     constexpr int32_t STEP_ONE = 1 << 10;
+    // The farthest a strip moves from one frame to the next that scrolled() takes for a scroll, in quarter pixels:
+    // 32 pixels, past any scene's scrolling speed, short of a frame's width that one wrapping around jumps.
+    constexpr int32_t SCROLL_REACH = 32 * 4;
 
     // A texture rectangle of a sprite's (three commands, gSPTextureRectangle): where it is (in quarter pixels), its
     // texture coordinates (s10.5) and steps (s5.10), and what it is drawn from: the texture image, the load tile's
@@ -2272,14 +2294,23 @@ namespace {
     // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
     // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
     // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
+    // A strip at the screen's left edge (x 0) counts the texel at its right edge instead, and one at its top (y 0) the
+    // texel at its bottom: the game cuts a picture scrolling off the screen there, and the strip it cuts starts at
+    // another texel each game frame while it still meets the next strip at the same one. Mario Party 3's Ridiculous
+    // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
+    // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
+    // (n64hub/mario-party-3-recomp#467).
     uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
                 continue;
             }
+            const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+            int32_t s = (strip.xl == 0) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
+            int32_t t = (strip.yl == 0) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
+            for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
             }
         }
@@ -2301,6 +2332,76 @@ namespace {
         return hash;
     }
 
+    // A sprite's strips as scrolled() compares them (joins as strip_layout takes them), each with area.
+    std::vector<Laid> lying(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        std::vector<Laid> out;
+        for (size_t k = 0; k < strips.size(); k++) {
+            const Strip& strip = strips[k];
+            if ((strip.xh <= strip.xl) || (strip.yh <= strip.yl)) {
+                continue;
+            }
+            Laid l{strip.image.w1, strip.tile, strip.s, strip.t, (k < joins.size()) && (joins[k] != 0),
+                   strip.xl, strip.yl, strip.xl, strip.yl, strip.xh, strip.yh};
+            if (strip.xl == 0) {
+                l.s += (strip.xh - strip.xl) * strip.dsdx / 128;
+                l.x = strip.xh;
+            }
+            if (strip.yl == 0) {
+                l.t += (strip.yh - strip.yl) * strip.dtdy / 128;
+                l.y = strip.yh;
+            }
+            l.s /= TEXEL;
+            l.t /= TEXEL;
+            out.push_back(l);
+        }
+        return out;
+    }
+
+    // Whether a sprite's strips, drawn at the same scale as the last time (was), only scrolled since (now): each strip
+    // drawn both times near where it was (the same picture, tile, corner texel and join, no more than SCROLL_REACH
+    // away) kept its size there, but for a side at the edge of all its strips drew either time (where the game cuts a
+    // picture scrolling on or off the screen), and one did. Each strip may move its own way (a picture's layers
+    // scroll at their own speeds), and strips that came or went are left out, as is one drawn the same only far off
+    // (a scene that wraps around draws a column gone off at one side again at the other): RT64 pairs each with the
+    // frame before's by itself. So Ridiculous Relay's scenery stays paired (strip_layout).
+    bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
+        if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
+            return false;
+        }
+        int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
+        for (const std::vector<Laid>* strips : {&was, &now}) {
+            for (const Laid& l : *strips) {
+                left = std::min(left, l.xl);
+                top = std::min(top, l.yl);
+                right = std::max(right, l.xh);
+                bottom = std::max(bottom, l.yh);
+            }
+        }
+        bool any = false;
+        for (const Laid& n : now) {
+            bool near = false, kept = false;
+            for (const Laid& w : was) {
+                if ((n.image != w.image) || (n.tile != w.tile) || (n.s != w.s) || (n.t != w.t) ||
+                    (n.joined != w.joined) || (std::abs(n.x - w.x) > SCROLL_REACH) ||
+                    (std::abs(n.y - w.y) > SCROLL_REACH)) {
+                    continue;
+                }
+                near = true;
+                bool edge_x = (n.xl == left) || (w.xl == left) || (n.xh == right) || (w.xh == right);
+                bool edge_y = (n.yl == top) || (w.yl == top) || (n.yh == bottom) || (w.yh == bottom);
+                if (((n.xh - n.xl == w.xh - w.xl) || edge_x) && ((n.yh - n.yl == w.yh - w.yl) || edge_y)) {
+                    kept = true;
+                    break;
+                }
+            }
+            if (near && !kept) {
+                return false;
+            }
+            any = any || kept;
+        }
+        return any;
+    }
+
     // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
     // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
@@ -2312,19 +2413,22 @@ namespace {
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
-    // strips lie: see the header.
+    // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
+    // strip_layout's).
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false, bool overlapped = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false,
+                         const std::vector<int32_t>* joins = nullptr) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
         uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
+        std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, 0, place, layout};
+            scaled[key] = {dsdx, dtdy, 0, place, layout, false, now};
             return;
         }
         Scaled& last = found->second;
@@ -2337,9 +2441,10 @@ namespace {
         } else if (laid && overlapped && last.grown) {
             otherwise = false;
         } else {
-            otherwise = last.layout != layout;
+            otherwise = (last.layout != layout) && (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
+                laid && overlapped && rescaled, std::move(now)};
         if (last.palette == 0) {
             return;
         }
@@ -2584,7 +2689,7 @@ namespace {
                 }
             }
             unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
-                            overlapped);
+                            overlapped, &joins);
         }
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
