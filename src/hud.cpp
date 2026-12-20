@@ -669,7 +669,14 @@
 //   below, a thin dashed line down each glove's right edge and a fainter one under it. An edge where another
 //   strip of the same picture (by the address of the SetTImg it was loaded from) starts on the last texel drawn or
 //   the next is a join and is left whole: Picking Panic's sky and canopy load each strip a texel past both edges to
-//   filter across into the next.
+//   filter across into the next. A zoomed sprite's tiles (recomp_hud_sprite_zoom, recomp_hud_scene_zoom) are cut the
+//   same way, by its rectangles as the game drew them, before zoom_to_sides zooms them, with no hook to ask: RT64 draws
+//   a rectangle to whole pixels of the game's screen, and one zoomed to a quarter pixel's edge grows to the next whole
+//   pixel there, its texture coordinates going on a step a pixel past its last row or column into whatever the tile
+//   holds past it. Mario Party 3's Ridiculous Relay, zoomed by 1.125 at a window of 2340x1234, drew a row of stray
+//   pixels under its distance signs' digits, a line under each player's face on its progress bar and, with Texture
+//   Filtering at Original, a jagged edge along the bottom of its blue divider's black border
+//   (n64hub/mario-party-3-recomp#467).
 // - recomp_hud_front_pictures, from a game's patch as a minigame's overlay is set up, says whether that minigame draws
 //   pictures as wide as the screen in front of its scene (a frame over it, the dark of a room around a light), not
 //   behind it. Such a picture is drawn on the scene, whose 3D is widened to the window: stretched across the window,
@@ -4637,8 +4644,9 @@ namespace {
     // zoomed picture's sides where the window is wider than its widest. Each rectangle with a part in that width is
     // drawn again with that part alone, where the part is in each copy: a rectangle narrower than the pattern at the
     // edge, its copies the pattern's width each, took in texels left of its own, which its tile doesn't hold (Mario
-    // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
-    // there was one.
+    // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Every tile
+    // that clamps is cut first to the last texel the rectangles reach as the game drew them (cut_to_reach, see the
+    // header). Whether there was one.
     bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
