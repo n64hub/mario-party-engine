@@ -4767,6 +4767,8 @@ namespace {
     gpr front_start = 0;
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
+    // Whether a scene mp_hud_uncut_start started is drawn inside that picture (see mp_hud_zoomed_picture_end).
+    bool zoomed_uncut = false;
     // Where the scene mp_hud_rescaled_end last looked at started in the display list (0 for none), and whether it was
     // rescaled there, its tiles turned the other way: a zoomed picture drawn from there (mp_hud_zoomed_picture_end) is
     // that scene.
@@ -4879,6 +4881,7 @@ namespace {
 extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
     bool zoomed = (scene_zoom() > 1.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
     zoomed_start = zoomed ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+    zoomed_uncut = false;
 }
 
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
@@ -4896,10 +4899,22 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // frames between the game's and those it didn't at the new one, a black line between them down the left and along
     // the top (n64hub/mario-party-3-recomp#412). In the frames it was not rescaled in, its strips unpair it as any
     // other's do where they lie otherwise: left paired there too, a line ran down its left wall in a frame between.
+    // A picture drawn uncut inside it (mp_hud_uncut_start after this one's start) is only zoomed: the uncut scene pairs
+    // each of its rectangles with its own of the frame before, a split screen's pieces each with its own, and joining
+    // it unpaired it whole (unpair_rescaled) in every game frame its strips' texels moved, as they do while it scrolls.
+    // Mario Party 3's Vine With Me, zoomed to 1.55: its jungle, vines and the band between its halves were drawn at
+    // the game's frame rate while it scrolled, between its 3D drawn smoothly, and that turn of its tiles turned the
+    // lower half's back from mp_hud_uncut_split's, so as a player fell in a piranha plant's pit the lower half's canopy
+    // was paired with the upper's again, whole columns of it slid most of a strip's width in the frames between
+    // (n64hub/mario-party-3-recomp#472). At 4:3 it was never joined, its spanned and uncut tiles drawn as they are.
+    bool uncut_inside = zoomed_uncut;
+    zoomed_uncut = false;
     bool turned = (start != 0) && (start == rescaled_span) && rescaled_turned;
     rescaled_span = 0;
     rescaled_turned = false;
-    join_own_picture(rdram, gfx, start, false, turned);
+    if (!uncut_inside) {
+        join_own_picture(rdram, gfx, start, false, turned);
+    }
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
@@ -5722,6 +5737,7 @@ extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     gEXEnable(&command);
     emit(rdram, gfx, &command, 1);
     uncut[key].start = (int32_t)MEM_W(0, gfx);
+    zoomed_uncut = zoomed_uncut || (zoomed_start != 0);
 }
 
 extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
