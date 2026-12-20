@@ -2263,14 +2263,23 @@ namespace {
     // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
     // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
     // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
+    // A strip at the screen's left edge (x 0) counts the texel at its right edge instead, and one at its top (y 0) the
+    // texel at its bottom: the game cuts a picture scrolling off the screen there, and the strip it cuts starts at
+    // another texel each game frame while it still meets the next strip at the same one. Mario Party 3's Ridiculous
+    // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
+    // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
+    // (n64hub/mario-party-3-recomp#467).
     uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
                 continue;
             }
+            const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+            int32_t s = (strip.xl == 0) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
+            int32_t t = (strip.yl == 0) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
+            for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
             }
         }
