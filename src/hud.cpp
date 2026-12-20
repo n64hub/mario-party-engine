@@ -498,6 +498,15 @@
 //   (mp_hud_wide_strips_picture_start) is zoomed with the scene at mp_hud_view_picture_end and not moved, tiled or
 //   stretched: Winner's Wheel's star behind the wheel, grown past the screen, was stretched over a 32:9 window three
 //   times as wide as high, and Three Door Monty's wall, stretched, was twice as wide as the zoomed players before it.
+//   A zoomed picture's tiles are each cut (SetTileSize) to the last row and column the game's rectangles drawn from
+//   it reach where no other rectangle of the picture (by its texture image) starts inside that edge to go on from it
+//   (cut_past_edges). Zoomed, a rectangle's lines and columns no longer fall a texel a pixel, and RT64 filters its
+//   last line and column with the row and column past them, which the game loads and never shows: the next strip's
+//   first where one goes on from it, but past the picture's edge whatever its load took from beyond the picture. Mario
+//   Party 3's Three Door Monty loads the last strip of its sky and roofs, a picture 51 rows tall, from row 47 to 51 and
+//   draws rows 47 to 50 over the top of the wall: zoomed 1.16 times in a 16:9 window, row 51, other bytes past the
+//   picture, was filtered into its last line, a speckled black, red, green and blue line across the tops of the
+//   doorways and both banners (n64hub/mario-party-3-recomp#468). A tile that wraps or mirrors is left as it is.
 // - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
 //   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
 //   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
@@ -4313,6 +4322,127 @@ namespace {
         return true;
     }
 
+    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
+    // dtdy's 1/1024), rounded down.
+    int64_t texel_of(int64_t coord) {
+        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
+    }
+
+    // The commands of a picture zoom_to_sides zooms, each tile sized (SetTileSize) past the last row or column the
+    // game's texture rectangles drawn from it reach (from t by dtdy to each one's bottom edge, from s by dsdx to its
+    // right edge) cut to it, where no other rectangle of the same picture (by its texture image, as one_image reads it)
+    // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as
+    // it is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel.
+    void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
+                        const std::vector<bool>& is_rect) {
+        int count = (int)commands.size();
+        std::vector<Command> read = commands;
+        one_image(read);
+        // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in
+        // t (a clamp bit or no mask), the texture image each rectangle's tile was loaded from, and each SetTileSize's
+        // tile; for each SetTileSize the last column and row its rectangles reach: INT64_MIN for none drawn yet,
+        // INT64_MAX for one that can't be cut.
+        int size_at[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        bool clamps[8][2] = {};
+        uint32_t image = 0, loaded = 0;
+        std::vector<uint32_t> image_of(count, 0);
+        std::vector<int> size_of(count, -1);
+        std::unordered_map<int, std::array<int64_t, 2>> reach;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = read[i].w0, w1 = read[i].w1;
+            if (is_rect[i]) {
+                image_of[i] = loaded;
+                size_of[i] = size_at[rects[i].tile];
+                i += 2;
+                continue;
+            }
+            switch (w0 >> 24) {
+                case 0xF5: {
+                    uint32_t tile = (w1 >> 24) & 7;
+                    clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
+                    clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                    break;
+                }
+                case 0xFD:
+                    image = w1;
+                    break;
+                case 0xF3:
+                    loaded = image;
+                    break;
+                case 0xF4:
+                    loaded = image;
+                    size_at[(w1 >> 24) & 7] = -1;
+                    break;
+                case 0xF2:
+                    size_at[(w1 >> 24) & 7] = i;
+                    reach[i] = {INT64_MIN, INT64_MIN};
+                    break;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (!is_rect[i] || (size_of[i] < 0)) {
+                continue;
+            }
+            const TextureRect& r = rects[i];
+            std::array<int64_t, 2>& last = reach[size_of[i]];
+            // Each axis (s across, t down): the rectangle's first and far edge (quarter pixels), its first texel's
+            // coordinate (10.5) and its step a pixel (5.10), and the edges of the other axis, which another rectangle
+            // going on from this one overlaps. One ending a pixel short of the screen's right edge reaches it zoomed,
+            // its texture stepped on into that pixel (zoom_to_sides), so it reaches that pixel's texel too.
+            const int64_t first[2] = {r.ulx, r.uly};
+            const int64_t edge[2] = {(r.lrx == (SCREEN_W - 1) * 4) ? SCREEN_W * 4 : r.lrx, r.lry};
+            const int64_t coord[2] = {r.s, r.t}, step[2] = {r.dsdx, r.dtdy};
+            if ((edge[0] <= first[0]) || (edge[1] <= first[1])) {
+                continue;
+            }
+            for (int axis = 0; axis < 2; axis++) {
+                if (last[axis] == INT64_MAX) {
+                    continue;
+                }
+                bool met = false;
+                for (int j = 0; !met && (j < count); j++) {
+                    if (!is_rect[j] || (j == i) || (image_of[j] != image_of[i])) {
+                        continue;
+                    }
+                    const TextureRect& q = rects[j];
+                    const int64_t q_first[2] = {q.ulx, q.uly}, q_edge[2] = {q.lrx, q.lry};
+                    met = (q_first[axis] > first[axis]) && (q_first[axis] <= edge[axis]) &&
+                          (q_first[1 - axis] < edge[1 - axis]) && (q_edge[1 - axis] > first[1 - axis]);
+                }
+                if (met || !clamps[r.tile][axis] || (step[axis] <= 0) || (r.past != 0)) {
+                    last[axis] = INT64_MAX;
+                    continue;
+                }
+                // The texels from the first coordinate to where the far edge reaches, its last the one that edge is
+                // in (or the one before, where it falls on a texel's start). A rectangle drawn smaller than its texels
+                // (a step of more than a texel a pixel) reaches on the console only the texel its last pixel samples,
+                // a pixel short of its far edge.
+                int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                if ((step[axis] > 1024) && (edge[axis] - first[axis] > 4)) {
+                    far = coord[axis] * 128 + (edge[axis] - first[axis] - 4) * step[axis] + 1;
+                }
+                int64_t texel = (far > coord[axis] * 128) ? texel_of(far - 1) : texel_of(coord[axis] * 128);
+                last[axis] = std::max(last[axis], texel);
+            }
+        }
+        for (const auto& [at, last] : reach) {
+            uint32_t w0 = commands[at].w0, w1 = commands[at].w1;
+            // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2), and where each
+            // last one is in its word.
+            const int64_t tile_first[2] = {((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2};
+            const int64_t tile_last[2] = {((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2};
+            const int shift[2] = {12, 0};
+            for (int axis = 0; axis < 2; axis++) {
+                if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                    (last[axis] < tile_first[axis]) || (((w1 >> shift[axis]) & 3) != 0)) {
+                    continue;
+                }
+                w1 = (w1 & ~(0xFFFu << shift[axis])) | ((uint32_t)(last[axis] << 2) << shift[axis]);
+            }
+            commands[at].w1 = w1;
+        }
+    }
+
     // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
     int32_t zoomed(int32_t at, int32_t centre, float zoom) {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
@@ -4512,6 +4642,7 @@ namespace {
                 i += 2;
             }
         }
+        cut_past_edges(commands, rects, is_rect);
         for (int i = 0; i < count; i++) {
             if (!is_rect[i]) {
                 out.push_back(commands[i]);
