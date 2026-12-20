@@ -2375,6 +2375,9 @@ namespace {
             }
         }
         if (moves.empty()) {
+            if (getenv("MP_PAIR_TRACE") != nullptr) {
+                fprintf(stderr, "ST none matched\n");
+            }
             return false;
         }
         std::map<uint32_t, std::pair<int32_t, int32_t>> move;
@@ -2406,6 +2409,16 @@ namespace {
                 }
             }
             if (drawn && !kept) {
+                if (getenv("MP_PAIR_TRACE") != nullptr) {
+                    fprintf(stderr, "ST fail img %08X tile %d s %d t %d j %d at %d,%d [%d,%d-%d,%d] move %d,%d edges %d,%d-%d,%d\n",
+                            n.image, n.tile, n.s, n.t, n.joined, n.x, n.y, n.xl, n.yl, n.xh, n.yh,
+                            move[n.image].first, move[n.image].second, left, top, right, bottom);
+                    for (const Laid& w : was) {
+                        if (same(n, w)) {
+                            fprintf(stderr, "ST   was at %d,%d [%d,%d-%d,%d]\n", w.x, w.y, w.xl, w.yl, w.xh, w.yh);
+                        }
+                    }
+                }
                 return false;
             }
         }
