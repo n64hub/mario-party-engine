@@ -1858,11 +1858,21 @@ namespace {
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
     // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
     // growing or shrinking (each strip a line under the next, with no joins).
+    // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
+    // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
+    // where that corner is and its edges (quarter pixels).
+    struct Laid {
+        uint32_t image;
+        int32_t tile, s, t, joined;
+        int32_t x, y, xl, yl, xh, yh;
+    };
+
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
         uint64_t placed, layout;
         bool grown = false;
+        std::vector<Laid> lying;
     };
 
     // By the sprite's address.
@@ -2308,6 +2318,100 @@ namespace {
         return hash;
     }
 
+    // A sprite's strips as scrolled() compares them (joins as strip_layout takes them), each with area.
+    std::vector<Laid> lying(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        std::vector<Laid> out;
+        for (size_t k = 0; k < strips.size(); k++) {
+            const Strip& strip = strips[k];
+            if ((strip.xh <= strip.xl) || (strip.yh <= strip.yl)) {
+                continue;
+            }
+            Laid l{strip.image.w1, strip.tile, strip.s, strip.t, (k < joins.size()) && (joins[k] != 0),
+                   strip.xl, strip.yl, strip.xl, strip.yl, strip.xh, strip.yh};
+            if (strip.xl == 0) {
+                l.s += (strip.xh - strip.xl) * strip.dsdx / 128;
+                l.x = strip.xh;
+            }
+            if (strip.yl == 0) {
+                l.t += (strip.yh - strip.yl) * strip.dtdy / 128;
+                l.y = strip.yh;
+            }
+            l.s /= TEXEL;
+            l.t /= TEXEL;
+            out.push_back(l);
+        }
+        return out;
+    }
+
+    // Whether a sprite's strips, drawn at the same scale as the last time (was), only scrolled since (now): each strip
+    // drawn both times (the same picture, tile, corner texel and join) moved as far as the rest of its picture's did,
+    // the most of them, and kept its size, but for a side at the edge of all its strips drew either time (where the
+    // game cuts a picture scrolling on or off the screen). Strips that came or went are left out: a scrolling scene's
+    // strips come on at one side and go off at the other, and RT64 pairs each with the frame before's by itself. So
+    // Ridiculous Relay's scenery, its pictures each scrolling at its own speed, stays paired (strip_layout).
+    bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
+        if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
+            return false;
+        }
+        auto same = [](const Laid& a, const Laid& b) {
+            return (a.image == b.image) && (a.tile == b.tile) && (a.s == b.s) && (a.t == b.t) && (a.joined == b.joined);
+        };
+        int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
+        for (const std::vector<Laid>* strips : {&was, &now}) {
+            for (const Laid& l : *strips) {
+                left = std::min(left, l.xl);
+                top = std::min(top, l.yl);
+                right = std::max(right, l.xh);
+                bottom = std::max(bottom, l.yh);
+            }
+        }
+        // Each picture's move: the one most of its strips' pairs make.
+        std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, int>> moves;
+        for (const Laid& n : now) {
+            for (const Laid& w : was) {
+                if (same(n, w)) {
+                    moves[n.image][{n.x - w.x, n.y - w.y}]++;
+                }
+            }
+        }
+        if (moves.empty()) {
+            return false;
+        }
+        std::map<uint32_t, std::pair<int32_t, int32_t>> move;
+        for (const auto& [image, counts] : moves) {
+            int most = 0;
+            for (const auto& [by, count] : counts) {
+                if (count > most) {
+                    most = count;
+                    move[image] = by;
+                }
+            }
+        }
+        for (const Laid& n : now) {
+            bool drawn = false, kept = false;
+            for (const Laid& w : was) {
+                if (!same(n, w)) {
+                    continue;
+                }
+                drawn = true;
+                const std::pair<int32_t, int32_t>& by = move[n.image];
+                if ((n.x - w.x != by.first) || (n.y - w.y != by.second)) {
+                    continue;
+                }
+                bool edge_x = (n.xl == left) || (w.xl == left) || (n.xh == right) || (w.xh == right);
+                bool edge_y = (n.yl == top) || (w.yl == top) || (n.yh == bottom) || (w.yh == bottom);
+                if (((n.xh - n.xl == w.xh - w.xl) || edge_x) && ((n.yh - n.yl == w.yh - w.yl) || edge_y)) {
+                    kept = true;
+                    break;
+                }
+            }
+            if (drawn && !kept) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
     // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
@@ -2319,19 +2423,22 @@ namespace {
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
-    // strips lie: see the header.
+    // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
+    // strip_layout's).
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false, bool overlapped = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false,
+                         const std::vector<int32_t>* joins = nullptr) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
         uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
+        std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, 0, place, layout};
+            scaled[key] = {dsdx, dtdy, 0, place, layout, false, now};
             return;
         }
         Scaled& last = found->second;
@@ -2344,9 +2451,10 @@ namespace {
         } else if (laid && overlapped && last.grown) {
             otherwise = false;
         } else {
-            otherwise = last.layout != layout;
+            otherwise = (last.layout != layout) && (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
+                laid && overlapped && rescaled, std::move(now)};
         {
             static int pair_trace = (getenv("MP_PAIR_TRACE") != nullptr) ? 6000 : 0;
             if (pair_trace > 0) {
@@ -2603,7 +2711,7 @@ namespace {
                 }
             }
             unpair_rescaled(rdram, key, start, commands, strips, false, laid, strip_layout(strips, joins), turned,
-                            overlapped);
+                            overlapped, &joins);
         }
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
