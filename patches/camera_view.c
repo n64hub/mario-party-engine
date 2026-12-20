@@ -185,6 +185,12 @@ static s32 split_right_bare;
 // How far toward the window's sides RT64 draws an origin, under the HUD placement (camera_view_hud_share), below 0 while
 // no game's patch has said.
 static f32 split_hud_share = -1.0f;
+// How much the scene's cameras' viewports are zoomed by the game's patch, and the line they are zoomed about, in quarter
+// pixels (camera_view_zoom).
+static f32 view_zoom = 1.0f;
+static s32 view_zoom_centre = SCREEN_H * 2;
+// Whether the next camera's projection is a new shot, not drawn between the frame before's and its own (camera_view_cut).
+static s32 cut_next;
 // Whether the last camera's scissor is a sideways wipe's, with a triangle of no area under the open border, and that
 // border as span_width takes it.
 static s32 spanning;
@@ -269,6 +275,15 @@ void camera_view_hud_share(f32 share) {
     split_hud_share = share;
 }
 
+void camera_view_zoom(f32 zoom, s32 centre_y) {
+    view_zoom = (zoom > 1.0f) ? zoom : 1.0f;
+    view_zoom_centre = centre_y;
+}
+
+void camera_view_cut(void) {
+    cut_next = TRUE;
+}
+
 s32 camera_view_wipe(u16 origins[2], s32 edges[4]) {
     s32 i, was = wiping;
 
@@ -331,7 +346,14 @@ static void span_width(Gfx** gfx, u16 left_origin, s32 left_x, u16 right_origin,
 }
 
 // A triangle of no area under the whole screen's scissor, which draws nothing, so that the pass it is drawn in is the
-// screen's width, under a projection of its own. The scissor and the projection are put back after it.
+// screen's width, under a projection of its own. The scissor and the projection are put back after it. The projection
+// stays in the matrix group of the camera's set before it: RT64 never takes a projection's group off again
+// (gEXPopMatrixGroup puts its proj bit where RT64 doesn't read it, and keeps only G_MTX_PROJECTION's bit 0 there, where
+// F3DEX2's is 0x04), so a group of no ID pushed here for the triangle stayed, and the half's camera, whose projection
+// Mario Party 3 sets before its scissor, was drawn in it: RT64 pairs a projection of no ID with nothing, and Thwomp
+// Pull's halves, zoomed and cut as a widened split screen's, were drawn in no frame between the game's as they are
+// between, the cameras' pans stepping and each half's ropes in pieces (n64hub/mario-party-3-recomp#476). The triangle
+// pairs with its own, which draws nothing, in the frame before.
 static void split_whole(Gfx** gfx) {
     gEXEnable((*gfx)++);
     gEXPushScissor((*gfx)++);
@@ -342,7 +364,6 @@ static void split_whole(Gfx** gfx) {
     gDPSetCycleType((*gfx)++, G_CYC_1CYCLE);
     gSPClearGeometryMode((*gfx)++, G_CULL_BOTH);
     gEXPushProjectionMatrix((*gfx)++);
-    gEXMatrixGroupNoInterpolate((*gfx)++, G_EX_PUSH, G_MTX_PROJECTION, G_EX_EDIT_NONE);
     gSPMatrix((*gfx)++, &identity, G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH);
     gEXMatrixGroupNoInterpolate((*gfx)++, G_EX_PUSH, G_MTX_MODELVIEW, G_EX_EDIT_NONE);
     gSPMatrix((*gfx)++, &identity, G_MTX_MODELVIEW | G_MTX_LOAD | G_MTX_PUSH);
@@ -350,7 +371,6 @@ static void split_whole(Gfx** gfx) {
     gSP1Triangle((*gfx)++, 0, 0, 0, 0);
     gSPPopMatrix((*gfx)++, G_MTX_MODELVIEW);
     gEXPopMatrixGroup((*gfx)++, G_MTX_MODELVIEW);
-    gEXPopMatrixGroup((*gfx)++, G_MTX_PROJECTION);
     gEXPopProjectionMatrix((*gfx)++);
     gDPPipeSync((*gfx)++);
     gEXPopGeometryMode((*gfx)++);
@@ -810,6 +830,12 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     u16 origin = G_EX_ORIGIN_NONE;
     u32 id = G_EX_ID_AUTO;
     u8 mode = G_EX_INTERPOLATE_SIMPLE;
+    // The whole screen's viewport, in quarter pixels: the 4:3 screen's, or that of the screen zoomed as the game's patch
+    // zooms its cameras' (camera_view_zoom), its scale and its middle's y, truncated as the patch truncates its own.
+    s32 zoomed = (view_zoom > 1.0f);
+    s32 whole_w = zoomed ? (s32)(SCREEN_W * 2 * view_zoom) : SCREEN_W * 2;
+    s32 whole_h = zoomed ? (s32)(SCREEN_H * 2 * view_zoom) : SCREEN_H * 2;
+    s32 whole_y = zoomed ? (s32)(view_zoom_centre + (SCREEN_H * 2 - view_zoom_centre) * view_zoom) : SCREEN_H * 2;
 
     // Every camera's projection in a group of its own camera's (CAMERA_PROJECTION_ID), interpolated as RT64 does one of
     // no ID (simply, each component as it is), so that it is paired with its own of the frame before alone. With no ID,
@@ -918,18 +944,23 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     // is in the projection in x too: the zoom that follows the slide grows the winners' piece past the screen's sides,
     // and its x, left in the viewport, stepped 3 to 5 of a 640x360 picture's pixels in the first frame of the four and
     // none in the other three while its y slid. A viewport that jumped (cut) is a new shot, not interpolated.
-    else if (!widened && (board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f)) &&
+    //
+    // A scene whose cameras' viewports the game's patch zooms (camera_view_zoom) likewise, on the zoomed screen's
+    // viewport, which is the whole screen's as RT64 sees it: Thwomp Pull, zoomed to fill a wide window, left its halves'
+    // viewports to RT64 again, and its winners' piece, sliding over the screen and growing at the end, stepped as before
+    // (n64hub/mario-party-3-recomp#476).
+    else if (!widened && (board_back_4x3() || (mp_aspect_ratio() <= WIDEST_4X3 + 0.01f) || (view_zoom > 1.0f)) &&
              (viewport->vp.vscale[0] > 0) && (viewport->vp.vscale[1] > 0) &&
-             ((viewport->vp.vscale[0] != SCREEN_W * 2) || (viewport->vp.vtrans[0] != SCREEN_W * 2) ||
-              (viewport->vp.vscale[1] != SCREEN_H * 2) || (viewport->vp.vtrans[1] != SCREEN_H * 2))) {
+             ((viewport->vp.vscale[0] != whole_w) || (viewport->vp.vtrans[0] != SCREEN_W * 2) ||
+              (viewport->vp.vscale[1] != whole_h) || (viewport->vp.vtrans[1] != whole_y))) {
         Vp* whole = &centred_viewports[shifted_index];
         Mtx* moved = &shifted_projections[shifted_index];
         s32 across = (viewport->vp.vtrans[0] - viewport->vp.vscale[0] <= 0) &&
                      (viewport->vp.vtrans[0] + viewport->vp.vscale[0] >= SCREEN_W * 4);
-        f32 sx = (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
-        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
-        f32 sy = (f32)viewport->vp.vscale[1] / (SCREEN_H * 2);
-        f32 dy = (f32)(SCREEN_H * 2 - viewport->vp.vtrans[1]) / (SCREEN_H * 2);
+        f32 sx = (f32)viewport->vp.vscale[0] / whole_w;
+        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / whole_w;
+        f32 sy = (f32)viewport->vp.vscale[1] / whole_h;
+        f32 dy = (f32)(whole_y - viewport->vp.vtrans[1]) / whole_h;
         f32 m[4][4];
         s32 i;
 
@@ -938,13 +969,13 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
             interpolate = G_EX_COMPONENT_SKIP;
         }
         *whole = *viewport;
-        whole->vp.vscale[0] = SCREEN_W * 2;
+        whole->vp.vscale[0] = whole_w;
         whole->vp.vtrans[0] = SCREEN_W * 2;
         if (!across) {
             aspect = G_EX_ASPECT_STRETCH;
         }
-        whole->vp.vscale[1] = SCREEN_H * 2;
-        whole->vp.vtrans[1] = SCREEN_H * 2;
+        whole->vp.vscale[1] = whole_h;
+        whole->vp.vtrans[1] = whole_y;
         guMtxL2F(m, projection);
         for (i = 0; i < 4; i++) {
             m[i][0] = m[i][0] * sx + dx * m[i][3];
@@ -955,6 +986,14 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
         projection = moved;
     }
 
+    // A camera whose piece the game's patch draws another way from the frame before's (camera_view_cut) is a new shot: its
+    // projection then is on another footing than the one before, and RT64, going from one to the other, drew the frame
+    // between them on neither. Thwomp Pull's winning half, as it leaves the zoomed split screen to slide over the screen,
+    // was drawn in that frame an eighth smaller than in the game's on both sides of it (n64hub/mario-party-3-recomp#476).
+    if (cut_next) {
+        interpolate = G_EX_COMPONENT_SKIP;
+        cut_next = FALSE;
+    }
     gEXEnable((*gfx)++);
     if (origin != G_EX_ORIGIN_NONE) {
         gEXViewport((*gfx)++, origin, viewport);

@@ -58,6 +58,8 @@ uint32_t agreed_age = 0;  // facts_age
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
 int64_t fast_us = 0;      // MPNET_FAST_US: test, this copy's clock runs this much fast a frame
 bool paced = true;        // MPNET_NO_PACE=1: test, the pace is not taken (the numbers before it was)
+std::function<std::vector<uint8_t>()> extra_take;  // set_extra_save
+std::function<void(const std::vector<uint8_t>&)> extra_use;
 
 // The pace (Session::pace_us) moves the runtime's VI clock, which paces the game's frames: a copy ahead of the others
 // has its next frames come that much later. A sleep here would not: the VIs stay on their times, and the game just
@@ -181,16 +183,28 @@ size_t save_size() {
 // players' own saves are untouched by it.
 // A new save is all zeroes, as librecomp starts one. A save shorter than the game's (none yet) is filled out with zeroes
 // too: librecomp reads a save file over what it holds, so a short one would leave each copy's own save behind it.
+// With set_extra_save, the program's own bytes go after the game's (netplay::join_save; none on a new save), and the
+// game's part is exactly the game's save's size, so that they can be taken apart again.
 std::vector<uint8_t> own_save() {
     std::vector<uint8_t> bytes = new_save ? std::vector<uint8_t>() : read_file(ultramodern::get_save_file_path());
     if (bytes.size() < save_size()) bytes.resize(save_size(), 0);
+    if (extra_take) {
+        if (save_size()) bytes.resize(save_size());
+        return netplay::join_save(bytes, new_save ? std::vector<uint8_t>() : extra_take());
+    }
     return bytes;
 }
 
 // The bytes are the host's: whatever their size, online.bin gets exactly the game's save's (cut or filled out), at its
 // one fixed path, and is only ever read as the save.
+// With set_extra_save, the program's part is handed to its use first (empty: none came, or a new save).
 void play_on_save(const std::vector<uint8_t>& given) {
     std::vector<uint8_t> bytes = given;
+    if (extra_use) {
+        std::vector<uint8_t> extra;
+        netplay::split_save(given, bytes, extra);
+        extra_use(extra);
+    }
     if (save_size()) bytes.resize(save_size(), 0);
     std::u8string id = recomp::current_game_id();
     std::filesystem::path dir = recomp::get_config_path() / "saves" / id;
@@ -313,6 +327,11 @@ uint32_t facts_age() { return phase == Phase::On && current ? agreed_age : 0; }
 
 void register_game() { is_registered = true; }
 bool registered() { return is_registered; }
+
+void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use) {
+    extra_take = std::move(take);
+    extra_use = std::move(use);
+}
 
 netplay::GameSet identity_before_start(const std::string& mod_game_id) { return identity_of(mod_game_id, false); }
 
