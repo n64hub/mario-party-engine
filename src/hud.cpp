@@ -1900,6 +1900,9 @@ namespace {
     constexpr int32_t TEXEL = 32;
     // One texel a pixel in s5.10, a texture rectangle's steps' format.
     constexpr int32_t STEP_ONE = 1 << 10;
+    // The farthest a strip moves from one frame to the next that scrolled() takes for a scroll, in quarter pixels:
+    // 32 pixels, past any scene's scrolling speed, short of a frame's width that one wrapping around jumps.
+    constexpr int32_t SCROLL_REACH = 32 * 4;
 
     // A texture rectangle of a sprite's (three commands, gSPTextureRectangle): where it is (in quarter pixels), its
     // texture coordinates (s10.5) and steps (s5.10), and what it is drawn from: the texture image, the load tile's
@@ -2344,18 +2347,16 @@ namespace {
     }
 
     // Whether a sprite's strips, drawn at the same scale as the last time (was), only scrolled since (now): each strip
-    // drawn both times (the same picture, tile, corner texel and join) moved as far as the rest of its picture's did,
-    // the most of them, and kept its size, but for a side at the edge of all its strips drew either time (where the
-    // game cuts a picture scrolling on or off the screen). Strips that came or went are left out: a scrolling scene's
-    // strips come on at one side and go off at the other, and RT64 pairs each with the frame before's by itself. So
-    // Ridiculous Relay's scenery, its pictures each scrolling at its own speed, stays paired (strip_layout).
+    // drawn both times near where it was (the same picture, tile, corner texel and join, no more than SCROLL_REACH
+    // away) kept its size there, but for a side at the edge of all its strips drew either time (where the game cuts a
+    // picture scrolling on or off the screen), and one did. Each strip may move its own way (a picture's layers
+    // scroll at their own speeds), and strips that came or went are left out, as is one drawn the same only far off
+    // (a scene that wraps around draws a column gone off at one side again at the other): RT64 pairs each with the
+    // frame before's by itself. So Ridiculous Relay's scenery stays paired (strip_layout).
     bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
         if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
             return false;
         }
-        auto same = [](const Laid& a, const Laid& b) {
-            return (a.image == b.image) && (a.tile == b.tile) && (a.s == b.s) && (a.t == b.t) && (a.joined == b.joined);
-        };
         int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
         for (const std::vector<Laid>* strips : {&was, &now}) {
             for (const Laid& l : *strips) {
@@ -2365,42 +2366,16 @@ namespace {
                 bottom = std::max(bottom, l.yh);
             }
         }
-        // Each picture's move: the one most of its strips' pairs make.
-        std::map<uint32_t, std::map<std::pair<int32_t, int32_t>, int>> moves;
+        bool any = false;
         for (const Laid& n : now) {
+            bool near = false, kept = false;
             for (const Laid& w : was) {
-                if (same(n, w)) {
-                    moves[n.image][{n.x - w.x, n.y - w.y}]++;
-                }
-            }
-        }
-        if (moves.empty()) {
-            if (getenv("MP_PAIR_TRACE") != nullptr) {
-                fprintf(stderr, "ST none matched\n");
-            }
-            return false;
-        }
-        std::map<uint32_t, std::pair<int32_t, int32_t>> move;
-        for (const auto& [image, counts] : moves) {
-            int most = 0;
-            for (const auto& [by, count] : counts) {
-                if (count > most) {
-                    most = count;
-                    move[image] = by;
-                }
-            }
-        }
-        for (const Laid& n : now) {
-            bool drawn = false, kept = false;
-            for (const Laid& w : was) {
-                if (!same(n, w)) {
+                if ((n.image != w.image) || (n.tile != w.tile) || (n.s != w.s) || (n.t != w.t) ||
+                    (n.joined != w.joined) || (std::abs(n.x - w.x) > SCROLL_REACH) ||
+                    (std::abs(n.y - w.y) > SCROLL_REACH)) {
                     continue;
                 }
-                drawn = true;
-                const std::pair<int32_t, int32_t>& by = move[n.image];
-                if ((n.x - w.x != by.first) || (n.y - w.y != by.second)) {
-                    continue;
-                }
+                near = true;
                 bool edge_x = (n.xl == left) || (w.xl == left) || (n.xh == right) || (w.xh == right);
                 bool edge_y = (n.yl == top) || (w.yl == top) || (n.yh == bottom) || (w.yh == bottom);
                 if (((n.xh - n.xl == w.xh - w.xl) || edge_x) && ((n.yh - n.yl == w.yh - w.yl) || edge_y)) {
@@ -2408,21 +2383,12 @@ namespace {
                     break;
                 }
             }
-            if (drawn && !kept) {
-                if (getenv("MP_PAIR_TRACE") != nullptr) {
-                    fprintf(stderr, "ST fail img %08X tile %d s %d t %d j %d at %d,%d [%d,%d-%d,%d] move %d,%d edges %d,%d-%d,%d\n",
-                            n.image, n.tile, n.s, n.t, n.joined, n.x, n.y, n.xl, n.yl, n.xh, n.yh,
-                            move[n.image].first, move[n.image].second, left, top, right, bottom);
-                    for (const Laid& w : was) {
-                        if (same(n, w)) {
-                            fprintf(stderr, "ST   was at %d,%d [%d,%d-%d,%d]\n", w.x, w.y, w.xl, w.yl, w.xh, w.yh);
-                        }
-                    }
-                }
+            if (near && !kept) {
                 return false;
             }
+            any = any || kept;
         }
-        return true;
+        return any;
     }
 
     // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
