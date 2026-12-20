@@ -4318,6 +4318,153 @@ namespace {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
     }
 
+    // The most commands cut_to_reach looks at.
+    constexpr int SPANNED_COMMANDS = 16384;
+
+    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
+    // dtdy's 1/1024), rounded down.
+    int64_t spanned_texel(int64_t coord) {
+        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
+    }
+
+    // The commands from start, count of them, with every tile that clamps cut to the last column and row its texture
+    // rectangles there reach (mp_hud_spanned_end and zoom_to_sides, see the header): the game's G_TEXRECT or RT64's
+    // extended one placed where it is written, in 1-cycle or copy mode.
+    void cut_to_reach(uint8_t* rdram, gpr start, int count) {
+        if ((start == 0) || (count <= 0) || (count > SPANNED_COMMANDS)) {
+            return;
+        }
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and
+        // in t (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span:
+        // INT64_MIN for none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a
+        // tile that wraps). And the picture each SetTileSize's tile was loaded from (the address of the SetTImg before
+        // the last load), and where each picture's tiles start, its first column and row: a texel past a strip's edge
+        // that another strip of the same picture starts on is that strip's, not past the picture.
+        int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+        bool clamps[8][2] = {};
+        std::unordered_map<int, std::array<int64_t, 2>> reach;
+        uint32_t image = 0, loaded = 0;
+        std::unordered_map<int, uint32_t> image_of;
+        std::unordered_map<uint32_t, std::vector<std::array<int64_t, 2>>> starts;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = commands[i].w0;
+            uint32_t w1 = commands[i].w1;
+            TextureRect r;
+            if (texture_rect(commands, i, r)) {
+                int at = size_at[r.tile];
+                i += 2;
+                if (at < 0) {
+                    continue;
+                }
+                std::array<int64_t, 2>& last = reach[at];
+                // Each axis (s across, t down): the rectangle's first and last edge (10.2; in copy mode its last
+                // takes in the pixel it is on), its first texel's coordinate (10.5) and its step a pixel (5.10; in
+                // copy mode a texel a pixel across, as the console draws it).
+                const int64_t first[2] = { r.ulx, r.uly };
+                const int64_t edge[2] = { r.lrx + r.past, r.lry + r.past };
+                const int64_t coord[2] = { r.s, r.t };
+                const int64_t step[2] = { (r.past != 0) ? STEP_ONE : r.dsdx, r.dtdy };
+                // A rectangle with no width or height draws nothing, whatever its coordinates say: one cut to the
+                // screen's top edge (uly = lry = 0) comes with a t far past the picture's rows, and counting it would
+                // keep the tile whole.
+                if ((edge[0] == first[0]) || (edge[1] == first[1])) {
+                    continue;
+                }
+                for (int axis = 0; axis < 2; axis++) {
+                    if (!clamps[r.tile][axis] || (step[axis] < 0) || (edge[axis] < first[axis])) {
+                        last[axis] = INT64_MAX;
+                        continue;
+                    }
+                    // The texels from the first coordinate to where the rectangle's far edge reaches, its last the
+                    // one that edge is in (or the one before, where it falls on a texel's start). A rectangle drawn
+                    // smaller than its texels (a step of more than a texel a pixel) reaches on the console only the
+                    // texel its last pixel samples, a pixel short of its far edge: past that RT64 samples texels the
+                    // console never shows.
+                    int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                    if ((step[axis] > 1024) && (edge[axis] - first[axis] > 4)) {
+                        far = coord[axis] * 128 + (edge[axis] - first[axis] - 4) * step[axis] + 1;
+                    }
+                    int64_t texel =
+                        (far > coord[axis] * 128) ? spanned_texel(far - 1) : spanned_texel(coord[axis] * 128);
+                    if (last[axis] != INT64_MAX) {
+                        last[axis] = std::max(last[axis], texel);
+                    }
+                }
+                continue;
+            }
+            switch (w0 >> 24) {
+                case 0xF5: {
+                    uint32_t tile = (w1 >> 24) & 7;
+                    clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
+                    clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                    break;
+                }
+                case 0xFD:
+                    image = w1;
+                    break;
+                case 0xF3:
+                    loaded = image;
+                    break;
+                case 0xF4:
+                    loaded = image;
+                    size_at[(w1 >> 24) & 7] = -1;
+                    break;
+                case 0xF2: {
+                    uint32_t tile = (w1 >> 24) & 7;
+                    size_at[tile] = i;
+                    reach[i] = { INT64_MIN, INT64_MIN };
+                    image_of[i] = loaded;
+                    starts[loaded].push_back({ ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 });
+                    break;
+                }
+                case G_TEXRECT:
+                case 0xE5: {
+                    // A flipped rectangle, or one without its two halves: its tile is left whole.
+                    int at = size_at[(w1 >> 24) & 7];
+                    if (at >= 0) {
+                        reach[at] = { INT64_MAX, INT64_MAX };
+                    }
+                    break;
+                }
+            }
+        }
+        for (const auto& [at, last] : reach) {
+            uint32_t w0 = commands[at].w0;
+            uint32_t w1 = commands[at].w1;
+            // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2).
+            const int64_t first[2] = { ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 };
+            const int64_t tile_last[2] = { ((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2 };
+            const int shift[2] = { 12, 0 };
+            const auto& others = starts[image_of[at]];
+            uint32_t cut = w1;
+            for (int axis = 0; axis < 2; axis++) {
+                if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                    (last[axis] < first[axis])) {
+                    continue;
+                }
+                // Another strip of the picture starting on the last texel the rectangles reach or the one after it:
+                // the strips meet there, and the game loads the texels past this one's edge to filter across into the
+                // next (Picking Panic's sky and canopy, in strips 40 texels each way, each loaded a texel past both
+                // edges), so the tile is left reaching them. One starting further on is not met: rows loaded but
+                // never drawn (Vine With Me's leaves) are still cut.
+                if (std::any_of(others.begin(), others.end(), [&](const std::array<int64_t, 2>& other) {
+                        return (other[axis] > first[axis]) && (other[axis] >= last[axis]) &&
+                            (other[axis] <= last[axis] + 1);
+                    })) {
+                    continue;
+                }
+                cut = (cut & ~(0xFFFu << shift[axis])) | ((uint32_t)last[axis] << (shift[axis] + 2));
+            }
+            if (cut != w1) {
+                MEM_W(at * 8 + 4, start) = (int32_t)cut;
+            }
+        }
+    }
+
     // The texel (s10.5) a texture rectangle zoomed by zoom about centre (quarter pixels) starts at, across (s): the
     // game's rectangle from edge (quarter pixels) at texel, step a pixel (s5.10), zoomed from near to far, which RT64
     // steps new_step a pixel. RT64 draws a rectangle from the whole pixels its edges are on or right of, its texel at
@@ -4477,6 +4624,22 @@ namespace {
             return false;
         }
         int count = (end - start) / 8;
+        static int trace_left = (getenv("MP_ZOOM_TRACE") != nullptr) ? 600 : 0;
+        if (trace_left > 0) {
+            trace_left--;
+            fprintf(stderr, "ZT zoom %.4f count %d\n", zoom, count);
+            for (int i = 0; i < count; i++) {
+                fprintf(stderr, "ZT  %08X %08X\n", (uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start));
+            }
+        }
+        cut_to_reach(rdram, start, count);
+        if (trace_left > 0) {
+            for (int i = 0; i < count; i++) {
+                if (((uint32_t)MEM_W(i * 8, start) >> 24) == 0xF2) {
+                    fprintf(stderr, "ZT cut %d %08X %08X\n", i, (uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start));
+                }
+            }
+        }
         // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
         // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
         int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
@@ -5923,15 +6086,6 @@ namespace {
     // 0 for none.
     gpr spanned_gfx = 0;
     gpr spanned_start = 0;
-
-    // The most commands of a picture mp_hud_spanned_end looks at.
-    constexpr int SPANNED_COMMANDS = 16384;
-
-    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
-    // dtdy's 1/1024), rounded down.
-    int64_t spanned_texel(int64_t coord) {
-        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
-    }
 }
 
 extern "C" void mp_hud_spanned_start(uint8_t* rdram, gpr gfx) {
@@ -5944,133 +6098,10 @@ extern "C" void mp_hud_spanned_end(uint8_t* rdram) {
     gpr end = (spanned_gfx != 0) ? (gpr)(int32_t)MEM_W(0, spanned_gfx) : 0;
     spanned_gfx = 0;
     spanned_start = 0;
-    if ((start == 0) || (end <= start) || ((end - start) / 8 > SPANNED_COMMANDS)) {
+    if ((start == 0) || (end <= start)) {
         return;
     }
-    int count = (int)((end - start) / 8);
-    // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in t
-    // (a clamp bit or no mask), and for each SetTileSize the last column and row its rectangles span: INT64_MIN for
-    // none drawn yet, INT64_MAX for one that can't be cut (a flipped rectangle, a negative step, a tile that wraps).
-    // And the picture each SetTileSize's tile was loaded from (the address of the SetTImg before the last load), and
-    // where each picture's tiles start, its first column and row: a texel past a strip's edge that another strip of
-    // the same picture starts on is that strip's, not past the picture.
-    int size_at[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-    bool clamps[8][2] = {};
-    std::unordered_map<int, std::array<int64_t, 2>> reach;
-    uint32_t image = 0, loaded = 0;
-    std::unordered_map<int, uint32_t> image_of;
-    std::unordered_map<uint32_t, std::vector<std::array<int64_t, 2>>> starts;
-    for (int i = 0; i < count; i++) {
-        uint32_t w0 = (uint32_t)MEM_W(i * 8, start);
-        uint32_t w1 = (uint32_t)MEM_W(i * 8 + 4, start);
-        switch (w0 >> 24) {
-            case 0xF5: {
-                uint32_t tile = (w1 >> 24) & 7;
-                clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
-                clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
-                break;
-            }
-            case 0xFD:
-                image = w1;
-                break;
-            case 0xF3:
-                loaded = image;
-                break;
-            case 0xF4:
-                loaded = image;
-                size_at[(w1 >> 24) & 7] = -1;
-                break;
-            case 0xF2: {
-                uint32_t tile = (w1 >> 24) & 7;
-                size_at[tile] = i;
-                reach[i] = { INT64_MIN, INT64_MIN };
-                image_of[i] = loaded;
-                starts[loaded].push_back({ ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 });
-                break;
-            }
-            case 0xE4:
-            case 0xE5: {
-                uint32_t tile = (w1 >> 24) & 7;
-                int at = size_at[tile];
-                if (at < 0) {
-                    break;
-                }
-                std::array<int64_t, 2>& last = reach[at];
-                if (((w0 >> 24) != 0xE4) || (i + 2 >= count) ||
-                    (((uint32_t)MEM_W((i + 1) * 8, start) >> 24) != 0xE1) ||
-                    (((uint32_t)MEM_W((i + 2) * 8, start) >> 24) != 0xF1)) {
-                    last = { INT64_MAX, INT64_MAX };
-                    break;
-                }
-                // Each axis (s across, t down): the rectangle's first and last edge (10.2), its first texel's
-                // coordinate (10.5) and its step a pixel (5.10).
-                uint32_t st = (uint32_t)MEM_W((i + 1) * 8 + 4, start);
-                uint32_t steps = (uint32_t)MEM_W((i + 2) * 8 + 4, start);
-                const int64_t first[2] = { (w1 >> 12) & 0xFFF, w1 & 0xFFF };
-                const int64_t edge[2] = { (w0 >> 12) & 0xFFF, w0 & 0xFFF };
-                const int64_t coord[2] = { (int16_t)(st >> 16), (int16_t)(st & 0xFFFF) };
-                const int64_t step[2] = { (int16_t)(steps >> 16), (int16_t)(steps & 0xFFFF) };
-                // A rectangle with no width or height draws nothing, whatever its coordinates say: one cut to the
-                // screen's top edge (uly = lry = 0) comes with a t far past the picture's rows, and counting it would
-                // keep the tile whole.
-                if ((edge[0] == first[0]) || (edge[1] == first[1])) {
-                    break;
-                }
-                for (int axis = 0; axis < 2; axis++) {
-                    if (!clamps[tile][axis] || (step[axis] < 0) || (edge[axis] < first[axis])) {
-                        last[axis] = INT64_MAX;
-                        continue;
-                    }
-                    // The texels from the first coordinate to where the rectangle's far edge reaches, its last the
-                    // one that edge is in (or the one before, where it falls on a texel's start). A rectangle drawn
-                    // smaller than its texels (a step of more than a texel a pixel) reaches on the console only the
-                    // texel its last pixel samples, a pixel short of its far edge: past that RT64 samples texels the
-                    // console never shows.
-                    int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
-                    if ((step[axis] > 1024) && (edge[axis] - first[axis] > 4)) {
-                        far = coord[axis] * 128 + (edge[axis] - first[axis] - 4) * step[axis] + 1;
-                    }
-                    int64_t texel =
-                        (far > coord[axis] * 128) ? spanned_texel(far - 1) : spanned_texel(coord[axis] * 128);
-                    if (last[axis] != INT64_MAX) {
-                        last[axis] = std::max(last[axis], texel);
-                    }
-                }
-                break;
-            }
-        }
-    }
-    for (const auto& [at, last] : reach) {
-        uint32_t w0 = (uint32_t)MEM_W(at * 8, start);
-        uint32_t w1 = (uint32_t)MEM_W(at * 8 + 4, start);
-        // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2).
-        const int64_t first[2] = { ((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2 };
-        const int64_t tile_last[2] = { ((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2 };
-        const int shift[2] = { 12, 0 };
-        const auto& others = starts[image_of[at]];
-        uint32_t cut = w1;
-        for (int axis = 0; axis < 2; axis++) {
-            if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
-                (last[axis] < first[axis])) {
-                continue;
-            }
-            // Another strip of the picture starting on the last texel the rectangles reach or the one after it: the
-            // strips meet there, and the game loads the texels past this one's edge to filter across into the next
-            // (Picking Panic's sky and canopy, in strips 40 texels each way, each loaded a texel past both edges), so
-            // the tile is left reaching them. One starting further on is not met: rows loaded but never drawn
-            // (Vine With Me's leaves) are still cut.
-            if (std::any_of(others.begin(), others.end(), [&](const std::array<int64_t, 2>& other) {
-                    return (other[axis] > first[axis]) && (other[axis] >= last[axis]) &&
-                        (other[axis] <= last[axis] + 1);
-                })) {
-                continue;
-            }
-            cut = (cut & ~(0xFFFu << shift[axis])) | ((uint32_t)last[axis] << (shift[axis] + 2));
-        }
-        if (cut != w1) {
-            MEM_W(at * 8 + 4, start) = (int32_t)cut;
-        }
-    }
+    cut_to_reach(rdram, start, (int)((end - start) / 8));
 }
 
 namespace {
