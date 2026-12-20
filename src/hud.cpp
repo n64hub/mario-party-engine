@@ -2331,6 +2331,18 @@ namespace {
             otherwise = last.layout != layout;
         }
         last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
+        {
+            static int pair_trace = (getenv("MP_PAIR_TRACE") != nullptr) ? 6000 : 0;
+            if (pair_trace > 0) {
+                pair_trace--;
+                fprintf(stderr, "PT key %08X n %d resc %d oth %d pal %u lay %016llX:", (uint32_t)key, (int)strips.size(),
+                        (int)rescaled, (int)otherwise, last.palette, (unsigned long long)layout);
+                for (const Strip& st : strips) {
+                    fprintf(stderr, " [%d %d,%d-%d,%d s%d t%d]", st.tile, st.xl, st.yl, st.xh, st.yh, st.s, st.t);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         if (last.palette == 0) {
             return;
         }
