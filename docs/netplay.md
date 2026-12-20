@@ -251,6 +251,12 @@ The host sends its save with the start. Every copy, the host too, then plays the
 a copy of the host's save, so no one's own save is touched and every copy starts from the same one. The connect, and so
 the save, has to happen before the game reads its save; each game places that.
 
+A program can send files of its own with it (`mp_netplay::set_extra_save`), for game state that lives in the program
+rather than the save: a build with several games in it keeps the guest games' records in its own files, say. The
+host's bytes go after its save (the game's save's size exactly, then the program's bytes, their size as 4 bytes
+little-endian and `MPXS`: `netplay::join_save`), and every copy hands the program its part before the game reads its
+save. The program keeps them for the match only, never over the player's own files. On a new save the part is empty.
+
 ### Window shapes in a match
 
 Players keep their own window shapes: a 4:3 player, a 16:9 one and a 21:9 one can play one match, each picture filling
@@ -445,6 +451,11 @@ When it returns non-zero the patch also sets `prc_zero_dead_stack = 1` (`patches
 then zeroes the stack below its stack pointer. The bytes left there from deeper calls differ between copies (a
 different path to the same state leaves different garbage) and would read as a difference; zeroed, they cannot. It is
 0 by default, so a game not in a match is unchanged.
+
+A program with several games in one RDRAM (it swaps a game's memory in when that game plays) needs no second checker:
+the checker hashes whichever game is live. The noise list and the patches' state, though, are each game's own, so such
+a program fills `hooks()` with ones that ask which game is live each frame. Its own files that the games read go with
+the save (`set_extra_save`, Saves over the network).
 
 ### The Online menu
 

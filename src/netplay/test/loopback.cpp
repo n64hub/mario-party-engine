@@ -696,6 +696,25 @@ void test_noise_list() {
     CHECK(mask.bucket(a.data(), 0) == mask.bucket(b.data(), 0), "a byte inside the range's last word was hashed");
 }
 
+// A save with a program's own bytes after it (mp_netplay::set_extra_save) comes apart into the same two; a save without
+// the mark, or with a size past its start, is the game's alone.
+void test_extra_save() {
+    std::vector<uint8_t> game = {1, 2, 3, 4, 5, 6, 7, 8}, extra = {'r', 'e', 'c', 'o', 'r', 'd', 's'};
+    std::vector<uint8_t> g, e;
+    split_save(join_save(game, extra), g, e);
+    CHECK(g == game && e == extra, "came apart as %zu and %zu bytes", g.size(), e.size());
+    split_save(join_save(game, {}), g, e);
+    CHECK(g == game && e.empty(), "with no extra bytes: %zu and %zu bytes", g.size(), e.size());
+    split_save(join_save({}, extra), g, e);
+    CHECK(g.empty() && e == extra, "with no game save: %zu and %zu bytes", g.size(), e.size());
+    split_save(game, g, e);
+    CHECK(g == game && e.empty(), "a plain save was taken apart");
+    std::vector<uint8_t> wrong = join_save(game, extra);
+    wrong[wrong.size() - 8] = 0xFF;  // a size past the start
+    split_save(wrong, g, e);
+    CHECK(g == wrong && e.empty(), "a save with a wrong size was taken apart");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -718,6 +737,7 @@ int main(int argc, char** argv) {
         {"noise", test_noise_list},
         {"takeover", test_takeover},
         {"links", test_links},
+        {"saves", test_extra_save},
     };
     std::filesystem::create_directories(logs + "/repair");
     std::filesystem::create_directories(logs + "/repair8mb");
