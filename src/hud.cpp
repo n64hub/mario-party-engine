@@ -529,6 +529,17 @@
 //   3D is the game's to zoom about the same line (its camera's viewport). Mario Party 2's Balloon Burst draws each
 //   pair's pressure gauges on lines 200 to 222, below its platforms, and zoomed 1.34 times about the middle in a 16:9
 //   window the lines from 210 were cut, the gauges' lower halves with them (#349 in that game).
+// - recomp_hud_scene_pieces, from a game's patch as a scene starts, says whether its scene zoomed whole
+//   (recomp_hud_scene_zoom) is drawn in pieces of the screen, each under a scissor of the game's own, that are zoomed
+//   each about a line of its own (piece_centre, below: its middle while it is half the screen or less, its top once it
+//   is the whole screen): each texture rectangle drawn under a scissor of the game's is zoomed about that line of the
+//   scissor's rows (zoom_to_sides, below), and kept to those rows, out to the window's sides. The game's 3D is the
+//   game's to zoom so too (each piece's camera about the same line). Mario Party 3's Picking Panic draws its teams'
+//   halves so, and zoomed 1.33 times about the line between them in a 16:9 window, the upper half lost its canopy's
+//   top and the lower its flowers and basket, each half's 2D spilling over the other's; the winners' half, grown to
+//   the whole screen, lost the top of their victory jump (n64hub/mario-party-3-recomp#477). The sprites outside the
+//   zoom a game hands to mp_hud_sprite_piece_float move down with a grown piece, so they stay on it.
+//   recomp_hud_scene_centre's line is not used while it is on; it is off till a game says otherwise.
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -967,6 +978,15 @@ namespace {
     // The line of the 4:3 screen a scene zoomed whole is zoomed about, in quarter pixels (recomp_hud_scene_centre): the
     // screen's middle unless a game's patch says another.
     int32_t scene_centre = SCREEN_H * 2;
+    // Whether a scene zoomed whole is zoomed in pieces, each about the middle of its scissor's rows
+    // (recomp_hud_scene_pieces).
+    bool scene_pieces = false;
+    // In a scene zoomed in pieces, the quarter pixels its sprites outside the zoom are drawn lower than the game puts
+    // them (piece_shift, from the tallest piece of the last span zoomed), and the y of the one drawn lower, a float, and
+    // its word as the game had it, put back at its end (mp_hud_sprite_piece_float).
+    int32_t piece_shift_now = 0;
+    gpr piece_y_field = 0;
+    uint32_t piece_y_kept = 0;
     // From recomp_hud_scene_sides: whether the pattern's copies alternate mirrored, the first row of a floor under it
     // (0 for none), the address of the floor's table of rows, and that of the lists its pieces are drawn in, and the
     // one of those lists drawn in last.
@@ -1400,6 +1420,10 @@ namespace {
     // A sprite zoomed in its own fields (mp_hud_sprite_zoom_fields) has them put back as the game had them: at its end,
     // and at the next sprite's start in case the game dropped it before its end.
     void put_back_fields(uint8_t* rdram) {
+        if (piece_y_field != 0) {
+            MEM_W(0, piece_y_field) = (int32_t)piece_y_kept;
+            piece_y_field = 0;
+        }
         if (sprite_fields == 0) {
             return;
         }
@@ -3584,6 +3608,45 @@ extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
     scene_centre = ((line > 0) && (line < SCREEN_H)) ? line * 4 : SCREEN_H * 2;
 }
 
+// recomp_hud_scene_pieces(on), a native the patches call, its int in a0 (0 for off): see the header.
+extern "C" void recomp_hud_scene_pieces(uint8_t* rdram, recomp_context* ctx) {
+    scene_pieces = ((int32_t)ctx->r4 != 0);
+    piece_shift_now = 0;
+}
+
+// The line a piece of a scene zoomed in pieces, rows top to bottom in quarter pixels, is zoomed about: its middle while
+// it is half the screen or less, its top once it is the whole screen, and between them as it grows, so the piece of the
+// team that won, grown over the other's to the whole screen, keeps 4:3's top: Picking Panic's winners jump that high
+// (n64hub/mario-party-3-recomp#477). The game's patch zooms its cameras' pieces about the same line.
+static int32_t piece_centre(int32_t top, int32_t bottom) {
+    int32_t height = bottom - top;
+    int32_t past = std::clamp(SCREEN_H * 4 - height, 0, SCREEN_H * 2);
+    return top + (height * past) / (SCREEN_H * 4);
+}
+
+// How many quarter pixels lower than the game puts them the sprites outside a scene's zoom are drawn when the tallest
+// piece of the scene, zoomed by zoom, has rows top to bottom (quarter pixels): none while it is half the screen or less,
+// and as it grows to the whole screen, up to as far as that piece's zoom moves its picture from where a zoom about the
+// screen's middle has it. Picking Panic's winners' names and WON!, drawn over the winners' piece grown to the whole
+// screen, stay where 4:3 has them on the winners, who are 40 rows lower than about the middle (piece_centre).
+static int32_t piece_shift(int32_t top, int32_t bottom, float zoom) {
+    int32_t grown = std::clamp(bottom - top - SCREEN_H * 2, 0, SCREEN_H * 2);
+    float moved = (float)(SCREEN_H * 2 - piece_centre(top, bottom)) * (zoom - 1.0f);
+    return (int32_t)std::lround(moved * (float)grown / (float)(SCREEN_H * 2));
+}
+
+// mp_hud_sprite_piece_float(y): the sprite mp_hud_sprite_start began, its y a float at y, is drawn piece_shift's
+// quarter pixels lower in a scene zoomed in pieces (recomp_hud_scene_pieces) if it is outside the zoom (neither zoomed
+// nor a picture), its y put back at its end. After mp_hud_sprite_start.
+extern "C" void mp_hud_sprite_piece_float(uint8_t* rdram, gpr y) {
+    if (!scene_pieces || (piece_shift_now == 0) || (sprite_zoom > 1.0f) || sprite_picture || (piece_y_field != 0)) {
+        return;
+    }
+    piece_y_field = y;
+    piece_y_kept = (uint32_t)MEM_W(0, y);
+    MEM_W(0, y) = (int32_t)float_word(word_float(piece_y_kept) + (float)piece_shift_now / 4.0f);
+}
+
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
@@ -4713,8 +4776,12 @@ namespace {
         }
         int count = (end - start) / 8;
         // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
-        // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
-        int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
+        // is (recomp_hud_scene_centre); any other zoom about the screen's middle. A scene zoomed in pieces
+        // (recomp_hud_scene_pieces) has each rectangle under a scissor of the game's zoomed about the middle of its
+        // rows instead (below).
+        bool scene_picture = (std::fabs(zoom - scene_zoom()) < 0.001f);
+        bool pieces = scene_picture && scene_pieces;
+        int32_t centre_y = scene_picture ? scene_centre : SCREEN_H * 2;
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
@@ -4748,10 +4815,29 @@ namespace {
             }
         }
         cut_past_edges(commands, rects, is_rect);
+        // The tallest piece under a scissor of the game's, for piece_shift.
+        int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
             if (!is_rect[i]) {
                 out.push_back(commands[i]);
-                if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
+                uint32_t op = commands[i].w0 >> 24;
+                // In a scene zoomed in pieces, a scissor of the game's names the piece the rectangles after it are
+                // drawn in: they are zoomed about the middle of its rows (10.2, as the quarter pixels here are), and
+                // the scissor out to the window's sides keeps those rows, so a piece's zoomed picture stays out of the
+                // pieces beside it.
+                if (pieces && (op == G_SETSCISSOR)) {
+                    int32_t top = (int32_t)(commands[i].w0 & 0xFFF), bottom = (int32_t)(commands[i].w1 & 0xFFF);
+                    if (bottom > top) {
+                        if (bottom - top > tallest_bottom - tallest_top) {
+                            tallest_top = top;
+                            tallest_bottom = bottom;
+                        }
+                        centre_y = piece_centre(top, bottom);
+                        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER,
+                                      -FRONT_WIDE - HALF, top / 4, FRONT_WIDE + HALF, (bottom + 3) / 4);
+                    }
+                }
+                if ((op == G_DL) || (op == G_SETSCISSOR)) {
                     add(out, &open[2], 2);
                 }
                 continue;
@@ -4887,6 +4973,9 @@ namespace {
             if ((floor_top > 0) && !copy) {
                 floor_pieces(rdram, out, r, zoom, centre_y, half, floor_top, floor_list, floor_used);
             }
+        }
+        if (pieces && (tallest_bottom > tallest_top)) {
+            piece_shift_now = piece_shift(tallest_top, tallest_bottom, zoom);
         }
         if (!zoomed_any) {
             return false;
@@ -5561,6 +5650,8 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_drawn = 0;
         return;
     }
+    // A sprite drawn lower in a scene zoomed in pieces (mp_hud_sprite_piece_float) has its y back as the game had it.
+    put_back_fields(rdram);
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
     sprite_open_gfx = 0;
