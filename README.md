@@ -204,6 +204,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   (`ultramodern::set_present_at_swap`), and RT64 presents it in place of the last frames interpolated from the one
   before (RecompFrontend's `set_newest_frame_first`). From the game's read of the controllers to the present, a
   median of 14 ms in each game's minigames on a 60 Hz display; Original keeps the console's waits, 20-53 ms.
+- `src/console_grain.cpp`: Console Grain on the Graphics tab, Off by default. On draws the fine grain the console
+  adds to a draw that asks the RDP to dither its colours with noise (Mario Party 3's Millennium Star bursting in its
+  opening story, and plenty of ordinary 3D) on every such draw, 3D too, a console pixel big and new each game frame,
+  as strong as an emulator's (RecompFrontend's `set_console_grain`, RT64's `ditherNoise.consoleStrength` at 2). Off
+  keeps RT64's own noise, only on 2D that doesn't use depth and a pixel of the output big.
 - `src/texture_filter.cpp`: Nearest as the default of RecompFrontend's Texture Filtering (on every recomp's Graphics
   tab, Original by default there): every texture drawn sharp, its pixels square, 3D models' too. A settings file
   from a build that saved every option, Original among them, is read as Nearest until its next save.
@@ -237,14 +242,16 @@ Anything else the games share comes here when a change needs it in more than one
   `src/aspect_ratio.cpp` (which `src/hud.cpp` asks the picture's width), `src/board_options.cpp`, `src/model_ids.cpp`,
   `src/character_models.cpp` (a game that draws the high detail models),
   `src/window_text.cpp` (a game whose patches hide a message box's text),
-  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/texture_filter.cpp`, `src/launcher_background.cpp`,
+  `src/model_textures.cpp`, `src/input_lag.cpp`, `src/console_grain.cpp`, `src/texture_filter.cpp`,
+  `src/launcher_background.cpp`,
   `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
   `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
   Text (`mp_window_text::add`), makes Nearest its Graphics tab's Texture Filtering default
-  (`mp_texture_filter::default_nearest`) and adds Input Lag to that tab (`mp_input_lag::add`), and its
+  (`mp_texture_filter::default_nearest`) and adds Input Lag and Console Grain to that tab (`mp_input_lag::add`,
+  `mp_console_grain::add`), and its
   `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
 - `patches/Makefile` compiles `lib/mario-party-engine/patches/*.c` with the game's own patches, against the game's
