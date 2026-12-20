@@ -520,6 +520,15 @@
 //   3D is the game's to zoom about the same line (its camera's viewport). Mario Party 2's Balloon Burst draws each
 //   pair's pressure gauges on lines 200 to 222, below its platforms, and zoomed 1.34 times about the middle in a 16:9
 //   window the lines from 210 were cut, the gauges' lower halves with them (#349 in that game).
+// - recomp_hud_scene_pieces, from a game's patch as a scene starts, says whether its scene zoomed whole
+//   (recomp_hud_scene_zoom) is drawn in pieces of the screen, each under a scissor of the game's own, that are zoomed
+//   each about its own middle: each texture rectangle drawn under a scissor of the game's is zoomed about the middle of
+//   that scissor's rows (zoom_to_sides, below), and kept to those rows, out to the window's sides. The game's 3D is
+//   the game's to zoom so too (each piece's camera about the middle of its scissor's rows). Mario Party 3's Picking
+//   Panic draws its teams' halves so, and zoomed 1.33 times about the line between them in a 16:9 window, the upper
+//   half lost its canopy's top and the lower its flowers and basket, each half's 2D spilling over the other's
+//   (n64hub/mario-party-3-recomp#477). recomp_hud_scene_centre's line is not used while it is on; it is off till a
+//   game says otherwise.
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -958,6 +967,9 @@ namespace {
     // The line of the 4:3 screen a scene zoomed whole is zoomed about, in quarter pixels (recomp_hud_scene_centre): the
     // screen's middle unless a game's patch says another.
     int32_t scene_centre = SCREEN_H * 2;
+    // Whether a scene zoomed whole is zoomed in pieces, each about the middle of its scissor's rows
+    // (recomp_hud_scene_pieces).
+    bool scene_pieces = false;
     // From recomp_hud_scene_sides: whether the pattern's copies alternate mirrored, the first row of a floor under it
     // (0 for none), the address of the floor's table of rows, and that of the lists its pieces are drawn in, and the
     // one of those lists drawn in last.
@@ -3479,6 +3491,11 @@ extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
     scene_centre = ((line > 0) && (line < SCREEN_H)) ? line * 4 : SCREEN_H * 2;
 }
 
+// recomp_hud_scene_pieces(on), a native the patches call, its int in a0 (0 for off): see the header.
+extern "C" void recomp_hud_scene_pieces(uint8_t* rdram, recomp_context* ctx) {
+    scene_pieces = ((int32_t)ctx->r4 != 0);
+}
+
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
@@ -4608,8 +4625,12 @@ namespace {
         }
         int count = (end - start) / 8;
         // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
-        // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
-        int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
+        // is (recomp_hud_scene_centre); any other zoom about the screen's middle. A scene zoomed in pieces
+        // (recomp_hud_scene_pieces) has each rectangle under a scissor of the game's zoomed about the middle of its
+        // rows instead (below).
+        bool scene_picture = (std::fabs(zoom - scene_zoom()) < 0.001f);
+        bool pieces = scene_picture && scene_pieces;
+        int32_t centre_y = scene_picture ? scene_centre : SCREEN_H * 2;
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
@@ -4646,7 +4667,20 @@ namespace {
         for (int i = 0; i < count; i++) {
             if (!is_rect[i]) {
                 out.push_back(commands[i]);
-                if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
+                uint32_t op = commands[i].w0 >> 24;
+                // In a scene zoomed in pieces, a scissor of the game's names the piece the rectangles after it are
+                // drawn in: they are zoomed about the middle of its rows (10.2, as the quarter pixels here are), and
+                // the scissor out to the window's sides keeps those rows, so a piece's zoomed picture stays out of the
+                // pieces beside it.
+                if (pieces && (op == G_SETSCISSOR)) {
+                    int32_t top = (int32_t)(commands[i].w0 & 0xFFF), bottom = (int32_t)(commands[i].w1 & 0xFFF);
+                    if (bottom > top) {
+                        centre_y = (top + bottom) / 2;
+                        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER,
+                                      -FRONT_WIDE - HALF, top / 4, FRONT_WIDE + HALF, (bottom + 3) / 4);
+                    }
+                }
+                if ((op == G_DL) || (op == G_SETSCISSOR)) {
                     add(out, &open[2], 2);
                 }
                 continue;
