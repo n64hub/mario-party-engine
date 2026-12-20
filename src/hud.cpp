@@ -127,6 +127,15 @@
 //   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
 //   8-bit colour indices in 15 strips of 8 rows) were drawn in the frames between with some strips at the size of the
 //   game frame before and the rest at the new one, torn into bands.
+//   One at the same scale whose strips only scrolled is left paired though they lie otherwise (scrolled): each strip
+//   drawn both times near where it was kept its size, but at the edge of them all, where the game cuts a picture
+//   scrolling on or off the screen, and RT64 pairs each with the frame before's by itself. A strip cut at the screen's
+//   left or top edge is counted by the texel it meets the next at, which stays as the cut moves (strip_layout). Mario
+//   Party 3's Ridiculous Relay draws its scenery zoomed (recomp_hud_scene_zoom) as two sprites in columns 40 pixels
+//   wide, its layers scrolling each at its own speed, the first column cut at the left edge by more texels each game
+//   frame and a column gone off there drawn again at the right: every game frame laid them otherwise, so the scenery
+//   was unpaired and stepped at the game's rate while the course in front of it slid on every frame
+//   (n64hub/mario-party-3-recomp#467).
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
@@ -2434,18 +2443,6 @@ namespace {
         }
         last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
                 laid && overlapped && rescaled, std::move(now)};
-        {
-            static int pair_trace = (getenv("MP_PAIR_TRACE") != nullptr) ? 6000 : 0;
-            if (pair_trace > 0) {
-                pair_trace--;
-                fprintf(stderr, "PT key %08X n %d resc %d oth %d pal %u lay %016llX:", (uint32_t)key, (int)strips.size(),
-                        (int)rescaled, (int)otherwise, last.palette, (unsigned long long)layout);
-                for (const Strip& st : strips) {
-                    fprintf(stderr, " [%d %d,%d-%d,%d s%d t%d]", st.tile, st.xl, st.yl, st.xh, st.yh, st.s, st.t);
-                }
-                fprintf(stderr, "\n");
-            }
-        }
         if (last.palette == 0) {
             return;
         }
@@ -4740,22 +4737,7 @@ namespace {
             return false;
         }
         int count = (end - start) / 8;
-        static int trace_left = (getenv("MP_ZOOM_TRACE") != nullptr) ? 600 : 0;
-        if (trace_left > 0) {
-            trace_left--;
-            fprintf(stderr, "ZT zoom %.4f count %d\n", zoom, count);
-            for (int i = 0; i < count; i++) {
-                fprintf(stderr, "ZT  %08X %08X\n", (uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start));
-            }
-        }
         cut_to_reach(rdram, start, count);
-        if (trace_left > 0) {
-            for (int i = 0; i < count; i++) {
-                if (((uint32_t)MEM_W(i * 8, start) >> 24) == 0xF2) {
-                    fprintf(stderr, "ZT cut %d %08X %08X\n", i, (uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start));
-                }
-            }
-        }
         // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
         // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
         int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
