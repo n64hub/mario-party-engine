@@ -193,6 +193,13 @@
 // and the frames between drew them halfway, two faces at once. The parts of Mario Party 1's opening, menus and first
 // board turn under 60 degrees a frame but for 124 of 268,000, and those (the dice) 80 degrees or more.
 //
+// A matrix that collapses only one way, onto a plane (two of its rows still span one), still draws something: flat.
+// Flat in the frame before too, the part is interpolated, which RT64, as it can't decompose such a matrix, does
+// element by element. As Mario Party 2's Sneak 'n' Snore ends, it draws the light through each doorway in, shrinking
+// its beam's depth to 0 over 10 frames, and the flat beam stays in its doorway through the camera's moves to the
+// winner: drawn at its own matrix every frame, it stepped each game frame's move while the room around it went
+// smoothly. A part flat in one frame and not in the other is still drawn at its own matrix, as RT64 doesn't pair those.
+//
 // But a turn that far which goes on with the part's turn of the frame before is a turn: about the same axis (within 30
 // degrees, the axis as the camera sees it), the same way, where the turn before was 10 degrees or more and interpolated
 // itself, and under 135 degrees (a half turn has no one way to go). In Mario Party 3's opening, as the characters run
@@ -811,10 +818,12 @@ namespace {
     int32_t part_list_bytes = 0;
 
     // A part's matrix's axes (its first three rows, each made 1 long, or 0) and its determinant's sign (0 where it
-    // collapses what it draws).
+    // collapses what it draws). And whether it collapses only one way, onto a plane, so that it still draws something
+    // flat (the header says why that is told apart).
     struct Pose {
         float axes[3][3];
         int8_t sign;
+        bool flat;
     };
     // An ID's pose in the frame it was last drawn, and the axis it turned about since the frame before that (1 long), where
     // that turn was 10 degrees or more and interpolated, or 0. Its origin in that frame, and in the frame it was drawn
@@ -858,6 +867,8 @@ namespace {
     // 4 (1 - cos(0.25 degrees)): the sum of a pose's axes' squared differences from one turned a quarter of a degree
     // from it.
     constexpr float TURNING = 3.81e-5f;
+    // The least squared sine of the angle between two of a matrix's rows for them to span a plane: about 0.06 degrees.
+    constexpr float FLAT_SPAN = 1e-6f;
     std::unordered_map<uint32_t, Seen> seen;
     int32_t seen_frame = 0;
     // Each model's last frame drawn in (its ID's bits from MODEL_SHIFT up), and whether it was drawn in the frame before
@@ -1198,6 +1209,16 @@ namespace {
                     m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         Pose result;
         result.sign = (det > 0.0f) ? 1 : ((det < 0.0f) ? -1 : 0);
+        // Flat: two of its rows still span a plane (their cross product isn't 0, against their lengths).
+        result.flat = false;
+        for (int a = 0; (result.sign == 0) && !result.flat && (a < 3); a++) {
+            const float* u = m[a];
+            const float* v = m[(a + 1) % 3];
+            float cross[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+            float spanned = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+            float lengths = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            result.flat = spanned > (FLAT_SPAN * lengths);
+        }
         for (int r = 0; r < 3; r++) {
             float length = std::sqrt(m[r][0] * m[r][0] + m[r][1] * m[r][1] + m[r][2] * m[r][2]);
             for (int c = 0; c < 3; c++) {
@@ -2033,7 +2054,9 @@ namespace {
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
         seen[id] = next;
-        return same && (now.sign != 0);
+        // A part that collapses what it draws isn't interpolated (nothing is drawn), unless it is flat and was flat in
+        // the frame before, or is new (the header says why).
+        return same && ((now.sign != 0) || (now.flat && ((it == seen.end()) || it->second.pose.flat)));
     }
 }
 
