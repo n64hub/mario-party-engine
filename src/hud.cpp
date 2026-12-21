@@ -3826,7 +3826,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // the bubbles stopped at 4:3's edges, black past them (MP3 #380). A sprite that grows past the screen as it comes
     // in stays short of its height: the board title card, 120 rows, is 192 at its 1.6 overshoot.
     bool fill = (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
-    bool enlarged = !picture_4x3 && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
+    bool enlarged = !mp_display_list::picture_is_4x3() && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
@@ -3837,7 +3837,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_box = false;
     bool box_picture = sprite_boxed && (box_left < SCREEN_W) && (box_right > 0.0f) &&
                        ((box_left <= 0.0f) || (box_right >= SCREEN_W));
-    sprite_picture = ((width >= screen_wide) && !enlarged) || box_picture || ((width == HALF) && (height >= SCREEN_H));
+    sprite_picture = (((width >= screen_wide) || box_picture) && !enlarged) || ((width == HALF) && (height >= SCREEN_H));
     sprite_front = false;
     sprite_sides = false;
     picture_tint = 0;
@@ -4033,7 +4033,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // in from the screen's top-left corner, past its left edge, into the player. Only one that reaches past 4:3's
         // edges: one inside them is drawn the same either way. Where it is: from mp_hud_sprite_at, or the x
         // mp_hud_sprite_reach is given (a game whose hook doesn't say how wide has every one reach).
-        if (!picture_4x3 && (panel < 0) && (with_bar == OnBar::Off)) {
+        if (!mp_display_list::picture_is_4x3() && (panel < 0) && (with_bar == OnBar::Off)) {
             if (sprite_boxed) {
                 if ((box_left < 0.0f) || (box_right > SCREEN_W)) {
                     reach_start(rdram, gfx);
@@ -4381,7 +4381,7 @@ namespace {
     // ul_offset to lr_offset (quarter pixels).
     void side(std::vector<Command>& out, const Command* rect, int32_t x, int32_t ul_offset, int32_t lr_offset) {
         GfxCommand align[2];
-        gEXSetRectAlign(align, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, ul_offset, 0, lr_offset, 0);
+        gEXSetRectAlign(align, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ul_offset, 0, lr_offset, 0);
         add(out, align, 2);
         int32_t ulx = (rect[0].w1 >> 12) & 0xFFF;
         int32_t s = (int16_t)(rect[1].w1 >> 16);
@@ -4439,9 +4439,9 @@ namespace {
             // Drawn from 0 to 1, so from the centre less the window's reach to 4:3's left edge. RT64 places that
             // rectangle's right edge from the centre by its offset alone, not its own 1 more: with -HALF - 1 a column
             // of the window's pixels (a game pixel's) was left black at 4:3's left edge.
-            side(out, rect, FIRST_COLUMN, (-FRONT_WIDE - HALF) * 4, -HALF * 4);
+            side(out, rect, FIRST_COLUMN, -FRONT_WIDE * 4, -4);
             // And from 4:3's right edge to the centre plus the window's reach.
-            side(out, rect, LAST_COLUMN, HALF * 4, (FRONT_WIDE + HALF - 1) * 4);
+            side(out, rect, LAST_COLUMN, QUARTER_W, (SCREEN_W + FRONT_WIDE - 1) * 4);
             GfxCommand close[3];
             gEXSetRectAlign(&close[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
             gEXPopScissor(&close[2]);
