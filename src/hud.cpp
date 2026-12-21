@@ -138,6 +138,15 @@
 //   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
 //   8-bit colour indices in 15 strips of 8 rows) were drawn in the frames between with some strips at the size of the
 //   game frame before and the rest at the new one, torn into bands.
+//   One at the same scale whose strips only scrolled is left paired though they lie otherwise (scrolled): each strip
+//   drawn both times near where it was kept its size, but at the edge of them all, where the game cuts a picture
+//   scrolling on or off the screen, and RT64 pairs each with the frame before's by itself. A strip cut at the screen's
+//   left or top edge is counted by the texel it meets the next at, which stays as the cut moves (strip_layout). Mario
+//   Party 3's Ridiculous Relay draws its scenery zoomed (recomp_hud_scene_zoom) as two sprites in columns 40 pixels
+//   wide, its layers scrolling each at its own speed, the first column cut at the left edge by more texels each game
+//   frame and a column gone off there drawn again at the right: every game frame laid them otherwise, so the scenery
+//   was unpaired and stepped at the game's rate while the course in front of it slid on every frame
+//   (n64hub/mario-party-3-recomp#467).
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
@@ -500,7 +509,24 @@
 //   (mp_hud_sprite_behind; Speed Hockey's walls inside its rink), one sprite by its patch (recomp_hud_sprite_zoom), and
 //   what a function draws in its own code by mp_hud_zoomed_picture_start and mp_hud_zoomed_picture_end (below), which
 //   zoom it by the scene's zoom while there is one (Hammer Slammer's items in their painted frames, Give Me a Brake!'s
-//   desert, Archer-ival's wall).
+//   desert, Archer-ival's wall). A sprite half the screen wide and as tall as it is a piece of the picture too, unless
+//   it is of one colour (a window's tint): Mario Party 3's Eatsa Pizza draws its pizza as two such halves on a plate
+//   the screen's size, and left to the sprite's own widening a 32:9 window stretched each to its side while the plate
+//   was zoomed. One drawn in triangles, which have no texture rectangles to zoom, is zoomed by the game itself where
+//   its hook calls mp_hud_sprite_zoom_fields with its place and scales (Log Jam's hills and grass). A picture a
+//   function draws from a viewport (mp_hud_view_picture_start) or in strips that fill the screen
+//   (mp_hud_wide_strips_picture_start) is zoomed with the scene at mp_hud_view_picture_end and not moved, tiled or
+//   stretched: Winner's Wheel's star behind the wheel, grown past the screen, was stretched over a 32:9 window three
+//   times as wide as high, and Three Door Monty's wall, stretched, was twice as wide as the zoomed players before it.
+//   A zoomed picture's tiles are each cut (SetTileSize) to the last row and column the game's rectangles drawn from
+//   it reach where no other rectangle of the picture (by its texture image) starts inside that edge to go on from it
+//   (cut_past_edges). Zoomed, a rectangle's lines and columns no longer fall a texel a pixel, and RT64 filters its
+//   last line and column with the row and column past them, which the game loads and never shows: the next strip's
+//   first where one goes on from it, but past the picture's edge whatever its load took from beyond the picture. Mario
+//   Party 3's Three Door Monty loads the last strip of its sky and roofs, a picture 51 rows tall, from row 47 to 51 and
+//   draws rows 47 to 50 over the top of the wall: zoomed 1.16 times in a 16:9 window, row 51, other bytes past the
+//   picture, was filtered into its last line, a speckled black, red, green and blue line across the tops of the
+//   doorways and both banners (n64hub/mario-party-3-recomp#468). A tile that wraps or mirrors is left as it is.
 // - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
 //   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
 //   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
@@ -514,6 +540,17 @@
 //   3D is the game's to zoom about the same line (its camera's viewport). Mario Party 2's Balloon Burst draws each
 //   pair's pressure gauges on lines 200 to 222, below its platforms, and zoomed 1.34 times about the middle in a 16:9
 //   window the lines from 210 were cut, the gauges' lower halves with them (#349 in that game).
+// - recomp_hud_scene_pieces, from a game's patch as a scene starts, says whether its scene zoomed whole
+//   (recomp_hud_scene_zoom) is drawn in pieces of the screen, each under a scissor of the game's own, that are zoomed
+//   each about a line of its own (piece_centre, below: its middle while it is half the screen or less, its top once it
+//   is the whole screen): each texture rectangle drawn under a scissor of the game's is zoomed about that line of the
+//   scissor's rows (zoom_to_sides, below), and kept to those rows, out to the window's sides. The game's 3D is the
+//   game's to zoom so too (each piece's camera about the same line). Mario Party 3's Picking Panic draws its teams'
+//   halves so, and zoomed 1.33 times about the line between them in a 16:9 window, the upper half lost its canopy's
+//   top and the lower its flowers and basket, each half's 2D spilling over the other's; the winners' half, grown to
+//   the whole screen, lost the top of their victory jump (n64hub/mario-party-3-recomp#477). The sprites outside the
+//   zoom a game hands to mp_hud_sprite_piece_float move down with a grown piece, so they stay on it.
+//   recomp_hud_scene_centre's line is not used while it is on; it is off till a game says otherwise.
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -952,6 +989,15 @@ namespace {
     // The line of the 4:3 screen a scene zoomed whole is zoomed about, in quarter pixels (recomp_hud_scene_centre): the
     // screen's middle unless a game's patch says another.
     int32_t scene_centre = SCREEN_H * 2;
+    // Whether a scene zoomed whole is zoomed in pieces, each about the middle of its scissor's rows
+    // (recomp_hud_scene_pieces).
+    bool scene_pieces = false;
+    // In a scene zoomed in pieces, the quarter pixels its sprites outside the zoom are drawn lower than the game puts
+    // them (piece_shift, from the tallest piece of the last span zoomed), and the y of the one drawn lower, a float, and
+    // its word as the game had it, put back at its end (mp_hud_sprite_piece_float).
+    int32_t piece_shift_now = 0;
+    gpr piece_y_field = 0;
+    uint32_t piece_y_kept = 0;
     // From recomp_hud_scene_sides: whether the pattern's copies alternate mirrored, the first row of a floor under it
     // (0 for none), the address of the floor's table of rows, and that of the lists its pieces are drawn in, and the
     // one of those lists drawn in last.
@@ -964,6 +1010,11 @@ namespace {
     bool sprite_behind = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
+    // A zoomed sprite drawn in triangles, zoomed in its own fields (mp_hud_sprite_zoom_fields): the address of its x,
+    // and its x, y and scales as the game had them, put back at its end. 0 for none.
+    gpr sprite_fields = 0;
+    gpr sprite_fields_scale = 0;
+    uint32_t sprite_fields_kept[4] = {};
     // Whether mp_hud_sprite_unpair_moved marked the next sprite mp_hud_sprite_start starts, and whether it marked the
     // one being drawn, for mp_hud_sprite_end.
     bool sprite_unpair_moved = false;
@@ -1375,6 +1426,23 @@ namespace {
         uint32_t word;
         std::memcpy(&word, &value, sizeof(word));
         return word;
+    }
+
+    // A sprite zoomed in its own fields (mp_hud_sprite_zoom_fields) has them put back as the game had them: at its end,
+    // and at the next sprite's start in case the game dropped it before its end.
+    void put_back_fields(uint8_t* rdram) {
+        if (piece_y_field != 0) {
+            MEM_W(0, piece_y_field) = (int32_t)piece_y_kept;
+            piece_y_field = 0;
+        }
+        if (sprite_fields == 0) {
+            return;
+        }
+        const gpr places[4] = {sprite_fields, sprite_fields + 4, sprite_fields_scale, sprite_fields_scale + 4};
+        for (int i = 0; i < 4; i++) {
+            MEM_W(0, places[i]) = (int32_t)sprite_fields_kept[i];
+        }
+        sprite_fields = 0;
     }
 
     // How a sprite is drawn with the bar: as a Piece of it (drawn from one of its pieces' pictures), Over it (drawn with
@@ -1836,11 +1904,21 @@ namespace {
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
     // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
     // growing or shrinking (each strip a line under the next, with no joins).
+    // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
+    // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
+    // where that corner is and its edges (quarter pixels).
+    struct Laid {
+        uint32_t image;
+        int32_t tile, s, t, joined;
+        int32_t x, y, xl, yl, xh, yh;
+    };
+
     struct Scaled {
         int32_t dsdx, dtdy;
         uint32_t palette;
         uint64_t placed, layout;
         bool grown = false;
+        std::vector<Laid> lying;
     };
 
     // By the sprite's address.
@@ -1868,6 +1946,9 @@ namespace {
     constexpr int32_t TEXEL = 32;
     // One texel a pixel in s5.10, a texture rectangle's steps' format.
     constexpr int32_t STEP_ONE = 1 << 10;
+    // The farthest a strip moves from one frame to the next that scrolled() takes for a scroll, in quarter pixels:
+    // 32 pixels, past any scene's scrolling speed, short of a frame's width that one wrapping around jumps.
+    constexpr int32_t SCROLL_REACH = 32 * 4;
 
     // A texture rectangle of a sprite's (three commands, gSPTextureRectangle): where it is (in quarter pixels), its
     // texture coordinates (s10.5) and steps (s5.10), and what it is drawn from: the texture image, the load tile's
@@ -2248,14 +2329,23 @@ namespace {
     // nothing and RT64 keeps no rect of it, so it isn't counted: Mario Party 3's text window in its story's opening, 4
     // strips as it grows, the last no rows tall until a game frame gives it one, kept its 4 then, and its first 3,
     // still paired with the frame before's, were drawn between the two sizes over the new one at its full width.
+    // A strip at the screen's left edge (x 0) counts the texel at its right edge instead, and one at its top (y 0) the
+    // texel at its bottom: the game cuts a picture scrolling off the screen there, and the strip it cuts starts at
+    // another texel each game frame while it still meets the next strip at the same one. Mario Party 3's Ridiculous
+    // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
+    // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
+    // (n64hub/mario-party-3-recomp#467).
     uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
                 continue;
             }
+            const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            for (int32_t v : {strips[k].tile, strips[k].s / TEXEL, strips[k].t / TEXEL, joined}) {
+            int32_t s = (strip.xl == 0) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
+            int32_t t = (strip.yl == 0) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
+            for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
             }
         }
@@ -2277,6 +2367,76 @@ namespace {
         return hash;
     }
 
+    // A sprite's strips as scrolled() compares them (joins as strip_layout takes them), each with area.
+    std::vector<Laid> lying(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+        std::vector<Laid> out;
+        for (size_t k = 0; k < strips.size(); k++) {
+            const Strip& strip = strips[k];
+            if ((strip.xh <= strip.xl) || (strip.yh <= strip.yl)) {
+                continue;
+            }
+            Laid l{strip.image.w1, strip.tile, strip.s, strip.t, (k < joins.size()) && (joins[k] != 0),
+                   strip.xl, strip.yl, strip.xl, strip.yl, strip.xh, strip.yh};
+            if (strip.xl == 0) {
+                l.s += (strip.xh - strip.xl) * strip.dsdx / 128;
+                l.x = strip.xh;
+            }
+            if (strip.yl == 0) {
+                l.t += (strip.yh - strip.yl) * strip.dtdy / 128;
+                l.y = strip.yh;
+            }
+            l.s /= TEXEL;
+            l.t /= TEXEL;
+            out.push_back(l);
+        }
+        return out;
+    }
+
+    // Whether a sprite's strips, drawn at the same scale as the last time (was), only scrolled since (now): each strip
+    // drawn both times near where it was (the same picture, tile, corner texel and join, no more than SCROLL_REACH
+    // away) kept its size there, but for a side at the edge of all its strips drew either time (where the game cuts a
+    // picture scrolling on or off the screen), and one did. Each strip may move its own way (a picture's layers
+    // scroll at their own speeds), and strips that came or went are left out, as is one drawn the same only far off
+    // (a scene that wraps around draws a column gone off at one side again at the other): RT64 pairs each with the
+    // frame before's by itself. So Ridiculous Relay's scenery stays paired (strip_layout).
+    bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
+        if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
+            return false;
+        }
+        int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
+        for (const std::vector<Laid>* strips : {&was, &now}) {
+            for (const Laid& l : *strips) {
+                left = std::min(left, l.xl);
+                top = std::min(top, l.yl);
+                right = std::max(right, l.xh);
+                bottom = std::max(bottom, l.yh);
+            }
+        }
+        bool any = false;
+        for (const Laid& n : now) {
+            bool near = false, kept = false;
+            for (const Laid& w : was) {
+                if ((n.image != w.image) || (n.tile != w.tile) || (n.s != w.s) || (n.t != w.t) ||
+                    (n.joined != w.joined) || (std::abs(n.x - w.x) > SCROLL_REACH) ||
+                    (std::abs(n.y - w.y) > SCROLL_REACH)) {
+                    continue;
+                }
+                near = true;
+                bool edge_x = (n.xl == left) || (w.xl == left) || (n.xh == right) || (w.xh == right);
+                bool edge_y = (n.yl == top) || (w.yl == top) || (n.yh == bottom) || (w.yh == bottom);
+                if (((n.xh - n.xl == w.xh - w.xl) || edge_x) && ((n.yh - n.yl == w.yh - w.yl) || edge_y)) {
+                    kept = true;
+                    break;
+                }
+            }
+            if (near && !kept) {
+                return false;
+            }
+            any = any || kept;
+        }
+        return any;
+    }
+
     // A sprite drawn in more than one strip (key the sprite) with its strips laid otherwise than the last time it was
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
     // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
@@ -2288,20 +2448,23 @@ namespace {
     // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
     // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
-    // strips lie: see the header. Nor is one kept, whose joins join_strips found to lie as the last time and draws over
-    // its strips laid whole (layout says how they lie without them, for the next time): see the header.
+    // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
+    // strip_layout's). Nor is one kept, whose joins join_strips found to lie as the last time and draws over its strips
+    // laid whole (layout and joins say how they lie without them, for the next time): see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
-                         uint64_t layout = 0, bool turned = false, bool overlapped = false, bool kept = false) {
+                         uint64_t layout = 0, bool turned = false, bool overlapped = false,
+                         const std::vector<int32_t>* joins = nullptr, bool kept = false) {
         if ((key == 0) || (strips.size() < 2) || (nudges.find(key) != nudges.end())) {
             return;
         }
         uint64_t place = placed ? placement(strips) : (laid ? placement(strips, true) : 0);
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
+        std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, 0, place, layout};
+            scaled[key] = {dsdx, dtdy, 0, place, layout, false, now};
             return;
         }
         Scaled& last = found->second;
@@ -2314,9 +2477,11 @@ namespace {
         } else if (laid && overlapped && last.grown) {
             otherwise = false;
         } else {
-            otherwise = !kept && (last.layout != layout);
+            otherwise = !kept && (last.layout != layout) &&
+                        (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout, laid && overlapped && rescaled};
+        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
+                laid && overlapped && rescaled, std::move(now)};
         if (last.palette == 0) {
             return;
         }
@@ -2571,7 +2736,13 @@ namespace {
                     uncut_left(rdram, start, commands, strips);
                 }
             }
-            unpair_rescaled(rdram, key, start, commands, strips, false, laid, layout, turned, overlapped, over);
+            if (over) {
+                std::vector<int32_t> whole(strips.size(), 0);
+                unpair_rescaled(rdram, key, start, commands, strips, false, laid, layout, turned, overlapped, &whole,
+                                true);
+            } else {
+                unpair_rescaled(rdram, key, start, commands, strips, false, laid, layout, turned, overlapped, &joins);
+            }
         }
         // In an overlapped picture each strip with no join under it goes on a line under the next strip (no further
         // than that one's height), drawn over it: as a picture moves or grows by part of a line, the game rounds each
@@ -3467,6 +3638,45 @@ extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
     scene_centre = ((line > 0) && (line < SCREEN_H)) ? line * 4 : SCREEN_H * 2;
 }
 
+// recomp_hud_scene_pieces(on), a native the patches call, its int in a0 (0 for off): see the header.
+extern "C" void recomp_hud_scene_pieces(uint8_t* rdram, recomp_context* ctx) {
+    scene_pieces = ((int32_t)ctx->r4 != 0);
+    piece_shift_now = 0;
+}
+
+// The line a piece of a scene zoomed in pieces, rows top to bottom in quarter pixels, is zoomed about: its middle while
+// it is half the screen or less, its top once it is the whole screen, and between them as it grows, so the piece of the
+// team that won, grown over the other's to the whole screen, keeps 4:3's top: Picking Panic's winners jump that high
+// (n64hub/mario-party-3-recomp#477). The game's patch zooms its cameras' pieces about the same line.
+static int32_t piece_centre(int32_t top, int32_t bottom) {
+    int32_t height = bottom - top;
+    int32_t past = std::clamp(SCREEN_H * 4 - height, 0, SCREEN_H * 2);
+    return top + (height * past) / (SCREEN_H * 4);
+}
+
+// How many quarter pixels lower than the game puts them the sprites outside a scene's zoom are drawn when the tallest
+// piece of the scene, zoomed by zoom, has rows top to bottom (quarter pixels): none while it is half the screen or less,
+// and as it grows to the whole screen, up to as far as that piece's zoom moves its picture from where a zoom about the
+// screen's middle has it. Picking Panic's winners' names and WON!, drawn over the winners' piece grown to the whole
+// screen, stay where 4:3 has them on the winners, who are 40 rows lower than about the middle (piece_centre).
+static int32_t piece_shift(int32_t top, int32_t bottom, float zoom) {
+    int32_t grown = std::clamp(bottom - top - SCREEN_H * 2, 0, SCREEN_H * 2);
+    float moved = (float)(SCREEN_H * 2 - piece_centre(top, bottom)) * (zoom - 1.0f);
+    return (int32_t)std::lround(moved * (float)grown / (float)(SCREEN_H * 2));
+}
+
+// mp_hud_sprite_piece_float(y): the sprite mp_hud_sprite_start began, its y a float at y, is drawn piece_shift's
+// quarter pixels lower in a scene zoomed in pieces (recomp_hud_scene_pieces) if it is outside the zoom (neither zoomed
+// nor a picture), its y put back at its end. After mp_hud_sprite_start.
+extern "C" void mp_hud_sprite_piece_float(uint8_t* rdram, gpr y) {
+    if (!scene_pieces || (piece_shift_now == 0) || (sprite_zoom > 1.0f) || sprite_picture || (piece_y_field != 0)) {
+        return;
+    }
+    piece_y_field = y;
+    piece_y_kept = (uint32_t)MEM_W(0, y);
+    MEM_W(0, y) = (int32_t)float_word(word_float(piece_y_kept) + (float)piece_shift_now / 4.0f);
+}
+
 extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
@@ -3558,6 +3768,7 @@ static bool reaches_past_4x3(float x, float width) {
 }
 
 extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
+    put_back_fields(rdram);
     sprite_start = (int32_t)MEM_W(0, gfx);
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
@@ -3641,7 +3852,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // it.
     bool behind = sprite_behind;
     sprite_behind = false;
-    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind)) {
+    // One half the screen wide and as tall as it is a piece of a zoomed scene's picture, unless it is of one colour (a
+    // window's tint): see the header.
+    bool scene_piece = (scene_zoom() > 1.0f) && (width == HALF) && (height >= SCREEN_H) &&
+                       !((texels != 0) && one_colour(rdram, texels, texel_bytes));
+    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind || scene_piece)) {
         sprite_zoom = scene_zoom();
     }
     if (sprite_zoom > 1.0f) {
@@ -4035,6 +4250,31 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
     reach_align(rdram, gfx);
 }
 
+// mp_hud_sprite_zoom_fields(at, scale, rects): the sprite mp_hud_sprite_start began, zoomed (with the scene, or by
+// recomp_hud_sprite_zoom), has its x and y as floats at at and at + 4 and its scales across and down at scale and
+// scale + 4, and is drawn as texture rectangles (rects, not 0) or not. One drawn in triangles has no rectangles for
+// zoom_to_sides to zoom at its end: its x and y are moved from the point it is zoomed about as many times as far, and
+// its scales made as many times larger, so the game draws it zoomed, and they are put back at its end
+// (mp_hud_sprite_end). Log Jam's hills and grass, pictures the screen's width under its zoomed sky, stood at 4:3's
+// size, the window black past them. After mp_hud_sprite_reach_float, which leaves a zoomed sprite as it is.
+extern "C" void mp_hud_sprite_zoom_fields(uint8_t* rdram, gpr at, gpr scale, int32_t rects) {
+    if ((sprite_zoom <= 1.0f) || (rects != 0)) {
+        return;
+    }
+    const gpr places[4] = {at, at + 4, scale, scale + 4};
+    // About the line the scene is zoomed about if it is zoomed as much as the scene (zoom_to_sides), else the middle.
+    const float centre_y = (std::fabs(sprite_zoom - scene_zoom()) < 0.001f) ? (float)scene_centre / 4.0f : SCREEN_H / 2.0f;
+    const float centre[2] = {(float)HALF, centre_y};
+    for (int i = 0; i < 4; i++) {
+        sprite_fields_kept[i] = (uint32_t)MEM_W(0, places[i]);
+        float value = word_float(sprite_fields_kept[i]);
+        value = (i < 2) ? (centre[i] + (value - centre[i]) * sprite_zoom) : (value * sprite_zoom);
+        MEM_W(0, places[i]) = (int32_t)float_word(value);
+    }
+    sprite_fields = at;
+    sprite_fields_scale = scale;
+}
+
 // mp_hud_sprite_lift_float(gfx, y, height, rects): the sprite mp_hud_sprite_start began has its y, its centre, as a
 // float at y, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header. After
 // mp_hud_sprite_reach_float, whose x it keeps.
@@ -4280,6 +4520,127 @@ namespace {
         return true;
     }
 
+    // A texel in texture coordinates, of 1/4096ths (s's or t's 1/32 times a column's or line's 1/4 times dsdx's or
+    // dtdy's 1/1024), rounded down.
+    int64_t texel_of(int64_t coord) {
+        return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
+    }
+
+    // The commands of a picture zoom_to_sides zooms, each tile sized (SetTileSize) past the last row or column the
+    // game's texture rectangles drawn from it reach (from t by dtdy to each one's bottom edge, from s by dsdx to its
+    // right edge) cut to it, where no other rectangle of the same picture (by its texture image, as one_image reads it)
+    // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as
+    // it is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel.
+    void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
+                        const std::vector<bool>& is_rect) {
+        int count = (int)commands.size();
+        std::vector<Command> read = commands;
+        one_image(read);
+        // Each tile's last SetTileSize (its command's index, -1 for none or a LoadTile's), whether it clamps in s and in
+        // t (a clamp bit or no mask), the texture image each rectangle's tile was loaded from, and each SetTileSize's
+        // tile; for each SetTileSize the last column and row its rectangles reach: INT64_MIN for none drawn yet,
+        // INT64_MAX for one that can't be cut.
+        int size_at[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        bool clamps[8][2] = {};
+        uint32_t image = 0, loaded = 0;
+        std::vector<uint32_t> image_of(count, 0);
+        std::vector<int> size_of(count, -1);
+        std::unordered_map<int, std::array<int64_t, 2>> reach;
+        for (int i = 0; i < count; i++) {
+            uint32_t w0 = read[i].w0, w1 = read[i].w1;
+            if (is_rect[i]) {
+                image_of[i] = loaded;
+                size_of[i] = size_at[rects[i].tile];
+                i += 2;
+                continue;
+            }
+            switch (w0 >> 24) {
+                case 0xF5: {
+                    uint32_t tile = (w1 >> 24) & 7;
+                    clamps[tile][0] = (((w1 >> 8) & 2) != 0) || (((w1 >> 4) & 0xF) == 0);
+                    clamps[tile][1] = (((w1 >> 18) & 2) != 0) || (((w1 >> 14) & 0xF) == 0);
+                    break;
+                }
+                case 0xFD:
+                    image = w1;
+                    break;
+                case 0xF3:
+                    loaded = image;
+                    break;
+                case 0xF4:
+                    loaded = image;
+                    size_at[(w1 >> 24) & 7] = -1;
+                    break;
+                case 0xF2:
+                    size_at[(w1 >> 24) & 7] = i;
+                    reach[i] = {INT64_MIN, INT64_MIN};
+                    break;
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            if (!is_rect[i] || (size_of[i] < 0)) {
+                continue;
+            }
+            const TextureRect& r = rects[i];
+            std::array<int64_t, 2>& last = reach[size_of[i]];
+            // Each axis (s across, t down): the rectangle's first and far edge (quarter pixels), its first texel's
+            // coordinate (10.5) and its step a pixel (5.10), and the edges of the other axis, which another rectangle
+            // going on from this one overlaps. One ending a pixel short of the screen's right edge reaches it zoomed,
+            // its texture stepped on into that pixel (zoom_to_sides), so it reaches that pixel's texel too.
+            const int64_t first[2] = {r.ulx, r.uly};
+            const int64_t edge[2] = {(r.lrx == (SCREEN_W - 1) * 4) ? SCREEN_W * 4 : r.lrx, r.lry};
+            const int64_t coord[2] = {r.s, r.t}, step[2] = {r.dsdx, r.dtdy};
+            if ((edge[0] <= first[0]) || (edge[1] <= first[1])) {
+                continue;
+            }
+            for (int axis = 0; axis < 2; axis++) {
+                if (last[axis] == INT64_MAX) {
+                    continue;
+                }
+                bool met = false;
+                for (int j = 0; !met && (j < count); j++) {
+                    if (!is_rect[j] || (j == i) || (image_of[j] != image_of[i])) {
+                        continue;
+                    }
+                    const TextureRect& q = rects[j];
+                    const int64_t q_first[2] = {q.ulx, q.uly}, q_edge[2] = {q.lrx, q.lry};
+                    met = (q_first[axis] > first[axis]) && (q_first[axis] <= edge[axis]) &&
+                          (q_first[1 - axis] < edge[1 - axis]) && (q_edge[1 - axis] > first[1 - axis]);
+                }
+                if (met || !clamps[r.tile][axis] || (step[axis] <= 0) || (r.past != 0)) {
+                    last[axis] = INT64_MAX;
+                    continue;
+                }
+                // The texels from the first coordinate to where the far edge reaches, its last the one that edge is
+                // in (or the one before, where it falls on a texel's start). A rectangle drawn smaller than its texels
+                // (a step of more than a texel a pixel) reaches on the console only the texel its last pixel samples,
+                // a pixel short of its far edge.
+                int64_t far = coord[axis] * 128 + (edge[axis] - first[axis]) * step[axis];
+                if ((step[axis] > 1024) && (edge[axis] - first[axis] > 4)) {
+                    far = coord[axis] * 128 + (edge[axis] - first[axis] - 4) * step[axis] + 1;
+                }
+                int64_t texel = (far > coord[axis] * 128) ? texel_of(far - 1) : texel_of(coord[axis] * 128);
+                last[axis] = std::max(last[axis], texel);
+            }
+        }
+        for (const auto& [at, last] : reach) {
+            uint32_t w0 = commands[at].w0, w1 = commands[at].w1;
+            // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2), and where each
+            // last one is in its word.
+            const int64_t tile_first[2] = {((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2};
+            const int64_t tile_last[2] = {((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2};
+            const int shift[2] = {12, 0};
+            for (int axis = 0; axis < 2; axis++) {
+                if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                    (last[axis] < tile_first[axis]) || (((w1 >> shift[axis]) & 3) != 0)) {
+                    continue;
+                }
+                w1 = (w1 & ~(0xFFFu << shift[axis])) | ((uint32_t)(last[axis] << 2) << shift[axis]);
+            }
+            commands[at].w1 = w1;
+        }
+    }
+
     // A place on the screen in quarter pixels, from centre (a quarter pixel's), zoomed about it by zoom.
     int32_t zoomed(int32_t at, int32_t centre, float zoom) {
         return (int32_t)std::lround(centre + (at - centre) * zoom);
@@ -4445,8 +4806,12 @@ namespace {
         }
         int count = (end - start) / 8;
         // Zoomed as much as the scene is, it is the scene's picture or a piece of it, zoomed about the line the scene
-        // is (recomp_hud_scene_centre); any other zoom about the screen's middle.
-        int32_t centre_y = (std::fabs(zoom - scene_zoom()) < 0.001f) ? scene_centre : SCREEN_H * 2;
+        // is (recomp_hud_scene_centre); any other zoom about the screen's middle. A scene zoomed in pieces
+        // (recomp_hud_scene_pieces) has each rectangle under a scissor of the game's zoomed about the middle of its
+        // rows instead (below).
+        bool scene_picture = (std::fabs(zoom - scene_zoom()) < 0.001f);
+        bool pieces = scene_picture && scene_pieces;
+        int32_t centre_y = scene_picture ? scene_centre : SCREEN_H * 2;
         std::vector<Command> commands(count);
         for (int i = 0; i < count; i++) {
             commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
@@ -4479,10 +4844,30 @@ namespace {
                 i += 2;
             }
         }
+        cut_past_edges(commands, rects, is_rect);
+        // The tallest piece under a scissor of the game's, for piece_shift.
+        int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
             if (!is_rect[i]) {
                 out.push_back(commands[i]);
-                if (((commands[i].w0 >> 24) == G_DL) || ((commands[i].w0 >> 24) == G_SETSCISSOR)) {
+                uint32_t op = commands[i].w0 >> 24;
+                // In a scene zoomed in pieces, a scissor of the game's names the piece the rectangles after it are
+                // drawn in: they are zoomed about the middle of its rows (10.2, as the quarter pixels here are), and
+                // the scissor out to the window's sides keeps those rows, so a piece's zoomed picture stays out of the
+                // pieces beside it.
+                if (pieces && (op == G_SETSCISSOR)) {
+                    int32_t top = (int32_t)(commands[i].w0 & 0xFFF), bottom = (int32_t)(commands[i].w1 & 0xFFF);
+                    if (bottom > top) {
+                        if (bottom - top > tallest_bottom - tallest_top) {
+                            tallest_top = top;
+                            tallest_bottom = bottom;
+                        }
+                        centre_y = piece_centre(top, bottom);
+                        gEXSetScissor(&open[2], NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER,
+                                      -FRONT_WIDE - HALF, top / 4, FRONT_WIDE + HALF, (bottom + 3) / 4);
+                    }
+                }
+                if ((op == G_DL) || (op == G_SETSCISSOR)) {
                     add(out, &open[2], 2);
                 }
                 continue;
@@ -4619,6 +5004,9 @@ namespace {
                 floor_pieces(rdram, out, r, zoom, centre_y, half, floor_top, floor_list, floor_used);
             }
         }
+        if (pieces && (tallest_bottom > tallest_top)) {
+            piece_shift_now = piece_shift(tallest_top, tallest_bottom, zoom);
+        }
         if (!zoomed_any) {
             return false;
         }
@@ -4734,6 +5122,8 @@ namespace {
     gpr front_start = 0;
     // Where the picture mp_hud_zoomed_picture_start started is in the display list, 0 for none.
     gpr zoomed_start = 0;
+    // Whether a scene mp_hud_uncut_start started is drawn inside that picture (see mp_hud_zoomed_picture_end).
+    bool zoomed_uncut = false;
     // Where the scene mp_hud_rescaled_end last looked at started in the display list (0 for none), and whether it was
     // rescaled there, its tiles turned the other way: a zoomed picture drawn from there (mp_hud_zoomed_picture_end) is
     // that scene.
@@ -4846,6 +5236,7 @@ namespace {
 extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
     bool zoomed = (scene_zoom() > 1.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
     zoomed_start = zoomed ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
+    zoomed_uncut = false;
 }
 
 extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
@@ -4863,10 +5254,22 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // frames between the game's and those it didn't at the new one, a black line between them down the left and along
     // the top (n64hub/mario-party-3-recomp#412). In the frames it was not rescaled in, its strips unpair it as any
     // other's do where they lie otherwise: left paired there too, a line ran down its left wall in a frame between.
+    // A picture drawn uncut inside it (mp_hud_uncut_start after this one's start) is only zoomed: the uncut scene pairs
+    // each of its rectangles with its own of the frame before, a split screen's pieces each with its own, and joining
+    // it unpaired it whole (unpair_rescaled) in every game frame its strips' texels moved, as they do while it scrolls.
+    // Mario Party 3's Vine With Me, zoomed to 1.55: its jungle, vines and the band between its halves were drawn at
+    // the game's frame rate while it scrolled, between its 3D drawn smoothly, and that turn of its tiles turned the
+    // lower half's back from mp_hud_uncut_split's, so as a player fell in a piranha plant's pit the lower half's canopy
+    // was paired with the upper's again, whole columns of it slid most of a strip's width in the frames between
+    // (n64hub/mario-party-3-recomp#472). At 4:3 it was never joined, its spanned and uncut tiles drawn as they are.
+    bool uncut_inside = zoomed_uncut;
+    zoomed_uncut = false;
     bool turned = (start != 0) && (start == rescaled_span) && rescaled_turned;
     rescaled_span = 0;
     rescaled_turned = false;
-    join_own_picture(rdram, gfx, start, false, turned);
+    if (!uncut_inside) {
+        join_own_picture(rdram, gfx, start, false, turned);
+    }
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
                   (scene > 1.0f) ? scene_pattern : 0);
@@ -5008,6 +5411,9 @@ namespace {
     // Whether mp_hud_wide_strips_picture_start's picture is stretched over the window (a picture wider than 4:3), for
     // mp_hud_view_picture_end to carry its strips on to the screen's side (picture_to_sides).
     bool strips_stretched = false;
+    // Whether mp_hud_wide_strips_picture_start's picture is in a scene zoomed whole (recomp_hud_scene_zoom), for
+    // mp_hud_view_picture_end to zoom its strips with the scene (zoom_to_sides).
+    bool strips_zoomed = false;
     // Whether the picture is mp_hud_view_picture_start's, a backdrop drawn opaque, whose strips and joins
     // mp_hud_view_picture_end overlaps (join_strips): a picture mp_hud_strips_picture_start started may be drawn in
     // front of the scene (Grab Bag's ring), where one drawn over another could show through it. (A sprite behind the
@@ -5039,6 +5445,16 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     view_tile_width = (right - left) * 4;
     view_tile_dx = 0;
     view_tile_dy = 0;
+    // In a scene zoomed whole (recomp_hud_scene_zoom), the picture is zoomed with it at mp_hud_view_picture_end
+    // (zoom_to_sides), not moved or tiled: what showed past 4:3 is outside the zoomed window. Left as RT64 draws it, a
+    // picture that grows past the screen was stretched over the window: Winner's Wheel's star behind the wheel, a
+    // ring a 32:9 window drew three times as wide as it is high.
+    if (scene_zoom() > 1.0f) {
+        view_tiled = false;
+        strips_zoomed = true;
+        view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
+        return;
+    }
     // In a 4:3 picture, the picture is kept 4:3 whether it is moved or not. RT64 stretches a rectangle that covers its
     // scissor's whole width over the window (its aspect AUTO), and a picture that fits the screen exactly covers it
     // with each strip: Bobbing Bow-loons' brick wall, its viewport moved as the opening zooms out over it, was drawn
@@ -5109,6 +5525,11 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
 // the scissor go on to the screen's right edge (picture_to_sides, scissor_to_side), or the column short of it is a
 // black line down the window's edge, and puts the game's scissor back after them.
 extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
+    if (scene_zoom() > 1.0f) {
+        mp_hud_strips_picture_start(rdram, gfx, key);
+        strips_zoomed = true;
+        return;
+    }
     GfxCommand commands[2];
     gEXEnable(&commands[0]);
     gEXSetRectAspect(&commands[1], picture_4x3 ? G_EX_ASPECT_ADJUST : G_EX_ASPECT_STRETCH);
@@ -5120,6 +5541,10 @@ extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32
 
 extern "C" void mp_hud_view_picture_end(uint8_t* rdram, gpr gfx) {
     join_strips(rdram, gfx, view_strips, strips_key, true, false, view_backdrop);
+    if (strips_zoomed) {
+        strips_zoomed = false;
+        zoom_to_sides(rdram, gfx, view_strips, scene_zoom(), scene_pattern);
+    }
     if (strips_stretched) {
         strips_stretched = false;
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -5244,6 +5669,7 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_zoom > 1.0f) {
+        put_back_fields(rdram);
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
         join_strips(rdram, gfx, sprite_start, sprite_drawn);
@@ -5254,6 +5680,8 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_drawn = 0;
         return;
     }
+    // A sprite drawn lower in a scene zoomed in pieces (mp_hud_sprite_piece_float) has its y back as the game had it.
+    put_back_fields(rdram);
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
     sprite_open_gfx = 0;
@@ -5666,6 +6094,7 @@ extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     gEXEnable(&command);
     emit(rdram, gfx, &command, 1);
     uncut[key].start = (int32_t)MEM_W(0, gfx);
+    zoomed_uncut = zoomed_uncut || (zoomed_start != 0);
 }
 
 extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {

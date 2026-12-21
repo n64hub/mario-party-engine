@@ -137,6 +137,12 @@ Config config_from_env(std::string& error);
 // need it.
 bool online_menu_on();
 
+// A save that carries a program's own files after the game's (mp_netplay::set_extra_save): the game's bytes, the
+// extra ones, their size (u32, little-endian) and 'MPXS'. split_save takes them apart again; a save without the mark
+// is the game's alone, with no extra bytes.
+std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra);
+void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra);
+
 enum class Result { Playing, Restarted, Ended };
 
 struct Stats {

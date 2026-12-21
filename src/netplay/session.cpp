@@ -2959,4 +2959,38 @@ Config config_from_env(std::string& error) {
 
 bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }
 
+// ---- a save with a program's own files after it ----
+
+namespace {
+constexpr uint8_t EXTRA_MARK[4] = {'M', 'P', 'X', 'S'};
+}
+
+std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra) {
+    std::vector<uint8_t> out = game;
+    out.insert(out.end(), extra.begin(), extra.end());
+    for (int i = 0; i < 4; i++) {
+        out.push_back(uint8_t(uint32_t(extra.size()) >> (8 * i)));
+    }
+    out.insert(out.end(), EXTRA_MARK, EXTRA_MARK + 4);
+    return out;
+}
+
+void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra) {
+    game = joined;
+    extra.clear();
+    size_t n = joined.size();
+    if (n < 8 || !std::equal(EXTRA_MARK, EXTRA_MARK + 4, joined.end() - 4)) {
+        return;
+    }
+    uint32_t size = 0;
+    for (int i = 0; i < 4; i++) {
+        size |= uint32_t(joined[n - 8 + i]) << (8 * i);
+    }
+    if (size > n - 8) {
+        return;
+    }
+    game.assign(joined.begin(), joined.end() - 8 - size);
+    extra.assign(joined.end() - 8 - size, joined.end() - 8);
+}
+
 }  // namespace netplay

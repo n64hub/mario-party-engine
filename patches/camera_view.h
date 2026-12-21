@@ -32,6 +32,15 @@ void camera_view_span_after(Gfx** gfx, Gfx* list);
 // viewport kept in the middle. The modelview is the game's own, after this. camera is the game's index of the camera.
 // widened is CAMERA_VIEW_SPLIT for a piece of a split screen widened with camera_view_split_scissor.
 void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm, Mtx* projection, s32 widened);
+// How much the scene playing has its cameras' viewports zoomed past 4:3 by the game's patch (1 for not), and the line
+// of the 4:3 screen they are zoomed about, in quarter pixels as a viewport's are: Mario Party 3's scenes zoomed to fill
+// a wide window. camera_view_projection takes the zoomed screen as the whole screen, a camera on less of it as a piece.
+// A game's patch sets it before each camera_view_projection; a game that never does has it at 1.
+void camera_view_zoom(f32 zoom, s32 centre_y);
+// The next camera_view_projection's camera starts a new shot, not drawn between the frame before's and its own: a game's
+// patch says so when it draws the camera's piece another way from the frame before (Mario Party 3's Thwomp Pull's
+// winning half, leaving the zoomed split screen).
+void camera_view_cut(void);
 // Whether a camera with this scissor is a half or a quarter of a screen split between players (an edge on the screen's
 // middle, or one on a screen's edge and the other short of the far one, as a half sliding in) that can be drawn out to
 // the window's side, while the picture is wider than 4:3. A game whose patch passes

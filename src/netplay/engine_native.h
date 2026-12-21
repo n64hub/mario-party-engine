@@ -74,6 +74,13 @@ uint32_t facts_age();
 void register_game();
 bool registered();
 
+// A program's own files that must travel with the save (a build with several games in it keeps some of its own, say:
+// docs/netplay.md, Saves over the network). The host's take() goes after the game's save (netplay::join_save; nothing
+// on a new save), and every copy, the host too, gets the host's bytes in use() before the game reads its save: empty
+// when none came. use() keeps them for the match only, never over the player's own files. Before the first frame; not a
+// Hooks member, so that a game built against an older engine's Hooks still links with this one.
+void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use);
+
 // The game check before the game has started (in the start menu's room): the program, the mods that are on for
 // mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the
 // match checks it again at connect).
