@@ -558,6 +558,13 @@
 //   the whole screen, lost the top of their victory jump (n64hub/mario-party-3-recomp#477). The sprites outside the
 //   zoom a game hands to mp_hud_sprite_piece_float move down with a grown piece, so they stay on it.
 //   recomp_hud_scene_centre's line is not used while it is on; it is off till a game says otherwise.
+// - recomp_hud_panels_kept, from a game's patch as a scene starts, says whether the players' panels in it stay at the
+//   window's sides wherever the game moves them: drawn from the window's edge as at their corners, never eased into
+//   the 4:3 middle (mp_hud_panel_at). In a scene that lines the panels up down one side and moves one along it, the
+//   move is no team row's: Mario Party 2's Last 5 Turns, zoomed to a wide window's sides, lists the four players'
+//   places down its left, then takes the one the guest picks up from its row to the top, and the panel, moved up from
+//   its corner, slid back into the 4:3 middle away from the column it left (#256 in Mario Party Trinity). It is off
+//   till a game says otherwise.
 // - recomp_hud_scene_pattern, from a game's patch as a scene starts, with how wide a pattern repeats across the sides of
 //   the picture of a scene zoomed whole (recomp_hud_scene_zoom), in pixels of the 4:3 screen (0 for none): each
 //   texture rectangle of that picture, and of a piece of it the scene zooms with it, that reaches the screen's left or
@@ -999,6 +1006,9 @@ namespace {
     // Whether a scene zoomed whole is zoomed in pieces, each about the middle of its scissor's rows
     // (recomp_hud_scene_pieces).
     bool scene_pieces = false;
+    // Whether the players' panels are kept at the window's sides wherever the game moves them
+    // (recomp_hud_panels_kept).
+    bool panels_kept = false;
     // In a scene zoomed in pieces, the quarter pixels its sprites outside the zoom are drawn lower than the game puts
     // them (piece_shift, from the tallest piece of the last span zoomed), and the y of the one drawn lower, a float, and
     // its word as the game had it, put back at its end (mp_hud_sprite_piece_float).
@@ -1183,7 +1193,7 @@ namespace {
             panel.last_x = x;
             panel.last_y = y;
         }
-        if (panel.corner != Corner::Known) {
+        if ((panel.corner != Corner::Known) || panels_kept) {
             return 0.0f;
         }
         float in = std::fmax((panel.corner_x - x) * panel.side, 0.0f);
@@ -3653,6 +3663,11 @@ extern "C" void recomp_hud_scene_centre(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void recomp_hud_scene_pieces(uint8_t* rdram, recomp_context* ctx) {
     scene_pieces = ((int32_t)ctx->r4 != 0);
     piece_shift_now = 0;
+}
+
+// recomp_hud_panels_kept(on), a native the patches call, its int in a0 (0 for off): see the header.
+extern "C" void recomp_hud_panels_kept(uint8_t* rdram, recomp_context* ctx) {
+    panels_kept = ((int32_t)ctx->r4 != 0);
 }
 
 // The line a piece of a scene zoomed in pieces, rows top to bottom in quarter pixels, is zoomed about: its middle while
