@@ -527,6 +527,13 @@
 //   draws rows 47 to 50 over the top of the wall: zoomed 1.16 times in a 16:9 window, row 51, other bytes past the
 //   picture, was filtered into its last line, a speckled black, red, green and blue line across the tops of the
 //   doorways and both banners (n64hub/mario-party-3-recomp#468). A tile that wraps or mirrors is left as it is.
+//   A widest of 4:3 itself holds the scene whole at its own size, zoomed 1 times: its picture stays 4:3 where the game
+//   draws it, not stretched over the window as a picture as wide as the screen otherwise is, and its pattern
+//   (recomp_hud_scene_pattern) goes on past its sides to the window's, for a scene whose 3D the game's patch draws to
+//   the window's sides at its own size and whose picture's sides need not zoom to meet them. Mario Party 3's Hide and
+//   Sneak, its stage's front and wooden floor a picture under 3D curtains, zoomed 1.78 times lost the rock's top and
+//   the curtains above it, and stretched unzoomed drew the floor's planks and the stage front's blocks 2.67 times as
+//   wide in a 32:9 window (n64hub/mario-party-3-recomp#462).
 // - recomp_hud_backdrop_zoom, from a game's patch after a function has drawn a picture as wide as the screen in its own
 //   code behind a scene that is not zoomed (its 3D drawn wider, at its own size), with the address of the display
 //   list's pointer and where the picture starts in it: the picture zoomed about the screen's middle until its width
@@ -3598,8 +3605,12 @@ extern "C" void recomp_hud_sprite_zoom(uint8_t* rdram, recomp_context* ctx) {
 
 namespace {
     // How much a scene zoomed whole (recomp_hud_scene_zoom) is zoomed now: the window's aspect over 4:3, up to its
-    // widest, 0 for none.
+    // widest, 0 for none; 1 for one held whole at 4:3 (a widest of 4:3 itself), whose picture's pattern still goes on
+    // to the window's sides.
     float scene_zoom() {
+        if (std::fabs(scene_widest - 4.0f / 3.0f) < 0.001f) {
+            return 1.0f;
+        }
         if (scene_widest <= 4.0f / 3.0f) {
             return 0.0f;
         }
@@ -3669,7 +3680,7 @@ static int32_t piece_shift(int32_t top, int32_t bottom, float zoom) {
 // quarter pixels lower in a scene zoomed in pieces (recomp_hud_scene_pieces) if it is outside the zoom (neither zoomed
 // nor a picture), its y put back at its end. After mp_hud_sprite_start.
 extern "C" void mp_hud_sprite_piece_float(uint8_t* rdram, gpr y) {
-    if (!scene_pieces || (piece_shift_now == 0) || (sprite_zoom > 1.0f) || sprite_picture || (piece_y_field != 0)) {
+    if (!scene_pieces || (piece_shift_now == 0) || (sprite_zoom > 0.0f) || sprite_picture || (piece_y_field != 0)) {
         return;
     }
     piece_y_field = y;
@@ -3742,7 +3753,7 @@ static void reach_start(uint8_t* rdram, gpr gfx) {
 // Puzzle Party's large sky cloud, in a 4096x2160 window, ended in a straight cut at 16:9's left edge, the sky going on
 // past it. A narrower scissor, a clip the game meant, is kept as it is.
 extern "C" gpr mp_hud_sprite_scissor(uint8_t* rdram, gpr at) {
-    if ((sprite_zoom <= 1.0f) && (!sprite_reaching || sprite_clipped)) {
+    if ((sprite_zoom <= 0.0f) && (!sprite_reaching || sprite_clipped)) {
         return at;
     }
     const uint32_t word0 = (uint32_t)MEM_W(0, at);
@@ -3854,12 +3865,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_behind = false;
     // One half the screen wide and as tall as it is a piece of a zoomed scene's picture, unless it is of one colour (a
     // window's tint): see the header.
-    bool scene_piece = (scene_zoom() > 1.0f) && (width == HALF) && (height >= SCREEN_H) &&
+    bool scene_piece = (scene_zoom() > 0.0f) && (width == HALF) && (height >= SCREEN_H) &&
                        !((texels != 0) && one_colour(rdram, texels, texel_bytes));
-    if ((sprite_zoom <= 1.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind || scene_piece)) {
+    if ((sprite_zoom <= 0.0f) && ((sprite_picture && !box_picture && (width >= SCREEN_W - 2.0f)) || behind || scene_piece)) {
         sprite_zoom = scene_zoom();
     }
-    if (sprite_zoom > 1.0f) {
+    if (sprite_zoom > 0.0f) {
         sprite_picture = false;
         return;
     }
@@ -4206,7 +4217,7 @@ static void turned_end(uint8_t* rdram, gpr gfx) {
 // mp_hud_sprite_reach(gfx, x, rects): the sprite mp_hud_sprite_start began has its x, an s16, at x, and is drawn as
 // texture rectangles (rects, not 0) or not.
 extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
-    if (sprite_zoom > 1.0f) {
+    if (sprite_zoom > 0.0f) {
         return;
     }
     turned_start(rdram, gfx, (float)(int16_t)MEM_H(0, x), (float)(int16_t)MEM_H(SPRITE_Y - SPRITE_X, x), rects);
@@ -4225,7 +4236,7 @@ extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rect
 
 // mp_hud_sprite_reach_float(gfx, x, rects): mp_hud_sprite_reach for a game whose sprite has its x as a float at x.
 extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_t rects) {
-    if (sprite_zoom > 1.0f) {
+    if (sprite_zoom > 0.0f) {
         return;
     }
     union {
@@ -4258,7 +4269,7 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
 // (mp_hud_sprite_end). Log Jam's hills and grass, pictures the screen's width under its zoomed sky, stood at 4:3's
 // size, the window black past them. After mp_hud_sprite_reach_float, which leaves a zoomed sprite as it is.
 extern "C" void mp_hud_sprite_zoom_fields(uint8_t* rdram, gpr at, gpr scale, int32_t rects) {
-    if ((sprite_zoom <= 1.0f) || (rects != 0)) {
+    if ((sprite_zoom <= 0.0f) || (rects != 0)) {
         return;
     }
     const gpr places[4] = {at, at + 4, scale, scale + 4};
@@ -4279,7 +4290,7 @@ extern "C" void mp_hud_sprite_zoom_fields(uint8_t* rdram, gpr at, gpr scale, int
 // float at y, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header. After
 // mp_hud_sprite_reach_float, whose x it keeps.
 extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float height, int32_t rects) {
-    if ((sprite_zoom > 1.0f) || (rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar ||
+    if ((sprite_zoom > 0.0f) || (rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar ||
         sprite_clipped || sprite_turned || !(height > 0.0f) || (height > (float)SCREEN_H)) {
         return;
     }
@@ -4798,10 +4809,12 @@ namespace {
     // drawn again with that part alone, where the part is in each copy: a rectangle narrower than the pattern at the
     // edge, its copies the pattern's width each, took in texels left of its own, which its tile doesn't hold (Mario
     // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
-    // there was one.
+    // there was one. A zoom of 1 is drawn only for a scene held whole at 4:3 (scene_zoom), kept to its 4:3 size and
+    // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it.
     bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
         gpr end = (int32_t)MEM_W(0, gfx);
-        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || (zoom <= 1.0f)) {
+        bool held = (zoom >= 1.0f) && (scene_zoom() == 1.0f);
+        if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || ((zoom <= 1.0f) && !held)) {
             return false;
         }
         int count = (end - start) / 8;
@@ -5234,7 +5247,7 @@ namespace {
 // picture's sides are the scene's own (recomp_hud_picture_sides 2), or as much as a scene zoomed whole is
 // (recomp_hud_scene_zoom; see the header).
 extern "C" void mp_hud_zoomed_picture_start(uint8_t* rdram, gpr gfx) {
-    bool zoomed = (scene_zoom() > 1.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    bool zoomed = (scene_zoom() > 0.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
     zoomed_start = zoomed ? (gpr)(int32_t)MEM_W(0, gfx) : 0;
     zoomed_uncut = false;
 }
@@ -5271,8 +5284,8 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
         join_own_picture(rdram, gfx, start, false, turned);
     }
     float scene = scene_zoom();
-    zoom_to_sides(rdram, gfx, start, (scene > 1.0f) ? scene : (picture_aspect() * 0.75f),
-                  (scene > 1.0f) ? scene_pattern : 0);
+    zoom_to_sides(rdram, gfx, start, (scene > 0.0f) ? scene : (picture_aspect() * 0.75f),
+                  (scene > 0.0f) ? scene_pattern : 0);
 }
 
 // recomp_hud_backdrop_zoom(gfx, start), a native the patches call, the address of the display list's pointer in a0 and
@@ -5330,7 +5343,7 @@ namespace {
 }
 
 extern "C" void mp_hud_picture_start(uint8_t* rdram, gpr gfx) {
-    own_zoomed = scene_zoom() > 1.0f;
+    own_zoomed = scene_zoom() > 0.0f;
     own_picture = picture_4x3 && !own_zoomed;
     if (own_picture) {
         GfxCommand commands[2];
@@ -5449,7 +5462,7 @@ extern "C" void mp_hud_view_picture_start(uint8_t* rdram, gpr gfx, gpr viewport,
     // (zoom_to_sides), not moved or tiled: what showed past 4:3 is outside the zoomed window. Left as RT64 draws it, a
     // picture that grows past the screen was stretched over the window: Winner's Wheel's star behind the wheel, a
     // ring a 32:9 window drew three times as wide as it is high.
-    if (scene_zoom() > 1.0f) {
+    if (scene_zoom() > 0.0f) {
         view_tiled = false;
         strips_zoomed = true;
         view_strips = (int32_t)MEM_W(0, gfx) + scissor + 8;
@@ -5525,7 +5538,7 @@ extern "C" void mp_hud_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t ke
 // the scissor go on to the screen's right edge (picture_to_sides, scissor_to_side), or the column short of it is a
 // black line down the window's edge, and puts the game's scissor back after them.
 extern "C" void mp_hud_wide_strips_picture_start(uint8_t* rdram, gpr gfx, uint32_t key) {
-    if (scene_zoom() > 1.0f) {
+    if (scene_zoom() > 0.0f) {
         mp_hud_strips_picture_start(rdram, gfx, key);
         strips_zoomed = true;
         return;
@@ -5668,7 +5681,7 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 }
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
-    if (sprite_zoom > 1.0f) {
+    if (sprite_zoom > 0.0f) {
         put_back_fields(rdram);
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
