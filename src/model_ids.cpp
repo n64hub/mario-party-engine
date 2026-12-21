@@ -401,6 +401,25 @@
 // shuffled, 30 units from rest. A part the game puts back is put at its new place as before, however little it moved
 // (below). On a 231 s play (16:9, dumped at 569x320), 28 frames between were held amid motion, 17 of them over
 // Bowser Slots' 11 s, and 138 held a part of the picture, 14 of them there; after, 11 and none there, and 118 and 8.
+// Nor did a part that jumped by that rule from a step it took in the frame before, set off from near rest or going on
+// at its speed another way, nor one that leapt from there by under a fifth of its distance from the eye onto no other
+// part's place, where its camera turned or neither turned nor moved: drawn partway, as a thing set off moves on in the
+// frame between, where put at its new place it held still for the whole frame, and the frames before a step tell a
+// thing set off from one the game put somewhere else no better than that. Mario Party 2's Bob-omb Barrage has a
+// player kick a Bob-omb lying beside them on a still camera: its parts, 850 units from the eye, stepped 1.4 to 7
+// units a frame, then 137 to 168 (a sixth to a fifth of that distance), then 158 to 232 turned more than 80 degrees
+// from that, then 62, and the first two steps jumped, both frames between holding the Bob-omb where the frame before
+// had it. On a play of the minigame (Trinity, 16:9, 640x360), parts that jumped so from under a unit a frame went on
+// moving 360 times and stopped 211, the stops players' limbs snapping into a pose. On that plan (1280x720, dumped at
+// 640x360), the frame between held the kicked Bob-omb for one present, and 4 frames between held amid motion and 28
+// held a part; after, the Bob-omb moved on in every frame, and none and 25 (a splash's last picture, players' parts
+// on the ground). A part the game puts somewhere else on a still camera, by under a fifth of its distance and caught
+// by no other rule (put back, blinked, traded places), is swept for a frame between; one with no step of the frame
+// before, new or come back, is put at its new place as before. Where its camera only moved, a part that leapt is put
+// at its new place as before: Awful Tower's blocks stand still in the world as its view scrolls, and a swap leaps
+// 0.09 of the distance. On a play of it (16:9, 87 s), no part sprang where its camera stood still, and 16 set off
+// there, whole models going on at 37.67 units a frame from rest, 0.03 of their distance, each drawn partway for its
+// first step where it held still before; no frame between was unlike both its neighbours.
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
@@ -986,6 +1005,9 @@ namespace {
     // How far a part moved in a frame, at least, to have jumped at all (the header says how): a hundredth of its
     // distance from the eye.
     constexpr float HOPPING = 0.01f;
+    // How far a part that leapt moved in a frame, at most, to have sprung off (the header says how): a fifth of its
+    // distance from the eye.
+    constexpr float SPRINGING = 0.2f;
     // How far a part moved in a frame, at least, to have flown with its camera (the header says how): a fortieth of
     // its distance from the eye.
     constexpr float FLYING = 0.025f;
@@ -1043,6 +1065,12 @@ namespace {
     // Leapt further than any turn of its camera moves it: put at its new place however its camera turned (the header
     // says why).
     constexpr uint8_t FLUNG = 4;
+    // Jumped from a known step, near rest or going on: drawn partway however its camera turned or moved, and taken as
+    // having jumped for all else (the header says why).
+    constexpr uint8_t STARTED = 5;
+    // Leapt from a known step, near rest, by under a fifth of its distance from the eye and onto no other part's place:
+    // put at its new place where its camera only moved, drawn partway otherwise (the header says why).
+    constexpr uint8_t SPRANG = 6;
     constexpr uint8_t CAMERA_MOVED = 1;
     constexpr uint8_t CAMERA_TURNED = 2;
 
@@ -1907,9 +1935,9 @@ namespace {
                 float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
                 bool far_enough = step >= (HOPPING * reach);
                 bool jump = ((step / cosine) >= (JUMPING * std::fmax(before, 1e-6f))) && far_enough;
-                bool leapt = jump && (it->second.before_frame == frame - 2) && (step >= (JUMPING * before)) &&
-                             (step >= (LEAPING * reach));
-                leapt = leapt || (jump && (step >= (TAKING * reach)) && took_place(id, origin, frame));
+                bool known = it->second.before_frame == frame - 2;
+                bool leapt = jump && known && (step >= (JUMPING * before)) && (step >= (LEAPING * reach));
+                bool took = jump && (step >= (TAKING * reach)) && took_place(id, origin, frame);
                 // Set off: from a step under 5 units, against it, past where it eased to a stop and turned, having come
                 // 5 units or more back from there (the header says why).
                 if (it->second.eased && (it->second.before_frame == frame - 2) && (before < MOVING) && (along < 0.0f)) {
@@ -1922,8 +1950,15 @@ namespace {
                     }
                     next.set_off = (past > 0.0f) && (back >= (MOVING * MOVING));
                 }
-                jumped = jump ? (leapt ? ((step >= (FLINGING * reach)) ? FLUNG : LEAPT) : (next.set_off ? STILL : JUMPED))
-                              : STILL;
+                // Leapt or jumped from a step it took in the frame before, set off or going on (the header says why).
+                if (!jump) {
+                    jumped = STILL;
+                } else if (leapt || took) {
+                    jumped = (step >= (FLINGING * reach)) ? FLUNG :
+                             ((!took && (step < (SPRINGING * reach))) ? SPRANG : LEAPT);
+                } else {
+                    jumped = next.set_off ? STILL : (known ? STARTED : JUMPED);
+                }
                 next.hopped = !far_enough && !next.set_off &&
                               ((step / cosine) >= (JUMPING * std::fmax(before, 1e-6f)));
             }
@@ -2231,19 +2266,26 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
 }
 
 // Whether part a traded places with part b in the frame and leapt: each stands where the other stood in the frame
-// before, and a moved a hundredth of its distance from the eye or more, not found to have leapt or been put back
-// already. The header says why.
+// before, and a moved a hundredth of its distance from the eye or more, not found to have leapt (other than sprung off)
+// or been put back already. The header says why.
 static bool traded(const Placed& a, const Placed& b) {
-    return a.stepped && b.stepped && (a.jumped < LEAPT) && same_place(a.was, b.origin) &&
-           same_place(b.was, a.origin) && took_far(a.was, a.origin);
+    return a.stepped && b.stepped && ((a.jumped < LEAPT) || (a.jumped == STARTED) || (a.jumped == SPRANG)) &&
+           same_place(a.was, b.origin) && same_place(b.was, a.origin) && took_far(a.was, a.origin);
 }
 
 // A part's place in its group: put at its new place where it jumped further than its camera turned or moved (where
 // its camera turned, where it was flung or put back; where it only moved, where it leapt; where it neither turned nor
-// moved, where it jumped: the header says why), interpolated otherwise, and SKIP where it is drawn at its own matrix.
+// moved, where it jumped with no step of the frame before or leapt far or onto another's place: the header says why),
+// interpolated otherwise, and SKIP where it is drawn at its own matrix.
 static uint8_t position_of(bool keep, uint8_t turned, uint8_t jumped) {
     if (!keep) {
         return G_EX_COMPONENT_SKIP;
+    }
+    if (jumped == STARTED) {
+        return G_EX_COMPONENT_INTERPOLATE;
+    }
+    if (jumped == SPRANG) {
+        return (turned == CAMERA_MOVED) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
     }
     return (jumped > turned) ? G_EX_COMPONENT_SKIP : G_EX_COMPONENT_INTERPOLATE;
 }
