@@ -5913,7 +5913,17 @@ namespace {
             }
         }
         if (strips.size() < 2) {
-            { tri_probe(__LINE__, start, gfx, rdram); return; }
+            int tris = 0;
+            for (const Command& c : commands) {
+                tris += ((c.w0 >> 24) == G_TRI2_OP) ? 1 : 0;
+            }
+            if (tris > 1) {
+                tri_probe(__LINE__ * 1000 + tris, start, gfx, rdram);
+                for (int i = 0; i < count && i < 40; i++) {
+                    std::fprintf(stderr, "TRIPROBE  %08X %08X\n", commands[i].w0, commands[i].w1);
+                }
+            }
+            return;
         }
         const TriangleStrip& first = strips[0];
         int32_t most_rows = 0;
