@@ -2686,7 +2686,10 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         w.wrapped = frame;
         w.with_model = w.with_model || with_model;
         here.wrapped = index;
-        if (same && stood && kept && room && !w.with_model) {
+        // Put back by about the move of the time before is a loop, not a blink (a part put away doesn't come back by the
+        // same move again and again), though it moved a tenth of its distance from the eye and its distance changed.
+        if (same && stood && (kept || (here.doubt && !here.own)) && room && !w.with_model) {
+            here.doubt = false;
             GfxCommand enable;
             gEXEnable(&enable);
             MEM_W(0, at) = enable.values.word0;
@@ -3155,9 +3158,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
 
     here.keep = keep;
-    const bool kept = drawn_kept(here, camera);
+    bool kept = drawn_kept(here, camera);
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
+        kept = drawn_kept(here, camera);
     }
     GfxCommand enable;
     gEXEnable(&enable);
