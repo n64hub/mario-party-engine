@@ -4888,8 +4888,9 @@ namespace {
     // edge, its copies the pattern's width each, took in texels left of its own, which its tile doesn't hold (Mario
     // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
     // there was one. A zoom of 1 is drawn only for a scene held whole at 4:3 (scene_zoom), kept to its 4:3 size and
-    // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it.
-    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
+    // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it. cut
+    // says whether its tiles are cut (cut_past_edges): not a picture drawn uncut (mp_hud_zoomed_picture_end).
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0, bool cut = true) {
         gpr end = (int32_t)MEM_W(0, gfx);
         bool held = (zoom >= 1.0f) && (scene_zoom() == 1.0f);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || ((zoom <= 1.0f) && !held)) {
@@ -4935,7 +4936,9 @@ namespace {
                 i += 2;
             }
         }
-        cut_past_edges(commands, rects, is_rect);
+        if (cut) {
+            cut_past_edges(commands, rects, is_rect);
+        }
         // The tallest piece under a scissor of the game's, for piece_shift.
         int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
@@ -5353,6 +5356,14 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // lower half's back from mp_hud_uncut_split's, so as a player fell in a piranha plant's pit the lower half's canopy
     // was paired with the upper's again, whole columns of it slid most of a strip's width in the frames between
     // (n64hub/mario-party-3-recomp#472). At 4:3 it was never joined, its spanned and uncut tiles drawn as they are.
+    // Its tiles are not cut (cut_past_edges) either: mp_hud_uncut_end has sized them already, each held where the game
+    // last set it while the game moves it a texel (steady_sizes), and the cut, made to the last texel its rectangles
+    // reached in that frame, undid that. As Vine With Me zooms in on its winner, zoomed 1.55 times in a 2048 by 1080
+    // window, the last texel its jungle's strips reached went a texel on and back every frame as the game stepped them
+    // a little under a pixel, so a strip 150 texels wide was cut to 149 in one frame and left whole in the next, and
+    // RT64, which tells a texture by its texels out to the tile's edges, took each for a new texture: dozens of strips,
+    // the canopy among them, stood where the next frame has them in each frame between for the zoom's first
+    // second or so, ahead of the 3D and the rest of the picture (#472 again). At 4:3 none was cut and none jumped.
     bool uncut_inside = zoomed_uncut;
     zoomed_uncut = false;
     bool turned = (start != 0) && (start == rescaled_span) && rescaled_turned;
@@ -5363,7 +5374,7 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     }
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 0.0f) ? scene : (picture_aspect() * 0.75f),
-                  (scene > 0.0f) ? scene_pattern : 0);
+                  (scene > 0.0f) ? scene_pattern : 0, !uncut_inside);
 }
 
 // recomp_hud_backdrop_zoom(gfx, start), a native the patches call, the address of the display list's pointer in a0 and

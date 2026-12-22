@@ -66,6 +66,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   A scene a game draws as texture rectangles in its own code at a scale that changes (Mario Party 3's Vine With Me
   zooming in on its winner) is drawn where the game puts it in the frames between the game's while it zooms, not
   some of its pieces at the size before and the rest at the new one (`mp_hud_rescaled_start`, `mp_hud_rescaled_end`).
+  Drawn uncut and zoomed to a wide window's sides, its strips keep the tiles they have at 4:3 as it zooms, not cut a
+  texel shorter in one frame and whole in the next, so none of them stands ahead of the rest in the frames between.
   Strips whose rectangles stop short of the rows or columns they load (Vine With Me's leaves, Picking Panic's bushes)
   are clamped at the last row and column they draw, so a high resolution doesn't filter in a line of what lies past
   them (`mp_hud_spanned_start`, `mp_hud_spanned_end`). One drawn smaller than its texels is clamped at the texel its
