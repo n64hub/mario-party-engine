@@ -49,6 +49,13 @@
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 //   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
 //   Dungeon Dash, each team's stick prompt).
+// - mp_hud_side_span_start and mp_hud_side_span_end around a stretch of a function that draws a HUD box in its own code
+//   (texture and fill rectangles through the display list's pointer), with the side of the window it goes to: while the
+//   scene around it is zoomed out to the window's sides, the box is drawn at that side's edge, as far in from it as it
+//   is from 4:3's nearer edge, so one at 4:3's right goes to the window's left. The box's extent is read from its
+//   rectangles each time it is drawn, and every scissor the stretch sets reaches the window's sides. Mario Party 3's
+//   Picking Panic, each team's fruit counter, in its half's top right in 4:3, moved to the far top left, over the
+//   zoomed canopy and clear of the basket (n64hub/mario-party-3-recomp#477).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -671,8 +678,13 @@
 //   in its palette (but for 4-bit colour indices) and its mirror bits, which RT64 has since stopped comparing (below).
 //   Sprites take them in turn as they are first drawn, so look-alikes
 //   drawn side by side take different ones, and each keeps its own while it moves less than its longer side each way
-//   from one game frame to the next, so RT64 draws it between its own two places, at whatever scale. One that moves
-//   farther (a pool's sprite put somewhere else) takes the next, and is drawn where the game puts it; one cut into
+//   from one game frame to the next, or lands within that of where its last step would have taken it, or steps as the
+//   marked sprite drawn just before it did, which kept its own, within its longer side (Mario Party 2's cloud signs
+//   that ask how many will play: each icon on a sign, drawn after its cloud, sets off from rest with it farther than an
+//   icon's side), so RT64 draws it between its own two places, at whatever scale. Its places are where it is on the
+//   screen, not where a reaching sprite's rectangles are drawn (sprite_reach), and one that ever reached past 4:3 keeps
+//   reaching (sprite_reach_kept), so its rectangles never leap as it stops or starts. One that moves farther (a pool's
+//   sprite put somewhere else) takes the next, and is drawn where the game puts it; one cut into
 //   another number of strips as it grows or shrinks keeps its own, the box around them having moved as little. Mario
 //   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
 //   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come, and
@@ -830,6 +842,10 @@ namespace {
     // while the rest slide. Mini-Game Land's tree room turns its trees up to 45 pixels a game frame, and an apple is 24
     // wide.
     constexpr int32_t REACH_SPARE = 64;
+    // How many sprites mp_hud_sprite_unpair_moved marked keep reaching once back inside 4:3 (sprite_reach_kept), until
+    // the sprite manager starts again: each adds up to 18 commands to the game's display list in every game frame it is
+    // drawn, and a game's own list has room for a few hundred more, not one per sprite of a scene.
+    constexpr size_t REACH_KEPT_MOST = 48;
     // How far in from its corner the game moves a panel before it is drawn wholly in the 4:3 middle: as far as Mario
     // Party 2's 1 VS 3 teams move the lower right panel, 8 in and 2 up (a 2 VS 2 game moves the lower panels 16).
     // Further, that panel stopped half eased, out of line with the panels of its column.
@@ -966,6 +982,17 @@ namespace {
     // sprite crossing 4:3's edge back in between them, past it in the earlier, was cut off at 4:3's edge in those
     // frames (Mini-Game Land's apples, as the camera turns between its trees).
     std::unordered_set<gpr> sprite_drawn_past;
+    // The sprites (by address) mp_hud_sprite_unpair_moved marked that reached past 4:3's edges since the sprite manager
+    // started again, up to REACH_KEPT_MOST: each keeps reaching wherever it is, as long as it is marked. A reaching
+    // sprite's rectangles are drawn sprite_reach right of where the game puts them and aligned back as far, and RT64
+    // pairs a rectangle by where the game drew it, so a sprite that stopped reaching as it came in leapt back that far
+    // (117 pixels in a 16:9 window), farther than RT64 pairs a sprite of its size with itself, and was drawn unpaired,
+    // where the game put it, in that game frame's first pictures. Mario Party 2's cloud signs that ask how many will
+    // play slide in from past the left edge, each icon on a sign stopping reaching in its own game frame, and in the
+    // frames between the game frame some icons stopped and the next, they stood an icon's width right of their place on
+    // the sign, then less (#400 in that game). The signs slide out past the right edge, each icon starting to reach in
+    // its own game frame.
+    std::unordered_set<gpr> sprite_reach_kept;
     // The player whose hand the game read last, until it sets the hand's group's picture: -1 for none.
     int hand_read = -1;
     // A sprite a game's patch places between whole pixels, from recomp_hud_sprite_nudge: how many quarter pixels right
@@ -1052,13 +1079,17 @@ namespace {
     bool sprite_unpairing = false;
     // A sprite mp_hud_sprite_unpair_moved marked, by its address: the box around its texture rectangles the last time
     // own_sprite saw it (left, top, right, bottom, in quarter pixels), and its pairing (1 to PAIRINGS - 1). The pairing
-    // the next sprite to take one takes, counted on.
+    // the next sprite to take one takes, counted on. The step of the last sprite own_sprite saw, and whether it kept its
+    // pairing.
     struct Owned {
         int32_t box[4] = {};
+        int32_t step[2] = {};
         uint32_t pairing = 0;
     };
     std::unordered_map<gpr, Owned> own_sprites;
     uint32_t own_next = 0;
+    int32_t own_lead[2] = {};
+    bool own_led = false;
     // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether the sprites
     // drawn now have their tiles turned, those drawn since (the first drawn a second time ends the game frame), and
     // whether the sprite being drawn is one, for mp_hud_sprite_end. And whether this game frame's leapt sprites are
@@ -1843,6 +1874,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     glides.clear();
     zooms.clear();
     own_sprites.clear();
+    own_led = false;
     cursor_rows.clear();
     leap_unpairing = false;
     leap_seen.clear();
@@ -1856,6 +1888,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     tints_frame = 0;
     turned_sprites.clear();
     sprite_drawn_past.clear();
+    sprite_reach_kept.clear();
 }
 
 // recomp_hud_widest(widest), a native the patches call, its float in f12.
@@ -3326,20 +3359,45 @@ namespace {
         if (drawn == 0) {
             return;
         }
+        // Where it is on screen: a sprite reaching past 4:3 has its rectangles moved right by sprite_reach and aligned
+        // back as far (reach_align), until it is drawn in 4:3 whole, a game frame each of its sprites leaves at its own
+        // x. Mario Party 2's cloud signs that ask how many will play, sliding in from past the left edge, had each
+        // icon's box leap back ~120 pixels the frame it stopped reaching, take a new pairing and be paired by RT64 with
+        // a look-alike icon of its sign for that frame's first picture.
+        if (sprite_reaching && (sprite_moved != 0)) {
+            box[0] -= sprite_reach * 4;
+            box[2] -= sprite_reach * 4;
+        }
         // The box, not each rectangle: a picture drawn in strips is cut into another number of them as it grows or
         // shrinks, and is the same sprite moved as little.
         auto found = own_sprites.find(sprite);
         bool jumped = (found == own_sprites.end());
+        // Near where it was, or near where its last step would have taken it: a sprite sliding steadily by more than
+        // its longer side a game frame is the same sprite moving on. The step is kept whether it jumped or not, so one
+        // that comes in faster keeps its pairing from its second game frame of the slide on. Or moved with the sprite
+        // drawn just before it, which kept its own: a sign's icons, drawn after its cloud, set off from rest with it
+        // by more than an icon's side.
+        int32_t step[2] = {};
         if (!jumped) {
-            const int32_t* last = found->second.box;
+            const Owned& last = found->second;
             int32_t side = std::max(box[2] - box[0], box[3] - box[1]);
-            jumped = (std::abs(box[0] - last[0]) >= side) || (std::abs(box[1] - last[1]) >= side);
+            step[0] = box[0] - last.box[0];
+            step[1] = box[1] - last.box[1];
+            bool near = (std::abs(step[0]) < side) && (std::abs(step[1]) < side);
+            bool on = (std::abs(step[0] - last.step[0]) < side) && (std::abs(step[1] - last.step[1]) < side);
+            bool led = own_led && (std::abs(step[0] - own_lead[0]) < side) && (std::abs(step[1] - own_lead[1]) < side);
+            jumped = !near && !on && !led;
         }
+        own_led = !jumped;
+        own_lead[0] = step[0];
+        own_lead[1] = step[1];
         if (found == own_sprites.end()) {
             found = own_sprites.emplace(sprite, Owned{}).first;
         }
         Owned& own = found->second;
         std::copy(box, box + 4, own.box);
+        own.step[0] = step[0];
+        own.step[1] = step[1];
         if (jumped) {
             // The next pairing other than its last one: other sprites jumping meanwhile move own_next on by any number.
             uint32_t last = own.pairing;
@@ -4150,7 +4208,8 @@ static bool reach_moves(int32_t rects) {
 }
 
 // A sprite whose reach waited on its x (x, in the screen's pixels): it reaches if it reaches past 4:3's edges, or isn't
-// drawn as rectangles (turned or flipped: wider than its width, maybe). Whether the sprite being drawn reaches.
+// drawn as rectangles (turned or flipped: wider than its width, maybe), or it did the last time it was drawn
+// (sprite_drawn_past), or it is marked and ever did (sprite_reach_kept). Whether the sprite being drawn reaches.
 static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
     if (!sprite_reach_pending) {
         return sprite_reaching;
@@ -4158,13 +4217,18 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
     sprite_reach_pending = false;
     bool past = (rects == 0) || reaches_past_4x3(x, sprite_reach_width);
     bool was_past = false;
+    bool kept = false;
     if (sprite_drawn != 0) {
         was_past = (sprite_drawn_past.erase(sprite_drawn) != 0);
         if (past) {
             sprite_drawn_past.insert(sprite_drawn);
         }
+        if (sprite_unpairing && past && (sprite_reach_kept.size() < REACH_KEPT_MOST)) {
+            sprite_reach_kept.insert(sprite_drawn);
+        }
+        kept = sprite_unpairing && (sprite_reach_kept.count(sprite_drawn) != 0);
     }
-    if (!past && !was_past) {
+    if (!past && !was_past && !kept) {
         return false;
     }
     reach_start(rdram, gfx);
@@ -5365,6 +5429,96 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
     gEXEnable(&suffix[0]);
     gEXSetRectAspect(&suffix[1], G_EX_ASPECT_AUTO);
     carry_sides(rdram, gfx, start, prefix, 2, suffix, 2);
+}
+
+namespace {
+    // The box mp_hud_side_span_start started (see the header): the display list's pointer it is drawn through, where
+    // its rectangle alignment is in it (its offset set at the end, once the box's extent is known), and the side of
+    // the window it goes to (-1 left, 1 right); 0 for none.
+    gpr side_span_gfx = 0;
+    gpr side_span_align = 0;
+    int32_t side_span_side = 0;
+    // The most commands of a box mp_hud_side_span_end looks at.
+    constexpr int SIDE_SPAN_COMMANDS = 4096;
+}
+
+extern "C" void mp_hud_side_span_start(uint8_t* rdram, gpr gfx, int32_t side) {
+    side_span_gfx = 0;
+    // Only where the scene around it reaches the window's sides, as mp_hud_zoomed_picture_start zooms one: with a 4:3
+    // picture's sides black, the box would sit on the black.
+    bool zoomed = (scene_zoom() > 0.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    if ((gfx == 0) || (side == 0) || !zoomed || (picture_aspect() <= 4.0f / 3.0f + 0.001f)) {
+        return;
+    }
+    GfxCommand commands[6];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_to_window(&commands[3]);
+    side_span_align = (int32_t)MEM_W(0, gfx) + 8;
+    emit(rdram, gfx, commands, 6);
+    side_span_gfx = gfx;
+    side_span_side = side;
+}
+
+extern "C" void mp_hud_side_span_end(uint8_t* rdram, gpr gfx) {
+    if ((side_span_gfx == 0) || (side_span_gfx != gfx)) {
+        side_span_gfx = 0;
+        return;
+    }
+    side_span_gfx = 0;
+    const gpr start = side_span_align + 40;
+    const gpr end = (int32_t)MEM_W(0, gfx);
+    // The box's extent (quarter pixels) from its texture and fill rectangles, and the last scissor it set.
+    int32_t left = INT32_MAX, right = INT32_MIN;
+    Command scissor{};
+    for (gpr at = start; (at < end) && ((at - start) / 8 < SIDE_SPAN_COMMANDS); at += 8) {
+        uint32_t w0 = (uint32_t)MEM_W(0, at), w1 = (uint32_t)MEM_W(4, at);
+        uint32_t op = w0 >> 24;
+        if ((op == 0xE4) || (op == 0xF6)) {
+            int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF), lrx = (int32_t)((w0 >> 12) & 0xFFF);
+            if (lrx > ulx) {
+                left = std::min(left, ulx);
+                right = std::max(right, lrx);
+            }
+            if (op == 0xE4) {
+                at += 16;
+            }
+        } else if (op == G_SETSCISSOR) {
+            scissor = {w0, w1};
+        }
+    }
+    // A rectangle drawn at x is at the origin plus x plus the offset: from the window's left edge, or its right less
+    // the screen's width; in a picture that stops short of the window's edges, from the window's centre, as a
+    // panel's is (mp_hud_sprite_start). The box is moved on from there to as far in from that side as it is from 4:3's
+    // nearer edge.
+    GfxCommand align[2];
+    gEXSetRectAlign(&align[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    if (left < right) {
+        const int32_t wide = SCREEN_W * 4;
+        const int32_t inset = std::max(0, std::min(left, wide - right));
+        const float fraction = (side_span_side < 0) ? 0.0f : 1.0f;
+        uint16_t origin = (side_span_side < 0) ? G_EX_ORIGIN_LEFT : G_EX_ORIGIN_RIGHT;
+        int32_t offset = (side_span_side < 0) ? 0 : -wide;
+        float half = picture_short_half();
+        if (half > 0.0f) {
+            origin = G_EX_ORIGIN_CENTER;
+            offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
+        }
+        offset += (side_span_side < 0) ? (inset - left) : (wide - inset - right);
+        gEXSetRectAlign(&align[0], origin, origin, offset, 0, offset, 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        MEM_W(i * 8, side_span_align) = (int32_t)align[i].values.word0;
+        MEM_W(i * 8 + 4, side_span_align) = (int32_t)align[i].values.word1;
+    }
+    // Back to RT64's own alignment, and the game's last scissor set again under it, as the game left it (one it set
+    // before the box keeps its own place).
+    GfxCommand commands[6];
+    gEXSetRectAlign(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_own(&commands[2]);
+    commands[5].values.word0 = scissor.w0;
+    commands[5].values.word1 = scissor.w1;
+    emit(rdram, gfx, commands, (scissor.w0 != 0) ? 6 : 5);
 }
 
 namespace {
