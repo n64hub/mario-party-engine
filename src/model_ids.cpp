@@ -1540,13 +1540,25 @@ namespace {
     }
 
     // Whether a part, at origin in this frame, stands where another part of its camera stood in the frame before
-    // (one place, as same_place says): the game swapped the two, or moved it onto the other's place.
+    // (one place, as same_place says): the game swapped the two, or moved it onto the other's place. Not where the
+    // other still stands (the header says why): drawn in this frame already, at its place of the frame before; not
+    // drawn yet, at its place of the frame before that too, so it stood still into the frame before.
     bool took_place(uint32_t id, const float origin[3], int32_t frame) {
         uint32_t camera = camera_of(id);
         for (const auto& [other, was] : seen) {
-            const float* there = (was.frame == frame - 1) ? was.origin :
-                                 (((was.frame == frame) && (was.before_frame == frame - 1)) ? was.before : nullptr);
-            if ((other != id) && (there != nullptr) && (camera_of(other) == camera) && same_place(there, origin)) {
+            if ((other == id) || (camera_of(other) != camera)) {
+                continue;
+            }
+            const float* there = nullptr;
+            bool stands = false;
+            if (was.frame == frame - 1) {
+                there = was.origin;
+                stands = (was.before_frame == frame - 2) && same_place(was.before, was.origin, NEW_PLACE);
+            } else if ((was.frame == frame) && (was.before_frame == frame - 1)) {
+                there = was.before;
+                stands = same_place(was.origin, was.before, NEW_PLACE);
+            }
+            if ((there != nullptr) && !stands && same_place(there, origin)) {
                 return true;
             }
         }
