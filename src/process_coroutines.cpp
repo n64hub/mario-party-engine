@@ -245,9 +245,13 @@ extern "C" void recomp_prc_exit(uint8_t* rdram, recomp_context* ctx) {
     throw prc_exit{};
 }
 
-extern "C" void recomp_prc_reset(uint8_t* rdram, recomp_context* ctx) {
-    processes.end_vram = _arg<0, uint32_t>(rdram, ctx);
+void mp_prc_end_all() {
     for (Process& p : processes.slots) {
         p.key = 0;
     }
+}
+
+extern "C" void recomp_prc_reset(uint8_t* rdram, recomp_context* ctx) {
+    processes.end_vram = _arg<0, uint32_t>(rdram, ctx);
+    mp_prc_end_all();
 }

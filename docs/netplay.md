@@ -463,6 +463,7 @@ sees no Online menu (The Online menu, below). For a test, set these before the g
 | `MPNET_DUMP_AT=<frame>` | dump RDRAM at that frame too |
 | `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
+| `MPNET_RESTART_AT=<n>[x<k>]` | a test: the game starts over in place n frames after its boot, k times (1), and connects on the boot after |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
 | `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
 | `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
@@ -605,14 +606,30 @@ only then, and `screen` when it is another page.
   typing. Hosting or joining by address and port is the start menu's only.
 - When `update()` says Started, the game hands `take_match()` to `restart_into_match` (below).
 
+A game that draws its pages in a patch, in its own C, builds nothing on `room_pages.h` itself:
+`src/netplay/room_natives.cpp` has natives for it (`mp_room_on`, `mp_room_open`, `mp_room_update`, `mp_room_version`,
+`mp_room_page`, `mp_room_press`), which hand the patch the page as a plain struct, take its presses and hand a started
+match on. `patches/room_page.h` has the struct and says how a menu's loop uses them; the game gives each native a line
+in its `patches/syms.ld`. Players name themselves, so every text a patch gets is printable ASCII, cut to its size.
+
 `netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
 
 ### Starting the game again into a match
 
 A game whose own menus have Online (its mode select, say, beside its other modes) opens the room while the game runs,
-and every copy then starts the game again into the match: the runtime can't reset a running game, so each copy
-starts a new copy of the program and quits (`src/netplay/relaunch.h`). The game passes the room's match to
-`mp_netplay::restart_into_match` (`engine_native.h`), which:
+and every copy then starts the game again into the match, since lockstep needs every copy at the same frame from the
+boot. The game passes the room's match to `mp_netplay::restart_into_match` (`engine_native.h`), which takes one of two
+ways.
+
+**In place**, where the game's runtime has `recomp::restart_game` (it defines `LIBRECOMP_RESTART_GAME`) and Online is
+shown: the program, its window and the room's socket stay, and the game goes back to its boot. `register_game` has the
+runtime keep the boot (`recomp::allow_restarts`), and the restart is only asked for in `restart_into_match`: the next
+`mp_netplay_flush` does it, on the game's main thread, where every process is parked. The runtime ends the game's
+threads and puts its memory back, then the engine ends every process's thread (`mp_prc_end_all`), reads the player's own
+save file again and forgets the last match, and the boot's first flush plays the new one. `MPNET_RESTART_AT=<n>[x<k>]`
+tests it alone: the game starts over n flushes after its boot, k times.
+
+**In a new copy of the program**, where the runtime can't (`src/netplay/relaunch.h`), or kept no boot. Then it:
 
 - if this copy hosts, answers the room's packets for 1 s more, so that a guest whose last ROOM got lost still hears
   the start;
