@@ -131,6 +131,9 @@ struct Config {
 // The settings from the environment (MPNET_*: docs/netplay.md lists them). role Off when neither MPNET_HOST,
 // MPNET_JOIN nor MPNET_REPLAY is set. error says what is wrong with one that is set wrong (role Off then).
 Config config_from_env(std::string& error);
+// The test settings of config_from_env (log_dir, record, dump_at, break_at, snaps, repair, give_up_ms) onto a match
+// made otherwise (a room's, a handed-over one: relaunch.h).
+void test_settings_from_env(Config& c);
 
 // Whether a game shows the Online menu (menu.h): only with MPNET_ONLINE=1, a tester's switch, until online play is
 // tested enough to ship to every player (docs/netplay.md, The Online menu). The MPNET_HOST/JOIN test knobs don't

@@ -196,7 +196,9 @@ behind another one, a forward of ours left by a crash, no router, a router witho
 
 `tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
 guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
-that the server got only sealed notes on a topic that isn't the code; and the typo and no-room refusals. `--real` plays
+that the server got only sealed notes on a topic that isn't the code; the typo and no-room refusals; and a host and a
+guest by code that each hand the match to a new copy of `netplay_emu` (`--relaunch`, Starting the game again into a
+match, below), which play it on the room's ports with no mismatch. `--real` plays
 a host and a guest over ntfy.sh and the public STUN servers:
 
 ```sh
@@ -567,7 +569,7 @@ menu->add_start_game_or_load_rom_option();
 mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
 ```
 
-and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
+and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,relaunch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
 in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl
 `udp.cpp` and `mailbox.cpp` also name their library to the linker, so a program linking another game's netplay
 objects without that game's CMake still links). A program that doesn't register
@@ -581,6 +583,38 @@ with Start closed, which is how the menu was checked in Mario Party 3 (a Linux b
 Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
 ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
 only the host is named on every room page, with each other guest, as going through the host).
+
+### Starting the game again into a match
+
+A game whose own menus have Online (its mode select, say, beside its other modes) opens the room while the game runs,
+and every copy then starts the game again into the match: the runtime can't reset a running game, so each copy
+starts a new copy of the program and quits (`src/netplay/relaunch.h`). The game passes the room's match to
+`mp_netplay::restart_into_match` (`engine_native.h`), which:
+
+- if this copy hosts, answers the room's packets for 1 s more, so that a guest whose last ROOM got lost still hears
+  the start;
+- closes the room's socket and leaves its router forward up (`PortForward::keep`: it stops renewing it, and nothing
+  removes it);
+- starts the program again with `--game <this game>` (the runtime's own switch: the game starts straight away, with no
+  start menu), with the match in its environment as `MPNET_MATCH` (a line of text: the role, the port, the seats, the
+  delay, the room's key, the save, the host's address for a guest, and every player's addresses for the host); on
+  Windows it is handed the console's handles and no other;
+- and quits this copy (`ultramodern::quit`).
+
+The new copy's first `mp_netplay_flush` takes the match (`netplay::take_handed_match`): it opens the same UDP port
+again (trying for 10 s while the old copy quits), so the routers' mappings, the hole punch's included, still lead
+to it, renews the router forward as its own, drops the room's packets still in flight, and connects. If the port
+can't be had, it says so in the game's message box and the game plays on alone. The test settings (`MPNET_LOG`,
+`MPNET_RECORD`, ...) are read from the environment again, as for a match from the start menu.
+
+A router that moved the forward to another port (UPnP, above) gave the room that port outside, and the new copy asks
+for the same one again, which the router normally still gives to this PC. A page can't start another copy of itself,
+so `hand_over` refuses there (the web builds have no such menu). `netplay_relaunch` (a ctest) checks the match's text
+both ways and taking it up; `test_room_code.py` plays a host and a guest by code, each handing the match on
+(`netplay_emu --relaunch`).
+
+A game whose build lists the engine's sources one by one lists `src/netplay/relaunch.cpp` too: `engine_native.cpp`
+calls it.
 
 ### Testing the core
 
