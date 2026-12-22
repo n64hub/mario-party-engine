@@ -45,7 +45,8 @@ Bomberman 64's recompilation and another of Mario Party 3 make each process a co
 browser needs Asyncify over the whole recompiled game: a bigger, slower page.
 
 The code is `patches/process.c` (the five patches, on the game's names) and `src/process_threads.cpp` (the natives,
-with a header that says how they hand the baton over).
+with a header that says how they hand the baton over). `src/process_coroutines.cpp` holds the same natives on
+coroutines, for a test build only ([netplay-rollback.md](netplay-rollback.md)).
 
 ## What a game needs
 

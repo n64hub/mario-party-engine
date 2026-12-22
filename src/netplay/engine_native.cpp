@@ -41,6 +41,9 @@
 #include "menu.h"
 #include "pads.h"
 #include "relaunch.h"
+#ifdef MP_ROLLBACK_PROOF
+#include "rollback_proof.h"
+#endif
 #include "sha256.h"
 #include "webrtc.h"
 
@@ -64,7 +67,7 @@ std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (U
 bool new_save = false;                           // the room's: the match plays on a new save
 std::atomic<bool> start_over_asked = false;      // restart_into_match, until the next flush
 std::atomic<bool> restarts_kept = false;         // the runtime keeps the boot (allow_restarts)
-std::atomic<bool> playing = false;               // a match is on, for other threads
+std::atomic<bool> match_on = false;              // a match is on, for other threads
 uint32_t flushes = 0;                            // since the boot
 uint32_t repairs_seen = 0;
 uint32_t agreed_age = 0;  // facts_age
@@ -360,7 +363,7 @@ bool start_over([[maybe_unused]] uint8_t* rdram) {
         repairs_seen = 0;
         agreed_age = 0;
         flushes = 0;
-        playing = false;
+        match_on = false;
         phase = Phase::Unset;
     });
 #else
@@ -411,6 +414,29 @@ RestartTest& restart_test() {
     return t;
 }
 
+#ifdef MP_ROLLBACK_PROOF
+// The rollback proof (rollback_proof.h): the checker's view of the game, and MPNET_PADS's pads on controller 1.
+mp_rollback::Setup rollback_setup() {
+    netplay::Game game = make_game();
+    mp_rollback::Setup s;
+    s.rdram_size = game.rdram_size;
+    s.noise = game.noise;
+    s.dynamic_noise = game.dynamic_noise;
+    if (const char* spec = std::getenv("MPNET_PADS"); spec && *spec) {
+        std::string why;
+        if (pads.open(spec, 0, why)) {
+            s.pads = [](uint32_t frame, uint32_t* io) {
+                io[1] = io[2] = pads.pad(frame);
+                io[1 + netplay::PORTS * netplay::READS] = 0;
+            };
+        } else {
+            std::fprintf(stderr, "[rollback] %s\n", why.c_str());
+        }
+    }
+    return s;
+}
+#endif
+
 }  // namespace
 
 Hooks& hooks() {
@@ -419,6 +445,13 @@ Hooks& hooks() {
 }
 
 netplay::Session* session() { return current.get(); }
+
+bool playing() {
+#ifdef MP_ROLLBACK_PROOF
+    if (mp_rollback::on()) return true;
+#endif
+    return current != nullptr && current->error().empty();
+}
 
 uint32_t facts_age() { return phase == Phase::On && current ? agreed_age : 0; }
 
@@ -446,7 +479,7 @@ void play_match(netplay::Lobby::Match match) {
 }
 
 bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
-    if (playing) {
+    if (match_on) {
         why = "a match is on";
         return false;
     }
@@ -480,9 +513,17 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         start_over(rdram);  // doesn't return, unless the runtime didn't keep the boot
         relaunch_pending();
     }
+
+#ifdef MP_ROLLBACK_PROOF
+    if (mp_rollback::on()) {
+        mp_rollback::flush(rdram, ctx, uint32_t(io), rollback_setup);
+        _return<uint32_t>(ctx, 1);
+        return;
+    }
+#endif
     if (phase == Phase::Unset) {
         phase = start() ? Phase::On : Phase::Off;
-        playing = phase == Phase::On;
+        match_on = phase == Phase::On;
     }
     if (phase != Phase::On || !current) {
         _return<uint32_t>(ctx, 0);
@@ -504,7 +545,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     move_clock((paced ? current->pace_us() : 0) - fast_us);
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
-        playing = false;
+        match_on = false;
         forward.reset();     // the router stops forwarding the port
         _return<uint32_t>(ctx, 0);
         return;
