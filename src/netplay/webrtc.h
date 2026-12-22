@@ -51,4 +51,13 @@ Addr peer_addr(int peer);
 
 }  // namespace netplay::rtc
 
+namespace netplay {
+
+// The page's program as the linker stamped it: the wasm's build_id section, a hash of its code and data, when the page
+// links with -Wl,--build-id (docs/netplay.md, In a browser). Empty without one. For the game check: a page has no
+// program file of its own to read.
+std::vector<uint8_t> page_build_id();
+
+}  // namespace netplay
+
 #endif
