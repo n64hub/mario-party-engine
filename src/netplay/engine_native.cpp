@@ -1,11 +1,12 @@
 // The engine's netplay native, mp_netplay_flush (engine_native.h says how a game calls it), and the engine's part of
 // netplay::Game: the game check's program, ROM and mods, and the save every copy plays on (saves/<game>/online.bin,
-// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), or else from the
-// environment (MPNET_*, docs/netplay.md: the test harness's way); without either the native returns 0 and does nothing.
+// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), from the copy of
+// the program that started this one (restart_into_match, relaunch.h), or else from the environment (MPNET_*,
+// docs/netplay.md: the test harness's way); without any the native returns 0 and does nothing.
 //
 // A match begins at the game's boot, the one state every copy can reach. A match from a room in the running game
-// (start_over_on) takes the game back there first (recomp::restart_game), on the player's own save again if a match
-// before it left the game on online.bin.
+// (restart_into_match) takes the game back there first (recomp::restart_game), on the player's own save again if a
+// match before it left the game on online.bin; where the runtime can't, a new copy of the program is that boot.
 //
 // From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c and gameset.c), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later.
@@ -39,6 +40,7 @@
 #include "../process_threads.h"
 #include "menu.h"
 #include "pads.h"
+#include "relaunch.h"
 #include "sha256.h"
 
 namespace mp_display_list {
@@ -59,7 +61,8 @@ std::mutex pending_mutex;
 std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for the first flush
 std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (UPnP), removed when the match ends
 bool new_save = false;                           // the room's: the match plays on a new save
-std::atomic<bool> start_over_asked = false;      // start_over_on, until the next flush
+std::atomic<bool> start_over_asked = false;      // restart_into_match, until the next flush
+std::atomic<bool> restarts_kept = false;         // the runtime keeps the boot (allow_restarts)
 std::atomic<bool> playing = false;               // a match is on, for other threads
 uint32_t flushes = 0;                            // since the boot
 uint32_t repairs_seen = 0;
@@ -287,6 +290,19 @@ bool start() {
         std::lock_guard<std::mutex> lock(pending_mutex);
         match = std::move(pending);
     }
+    if (!match) {
+        netplay::Lobby::Match handed;
+        std::string why;
+        if (netplay::take_handed_match(handed, why)) {
+            match = std::make_unique<netplay::Lobby::Match>(std::move(handed));
+        } else if (!why.empty()) {
+            std::fprintf(stderr, "[netplay] the match handed to this copy: %s\n", why.c_str());
+            if (hooks().show_message) {
+                hooks().show_message("Online", "The match couldn't be joined: " + why);
+            }
+            return false;
+        }
+    }
     if (match) {
         new_save = match->new_save;
         current = std::make_unique<netplay::Session>(make_game(), match->config);
@@ -345,6 +361,33 @@ bool start_over([[maybe_unused]] uint8_t* rdram) {
 #endif
 }
 
+// The match in a new copy of the program, and this one quits.
+bool relaunch_into(netplay::Lobby::Match match, std::string& why) {
+    if (!netplay::hand_over(std::move(match), {"--game", recomp::current_mod_game_id()}, why)) {
+        return false;
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    ultramodern::quit();
+    return true;
+}
+
+// The match start_over couldn't take the game back for: a new copy plays it, or the player hears why not.
+void relaunch_pending() {
+    std::unique_ptr<netplay::Lobby::Match> match;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex);
+        match = std::move(pending);
+    }
+    std::string why;
+    if (match && !relaunch_into(std::move(*match), why)) {
+        std::fprintf(stderr, "[netplay] the match can't start: %s\n", why.c_str());
+        if (hooks().show_message) {
+            hooks().show_message("Online", "The match couldn't start: " + why);
+        }
+    }
+}
+
 // MPNET_RESTART_AT=N[xK]: a test. The game starts over N flushes after its boot, K times (1), and connects only on the
 // boot after the last.
 struct RestartTest {
@@ -377,6 +420,7 @@ void register_game() {
 #ifdef LIBRECOMP_RESTART_GAME
     if (netplay::online_menu_on() || restart_test().left) {
         recomp::allow_restarts();  // before the game starts: the runtime keeps its boot
+        restarts_kept = true;
     }
 #endif
 }
@@ -394,19 +438,19 @@ void play_match(netplay::Lobby::Match match) {
     pending = std::make_unique<netplay::Lobby::Match>(std::move(match));
 }
 
-bool can_start_over() {
+bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
+    if (playing) {
+        why = "a match is on";
+        return false;
+    }
 #ifdef LIBRECOMP_RESTART_GAME
-    return is_registered && netplay::online_menu_on() && !playing;
-#else
-    return false;
+    if (is_registered && restarts_kept) {
+        play_match(std::move(match));
+        start_over_asked = true;
+        return true;
+    }
 #endif
-}
-
-bool start_over_on(netplay::Lobby::Match& match) {
-    if (!can_start_over()) return false;
-    play_match(std::move(match));
-    start_over_asked = true;
-    return true;
+    return relaunch_into(std::move(match), why);
 }
 
 }  // namespace mp_netplay
@@ -427,6 +471,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     }
     if (start_over_asked.exchange(false)) {
         start_over(rdram);  // doesn't return, unless the runtime didn't keep the boot
+        relaunch_pending();
     }
     if (phase == Phase::Unset) {
         phase = start() ? Phase::On : Phase::Off;

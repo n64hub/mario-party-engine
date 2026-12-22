@@ -7,6 +7,7 @@
 //   netplay_emu --join-room HOST:PORT --room-game GAME_ID [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --host-code --room-players N [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --join-code CODE [--name NAME] [--room-seconds 120] --frames N ...
+//   ... --relaunch: the room's match is played by a new copy of this program (relaunch.h)
 //
 // --join-room joins a game's Online room (lobby.h, the engine's Online menu) at HOST:PORT as a player does, with the
 // game id's room key (room_key), says it is ready and prints each change of the room on stderr; once the host starts
@@ -17,6 +18,10 @@
 // prints {"code": "..."} on stdout at once; once --room-players are in it, ready and on the same game, it gives seat s
 // game port s and starts the match. --join-code joins by that code, says it is ready and waits for the start
 // (tools/netplay/test_room_code.py runs them over a stand-in mailbox, or the real one).
+//
+// --relaunch, after a room: the match is handed to a new copy of this program (relaunch.h's hand_over, as a game whose
+// room is in its own menus starts again into the match), which plays it and prints the results through this one's
+// output; this copy waits for it and exits with its exit code. The new copy says "relaunched": true.
 //
 // Pads: MPNET_PADS (pads.h), random:<1000 + seat> by default. It plays N frames at --fps (a frame that had to wait
 // for the others is late, and the next is a frame after it, as a game's would be at its next vblank), then plays on
@@ -41,6 +46,7 @@
 #include "../lobby.h"
 #include "../netplay.h"
 #include "../pads.h"
+#include "../relaunch.h"
 #include "../room_code.h"
 
 using namespace netplay;
@@ -220,8 +226,15 @@ int main(int argc, char** argv) {
     std::string error;
     Config cfg;
     Lobby::Match match;
-    bool from_room = false;
-    if (const char* where = arg(argc, argv, "--join-room", nullptr)) {
+    bool from_room = false, relaunched = false;
+    if (take_handed_match(match, error)) {
+        cfg = match.config;
+        from_room = relaunched = true;
+    } else if (!error.empty()) {
+        std::fprintf(stderr, "netplay_emu: %s\n", error.c_str());
+        std::printf("{\"room\": %s}\n", json_text(error).c_str());
+        return 1;
+    } else if (const char* where = arg(argc, argv, "--join-room", nullptr)) {
         const char* game_id = arg(argc, argv, "--room-game", nullptr);
         if (!game_id) {
             std::fprintf(stderr, "netplay_emu: --join-room needs --room-game GAME_ID\n");
@@ -248,6 +261,20 @@ int main(int argc, char** argv) {
         from_room = true;
     } else {
         cfg = config_from_env(error);
+    }
+    if (from_room && !relaunched && has(argc, argv, "--relaunch")) {
+        std::fflush(stdout);
+        std::fflush(stderr);
+        int64_t child = 0;
+        std::vector<std::string> args = {"--frames", arg(argc, argv, "--frames", "600"), "--fps",
+                                         arg(argc, argv, "--fps", "60"), "--linger-ms",
+                                         arg(argc, argv, "--linger-ms", "3000")};
+        if (!hand_over(std::move(match), args, error, &child)) {
+            std::fprintf(stderr, "netplay_emu: %s\n", error.c_str());
+            std::printf("{\"room\": %s}\n", json_text(error).c_str());
+            return 1;
+        }
+        return wait_child(child);
     }
     if (cfg.role == Role::Off) {
         std::fprintf(stderr, "netplay_emu: %s\n", error.empty() ? "set MPNET_HOST or MPNET_JOIN" : error.c_str());
@@ -320,10 +347,10 @@ int main(int argc, char** argv) {
     std::printf(
         "{\"seat\": %d, \"seats\": %d, \"delay\": %d, \"wanted\": %u, \"played\": %u, \"ended\": %s, "
         "\"mismatches\": %u, \"first_difference\": %lld, \"repairs\": %u, \"repairs_ok\": %u, \"restarts\": %d, "
-        "\"waits\": %u, \"wait_max_ms\": %u, \"ping_ms\": %u, \"linked\": %u}\n",
+        "\"waits\": %u, \"wait_max_ms\": %u, \"ping_ms\": %u, \"linked\": %u, \"relaunched\": %s}\n",
         s.seat(), s.seats(), s.delay(), frames, played, json_text(why).c_str(), st.mismatches,
         st.first_difference == 0xFFFFFFFFu ? -1LL : (long long)st.first_difference, st.repairs, st.repairs_ok,
-        restarts_seen, st.waits, st.wait_max_ms, st.ping_ms, st.linked);
+        restarts_seen, st.waits, st.wait_max_ms, st.ping_ms, st.linked, relaunched ? "true" : "false");
     std::fflush(stdout);
     return played == frames ? 0 : 1;
 }

@@ -44,6 +44,9 @@ public:
     static std::unique_ptr<PortForward> open(uint16_t port, std::string& why, const UpnpOptions& options = upnp_options());
     // Removes the forward, on a thread of its own: returns at once.
     ~PortForward();
+    // Leaves the forward on the router when this goes, for a new copy of the program to open again (relaunch.h): it
+    // stops renewing it, and the new copy's open() replaces it as ours.
+    void keep();
     PortForward(const PortForward&) = delete;
     PortForward& operator=(const PortForward&) = delete;
 

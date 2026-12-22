@@ -179,6 +179,7 @@ struct PortForward::State {
     std::mutex m;
     std::condition_variable cv;
     bool quit = false;
+    bool kept = false;  // keep(): not removed at the end
 
     // A SOAP call to the router's connection service: the HTTP status, the UPnP error code (718, ...) in err.
     int soap(const char* action, const std::string& args, std::string& out, int& err) const {
@@ -348,8 +349,9 @@ struct PortForward::State {
             add(ext, err);
             lock.lock();
         }
+        bool leave_it = kept;
         lock.unlock();
-        remove(ext);
+        if (!leave_it) remove(ext);
     }
 };
 
@@ -380,6 +382,11 @@ PortForward::~PortForward() {
     std::lock_guard<std::mutex> lock(s_->m);
     s_->quit = true;
     s_->cv.notify_all();
+}
+
+void PortForward::keep() {
+    std::lock_guard<std::mutex> lock(s_->m);
+    s_->kept = true;
 }
 
 uint16_t PortForward::external_port() const { return s_->ext; }

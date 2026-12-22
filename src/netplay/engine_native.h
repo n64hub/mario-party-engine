@@ -18,8 +18,9 @@
 //   Once the match ends it returns 0 again and the game plays on alone.
 //
 // and, once its hooks are filled, it calls register_game(): the start menu then shows Online (menu.h), whose room hands
-// the match to the native with play_match(). Without a match from the menu, the native takes one from the
-// environment (MPNET_*, the test harness's way); with neither it returns 0 and does nothing.
+// the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the
+// copy before it (restart_into_match), or else from the environment (MPNET_*, the test harness's way); with none it
+// returns 0 and does nothing.
 #pragma once
 
 #include <functional>
@@ -89,11 +90,14 @@ netplay::GameSet identity_before_start(const std::string& mod_game_id);
 // The match the room started: the game's first flush connects it (Session::use_socket, connect).
 void play_match(netplay::Lobby::Match match);
 
-// The same from a room in the running game (its own menus' Online, room.h): the game starts over from its boot at its
-// next flush, in the same window, and that boot's first flush connects the match, so every copy starts it from the same
-// state however long each played before. Any thread. False, with the match left alone, when the game can't start over
-// (a runtime without recomp::restart_game) or is in a match.
-bool can_start_over();
-bool start_over_on(netplay::Lobby::Match& match);
+// The match a room inside the running game started (a game whose own menus have Online): every copy starts the game
+// again into it, so that all play it from the same state however long each played before. Any thread.
+//   - Where the runtime can take a running game back to its boot (recomp::restart_game), the game starts over in place,
+//     in the same window, at its next flush, and that boot's first flush connects the match.
+//   - Otherwise this hands the match to a new copy of the program, started with --game <this game> on the match's port
+//     (relaunch.h), and quits this one; the new copy's first flush takes the match and connects it.
+// False, with why, in a match, or if the new copy couldn't be started (a page can't: relaunch.h): the match is closed
+// and this copy plays on.
+bool restart_into_match(netplay::Lobby::Match match, std::string& why);
 
 }  // namespace mp_netplay
