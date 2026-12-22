@@ -157,6 +157,8 @@ RoomPages::State RoomPages::update() {
             } else {
                 pings_at = now;
             }
+            // The host's answer: the room is another page than the wait for it, whose Cancel is its Leave Room.
+            if (at == At::Room && view.stage == LobbyStage::Connecting && v.stage != view.stage) screens++;
             view = std::move(v);
             if (at == At::Remove && view.players.size() < 2) go(At::Settings);
         }
