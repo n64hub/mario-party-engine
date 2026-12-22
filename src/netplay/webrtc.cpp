@@ -209,6 +209,21 @@ EM_JS(void, mpnet_js_query, (char* out, int cap), {
     stringToUTF8(lines, out, cap);
 });
 
+// The wasm's build_id section (a length, then the id) in out: its size, 0 for none. Every thread of a page has the
+// module, so any may ask.
+EM_JS(int, mpnet_js_build_id, (uint8_t* out, int cap), {
+    try {
+        var s = WebAssembly.Module.customSections(wasmModule, 'build_id');
+        if (!s.length) return 0;
+        var b = new Uint8Array(s[0]);
+        if (b.length < 2 || b[0] != b.length - 1 || b.length - 1 > cap) return 0;
+        HEAPU8.set(b.subarray(1), out);
+        return b.length - 1;
+    } catch (x) {
+        return 0;
+    }
+});
+
 namespace {
 
 // A page has no environment of its own: the MPNET_ parameters in its address are it (?MPNET_ONLINE=1&MPNET_LOG=...),
@@ -232,6 +247,12 @@ __attribute__((constructor)) void page_environment() {
 }  // namespace
 
 namespace netplay {
+
+std::vector<uint8_t> page_build_id() {
+    std::vector<uint8_t> id(64);
+    id.resize(size_t(mpnet_js_build_id(id.data(), int(id.size()))));
+    return id;
+}
 
 // ---- the room's socket ----
 

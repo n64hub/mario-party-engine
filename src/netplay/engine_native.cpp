@@ -42,6 +42,7 @@
 #include "pads.h"
 #include "relaunch.h"
 #include "sha256.h"
+#include "webrtc.h"
 
 namespace mp_display_list {
 float picture_aspect();  // src/display_list.h: the window's picture's shape (src/aspect_ratio.cpp)
@@ -86,15 +87,21 @@ void move_clock(int64_t us) {
 #endif
 }
 
-std::filesystem::path own_program() {
-#ifdef _WIN32
+// This program into the hash: its file, or in a page the build id its linker stamped it with (webrtc.h). False when it
+// can't be read: the game check then has the version alone.
+bool add_own_program(netplay::Sha256& hash) {
+#if defined(__EMSCRIPTEN__)
+    std::vector<uint8_t> id = netplay::page_build_id();
+    hash.add(id.data(), id.size());
+    return !id.empty();
+#elif defined(_WIN32)
     std::wstring path(32768, L'\0');
     DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
     path.resize(n);
-    return std::filesystem::path(path);
+    return hash.add_file(std::filesystem::path(path));
 #else
     std::error_code ec;
-    return std::filesystem::read_symlink("/proc/self/exe", ec);
+    return hash.add_file(std::filesystem::read_symlink("/proc/self/exe", ec));
 #endif
 }
 
@@ -119,7 +126,7 @@ netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
     program.kind = netplay::ItemKind::Program;
     program.version = recomp::get_project_version().to_string();
     netplay::Sha256 exe;
-    if (exe.add_file(own_program())) {
+    if (add_own_program(exe)) {
         program.code = first16(exe.finish());
     }
     set.push_back(program);
