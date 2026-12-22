@@ -228,8 +228,12 @@
 // goes on so, as it turns to its first face from rest and to each after from one it was put at, nor the setup star's
 // back, from rest. But the setup's stars, put back to start a spin, may: one went 25.7 degrees, then 77.1 and 51.4, and
 // the frame between drew it 38 degrees on and the card on its face at its own turn, the card twice. So a part that goes
-// on so at the place of another model's part (as below) is still drawn at its own matrix, and the parts at its place
-// with it: two models at one place are one thing the game put somewhere else, where a foot turns alone.
+// on so at the place of another model's part (as below) that turned more than 75 degrees too is still drawn at its own
+// matrix, and the parts at its place with it: two models that turn that far at one place are one thing the game put
+// somewhere else, where a foot turns alone. A foot is at the place of another model's part all the same, its player's
+// shadow, which doesn't turn: Wario's walk on the board turns a leg 77 to 105 degrees in 3 of its 11 frames, going on
+// with its turn, 5 units from his shadow and 2,000 from the eye, and held for the shadow, all of him stood still for
+// those frames and then stepped (n64hub/mario-party-trinity-recomp#312).
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -607,16 +611,6 @@
 
 #include "display_list.h"
 #include "librecomp/helpers.hpp"
-#include <cstdio>
-#include <cstdlib>
-namespace {
-    FILE* dbg_log() {
-        static FILE* f = []() { const char* p = std::getenv("MP_MODEL_LOG"); return p ? std::fopen(p, "w") : nullptr; }();
-        return f;
-    }
-    float dbg_trace = 3.0f;
-    bool dbg_far = false, dbg_blinked = false, dbg_passed = false, dbg_signchg = false;
-}
 
 namespace {
     constexpr int32_t SLOTS = 128;
@@ -2200,7 +2194,6 @@ namespace {
             seen_frame = frame;
         }
         auto it = seen.find(id);
-        dbg_trace = 3.0f;
         paired = (it != seen.end()) && (it->second.frame == frame - 1);
         turned = paired && turning(it->second.pose, now);
         went_on = false;
@@ -2315,7 +2308,6 @@ namespace {
             }
             float axis[3];
             float trace = turn_between(it->second.pose, now, axis);
-            dbg_trace = trace;
             float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
             const float* spin = it->second.spin;
             bool going_on = (trace > FLIP_TRACE) && (length >= SPIN_AXIS) &&
@@ -2342,8 +2334,6 @@ namespace {
         }
         bool same = (it == seen.end()) ||
                     ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
-        dbg_far = far && !spun; dbg_blinked = blinked; dbg_passed = passed;
-        dbg_signchg = (it != seen.end()) && (it->second.pose.sign != now.sign);
         seen[id] = next;
         // A part that collapses what it draws isn't interpolated (nothing is drawn), unless it is flat and was flat in
         // the frame before, or is new (the header says why).
@@ -3297,14 +3287,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             continue;
         }
         if (here.own) {
-            if (dbg_log() && !other.own) std::fprintf(dbg_log(), "S %d %08x by %08x\n", frame, other.id, id);
             other.own = true;
             other.spreads = true;
             other.keep = false;
             regroup(rdram, other, false, STILL);
         }
         else {
-            if (dbg_log() && !here.own) std::fprintf(dbg_log(), "S %d %08x by %08x\n", frame, id, other.id);
             here.own = true;
             here.spreads = true;
             keep = false;
@@ -3369,14 +3357,6 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     if (placed_count < PLACED) {
         part_placed = (int32_t)placed_count;
         placed[placed_count++] = here;
-    }
-    if (dbg_log()) {
-        float r = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
-        float deg = std::acos(std::fmax(-1.0f, std::fmin(1.0f, (dbg_trace - 1.0f) / 2.0f))) * 57.29578f;
-        std::fprintf(dbg_log(), "P %d %08x d=%08x own=%d keep=%d paired=%d far=%d blink=%d pass=%d sign=%d cut=%d deg=%.1f r=%.0f o=%.1f,%.1f,%.1f\n",
-                     frame, id, (uint32_t)slot_data[(id >> MODEL_SHIFT) & (SLOTS - 1)], (int)here.own, (int)keep, (int)paired,
-                     (int)dbg_far, (int)dbg_blinked, (int)dbg_passed, (int)dbg_signchg, (int)cut[camera], deg, r, origin[0], origin[1], origin[2]);
-        std::fflush(dbg_log());
     }
     pushed = true;
     return at;
