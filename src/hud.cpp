@@ -5676,6 +5676,358 @@ extern "C" void mp_hud_list_picture_end(uint8_t* rdram, gpr end, uint32_t size) 
     MEM_W(command + 4, moved_end) = end_word1;
 }
 
+namespace {
+    // The frame's display list a sprite is drawn into, from mp_hud_sprite_list: its start, its size in bytes and the
+    // game's frame number. 0 for none told.
+    gpr frame_list = 0;
+    int32_t frame_list_bytes = 0;
+    int32_t frame_list_frame = 0;
+    // The vertices join_triangle_strips put at the top of frame_list this frame, in bytes.
+    int32_t strip_vertex_bytes = 0;
+    gpr strip_vertex_list = 0;
+    int32_t strip_vertex_frame = 0;
+
+    // Room for bytes of vertices at the top of the frame's display list, below those already put there this frame,
+    // with head the list's next command: 0 where the list isn't known, head isn't in it, or the vertices would take
+    // more than an eighth of the list or leave less than a quarter of it between head and them. The game draws its
+    // frame in no more than half the list (patches/display_lists.c doubles it), and the engine's tags stop a quarter
+    // short of its end (src/model_ids.cpp), so neither reaches them.
+    gpr strip_vertex_room(int32_t bytes, gpr head) {
+        if ((frame_list == 0) || (frame_list_bytes <= 0) || (head < frame_list) ||
+            (head >= frame_list + (gpr)frame_list_bytes)) {
+            return 0;
+        }
+        if ((strip_vertex_list != frame_list) || (strip_vertex_frame != frame_list_frame)) {
+            strip_vertex_list = frame_list;
+            strip_vertex_frame = frame_list_frame;
+            strip_vertex_bytes = 0;
+        }
+        int32_t used = strip_vertex_bytes + ((bytes + 15) & ~15);
+        gpr at = frame_list + (gpr)(frame_list_bytes - used);
+        if ((used > frame_list_bytes / 8) || ((int64_t)at - (int64_t)head < frame_list_bytes / 4)) {
+            return 0;
+        }
+        strip_vertex_bytes = used;
+        return at;
+    }
+
+    // F3DEX2's G_VTX, G_TRI2 and gSPBranchList's commands, and its vertex's size.
+    constexpr uint32_t G_VTX_OP = 0x01;
+    constexpr uint32_t G_TRI2_OP = 0x06;
+    constexpr int32_t VERTEX_BYTES = 16;
+    // The vertices F3DEX2 holds at once.
+    constexpr int32_t VERTEX_CACHE = 32;
+
+    // A strip of a sprite drawn in triangles (a G_VTX of four vertices and a G_TRI2 of the two triangles between them):
+    // its first and last command, what it is drawn from (texture image, the load tile's and its own tile's settings,
+    // its LoadTile and tile size), its corners' vertices (top left, top right, bottom left, bottom right: its top the
+    // first row it loaded), the rows it loaded, and its G_TRI2's six vertices as those corners (0 to 3).
+    struct TriangleStrip {
+        int first, last;
+        Command image, load_tile, own_tile, load, size;
+        gpr corner[4];
+        int32_t from, to;
+        int32_t x[4], y[4], z[4], s[4], t[4];
+        int role[6];
+    };
+
+    bool read_triangle_strip(uint8_t* rdram, TriangleStrip& strip, gpr vertices, const Command& tri) {
+        int32_t index[6] = {
+            (int32_t)((tri.w0 >> 16) & 0xFF) / 2, (int32_t)((tri.w0 >> 8) & 0xFF) / 2, (int32_t)(tri.w0 & 0xFF) / 2,
+            (int32_t)((tri.w1 >> 16) & 0xFF) / 2, (int32_t)((tri.w1 >> 8) & 0xFF) / 2, (int32_t)(tri.w1 & 0xFF) / 2,
+        };
+        int32_t x[4], y[4], z[4], s[4], t[4];
+        for (int i = 0; i < 4; i++) {
+            gpr v = vertices + i * VERTEX_BYTES;
+            x[i] = (int16_t)MEM_H(0, v);
+            y[i] = (int16_t)MEM_H(2, v);
+            z[i] = (int16_t)MEM_H(4, v);
+            s[i] = (int16_t)MEM_H(8, v);
+            t[i] = (int16_t)MEM_H(10, v);
+        }
+        // Its corners: the two of the lesser t its top, each pair's lesser s its left.
+        int order[4] = {0, 1, 2, 3};
+        std::sort(order, order + 4, [&](int a, int b) { return (t[a] != t[b]) ? (t[a] < t[b]) : (s[a] < s[b]); });
+        int tl = order[0], tr = order[1], bl = order[2], br = order[3];
+        if ((t[tl] != t[tr]) || (t[bl] != t[br]) || (t[tl] >= t[bl]) || (s[tl] >= s[tr]) || (s[tl] != s[bl]) ||
+            (s[tr] != s[br]) || (x[tl] != x[bl]) || (x[tr] != x[br]) || (y[tl] != y[tr]) || (y[bl] != y[br]) ||
+            (z[tl] != z[tr]) || (z[tl] != z[bl]) || (z[tl] != z[br])) {
+            return false;
+        }
+        // Each side's two vertices alike but for their y and t (their flag, colour or normal).
+        for (int pair = 0; pair < 2; pair++) {
+            gpr a = vertices + (pair == 0 ? tl : tr) * VERTEX_BYTES, b = vertices + (pair == 0 ? bl : br) * VERTEX_BYTES;
+            if ((MEM_H(6, a) != MEM_H(6, b)) || (MEM_W(12, a) != MEM_W(12, b))) {
+                return false;
+            }
+        }
+        int corner_of[4];
+        corner_of[tl] = 0;
+        corner_of[tr] = 1;
+        corner_of[bl] = 2;
+        corner_of[br] = 3;
+        int from_corner[4] = {tl, tr, bl, br};
+        for (int i = 0; i < 6; i++) {
+            if (index[i] > 3) {
+                return false;
+            }
+            strip.role[i] = corner_of[index[i]];
+        }
+        for (int c = 0; c < 4; c++) {
+            int i = from_corner[c];
+            strip.corner[c] = vertices + i * VERTEX_BYTES;
+            strip.x[c] = x[i];
+            strip.y[c] = y[i];
+            strip.z[c] = z[i];
+            strip.s[c] = s[i];
+            strip.t[c] = t[i];
+        }
+        return true;
+    }
+
+    // Its rows' height in its vertices' y and t: false where a row isn't a whole number of either.
+    bool row_steps(const TriangleStrip& strip, int32_t& dy, int32_t& dt) {
+        int32_t rows = strip.to - strip.from + 1;
+        int32_t height = strip.y[2] - strip.y[0], texels = strip.t[2] - strip.t[0];
+        if ((rows <= 0) || (height % rows != 0) || (texels % rows != 0)) {
+            return false;
+        }
+        dy = height / rows;
+        dt = texels / rows;
+        return (dy != 0) && (dt != 0);
+    }
+
+    // Whether next goes on from strip: the next rows of the same picture, loaded and drawn alike, its top the same
+    // vertices as strip's bottom, its rows as tall, and both two rows tall or more.
+    bool goes_on(const TriangleStrip& strip, const TriangleStrip& next) {
+        int32_t dy, dt, next_dy, next_dt;
+        if (!row_steps(strip, dy, dt) || !row_steps(next, next_dy, next_dt) || (dy != next_dy) || (dt != next_dt) ||
+            (next.from != strip.to + 1) || (strip.to - strip.from < 1) || (next.to - next.from < 1) ||
+            (columns(strip.load) != columns(next.load)) || (columns(strip.size) != columns(next.size))) {
+            return false;
+        }
+        for (int c = 0; c < 2; c++) {
+            if ((next.x[c] != strip.x[c + 2]) || (next.y[c] != strip.y[c + 2]) || (next.z[c] != strip.z[c + 2]) ||
+                (next.s[c] != strip.s[c + 2]) || (next.t[c] != strip.t[c + 2]) ||
+                (MEM_W(12, next.corner[c]) != MEM_W(12, strip.corner[c])) ||
+                (MEM_H(6, next.corner[c]) != MEM_H(6, strip.corner[c]))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A sprite drawn in triangles a few rows at a time (Mario Party 3's Log Jam hills and grass, 320 texels of colour
+    // indices in strips of 6 rows, each its own load and two triangles) is joined as join_strips joins one of texture
+    // rectangles: where a strip goes on from the one above it (goes_on), the one above stops a texel short, the next
+    // starts a texel later, and between them the two rows each side of the join are loaded and drawn over those two
+    // texels. Its strips' vertices are the game's, shared from one strip to the next, so each strip and join is drawn
+    // from vertices of its own put at the top of the frame's display list (strip_vertex_room), and its commands are
+    // rewritten in their own place: the image and tile settings once, then each strip's and join's load, tile size
+    // and two triangles, the vertices loaded up to F3DEX2's 32 at a time. Left as drawn where any strip isn't one
+    // (read_triangle_strip), its strips aren't all drawn from the same picture and tiles, it is drawn through anything
+    // else between them, a join wouldn't fit in TMEM's room its strips take, or the list has no room.
+    void join_triangle_strips(uint8_t* rdram, gpr gfx, gpr start) {
+        gpr end = (int32_t)MEM_W(0, gfx);
+        if ((start == 0) || (frame_list == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
+            return;
+        }
+        int count = (end - start) / 8;
+        std::vector<Command> commands(count);
+        for (int i = 0; i < count; i++) {
+            commands[i] = {(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+        }
+        // The run of strips: from the command after the last that isn't a strip's, up to the last G_TRI2.
+        std::vector<TriangleStrip> strips;
+        Command image{}, tiles[8]{}, load{}, size{};
+        gpr vertices = 0;
+        int run_first = -1, strip_first = -1;
+        for (int i = 0; i < count; i++) {
+            const Command& c = commands[i];
+            uint32_t op = c.w0 >> 24;
+            if (strip_first < 0) {
+                strip_first = i;
+            }
+            if ((op == 0xE6) || (op == 0xE7) || (op == 0xE8)) {
+                continue;
+            } else if (op == 0xFD) {
+                image = c;
+            } else if (op == 0xF5) {
+                tiles[(c.w1 >> 24) & 7] = c;
+            } else if (op == 0xF4) {
+                load = c;
+            } else if (op == 0xF2) {
+                size = c;
+            } else if ((op == G_VTX_OP) && (((c.w0 >> 12) & 0xFF) == 4) && (((c.w0 >> 1) & 0x7F) == 4) &&
+                       (vertices == 0) && (((c.w1 >> 24) & 0xF) == 0)) {
+                // Its vertices at an address of RDRAM's own (segment 0), as F3DEX2 reads it.
+                vertices = (gpr)(int32_t)(0x80000000u | (c.w1 & 0x00FFFFFFu));
+            } else if ((op == G_TRI2_OP) && (vertices != 0) && (image.w0 != 0) && (load.w0 != 0) && (size.w0 != 0)) {
+                TriangleStrip strip{};
+                strip.first = strip_first;
+                strip.last = i;
+                strip.image = image;
+                strip.load_tile = tiles[(load.w1 >> 24) & 7];
+                strip.own_tile = tiles[(size.w1 >> 24) & 7];
+                strip.load = load;
+                strip.size = size;
+                strip.from = first_row(load);
+                strip.to = last_row(load);
+                bool whole = (strip.from >= 0) && (strip.to >= strip.from) && (first_row(size) == strip.from) &&
+                             (last_row(size) == strip.to) && (((load.w1 >> 24) & 7) != ((size.w1 >> 24) & 7)) &&
+                             (strip.load_tile.w0 != 0) && (strip.own_tile.w0 != 0) &&
+                             ((strip.own_tile.w1 & MASK_T) == 0);
+                if (!whole || !read_triangle_strip(rdram, strip, vertices, c)) {
+                    return;
+                }
+                if (strips.empty()) {
+                    run_first = strip_first;
+                }
+                strips.push_back(strip);
+                vertices = 0;
+                strip_first = -1;
+            } else if (strips.empty()) {
+                // Commands before the first strip: what its run starts after.
+                image = {};
+                load = {};
+                size = {};
+                vertices = 0;
+                strip_first = -1;
+            } else {
+                break;
+            }
+        }
+        if (strips.size() < 2) {
+            return;
+        }
+        const TriangleStrip& first = strips[0];
+        int32_t most_rows = 0;
+        for (const TriangleStrip& strip : strips) {
+            if (!same(strip.image, first.image) || !same(strip.load_tile, first.load_tile) ||
+                !same(strip.own_tile, first.own_tile) || (((strip.load.w1 >> 24) & 7) != ((first.load.w1 >> 24) & 7)) ||
+                (((strip.size.w1 >> 24) & 7) != ((first.size.w1 >> 24) & 7))) {
+                return;
+            }
+            most_rows = std::max(most_rows, strip.to - strip.from + 1);
+        }
+        // A join loads four rows: two each side.
+        constexpr int32_t JOIN_ROWS = 4;
+        const int n = (int)strips.size();
+        std::vector<bool> joined(n, false);
+        bool any = false;
+        for (int k = 0; k + 1 < n; k++) {
+            joined[k] = (most_rows >= JOIN_ROWS) && goes_on(strips[k], strips[k + 1]);
+            any = any || joined[k];
+        }
+        if (!any) {
+            return;
+        }
+        // The quads drawn, top to bottom: each strip's own rows (less a texel each side it joins), and each join. A
+        // quad's top and bottom are edges, each a row of a strip; one going on from the quad above shares its edge.
+        struct Edge {
+            int strip;
+            int32_t row;
+        };
+        struct Quad {
+            int top, bottom, strip;
+            Command load, size;
+        };
+        std::vector<Edge> edges;
+        std::vector<Quad> quads;
+        auto edge = [&](int strip, int32_t row, bool goes_on_from_last) {
+            if (goes_on_from_last && !edges.empty() && (edges.back().row == row)) {
+                return (int)edges.size() - 1;
+            }
+            edges.push_back({strip, row});
+            return (int)edges.size() - 1;
+        };
+        for (int k = 0; k < n; k++) {
+            const TriangleStrip& strip = strips[k];
+            bool above = (k > 0) && joined[k - 1];
+            int32_t top = strip.from + (above ? 1 : 0), bottom = strip.to + 1 - (joined[k] ? 1 : 0);
+            if (bottom > top) {
+                int t = edge(k, top, above);
+                int b = edge(k, bottom, false);
+                quads.push_back({t, b, k, strip.load, strip.size});
+            }
+            if (joined[k]) {
+                int t = edge(k, strip.to, true);
+                int b = edge(k, strip.to + 2, false);
+                quads.push_back({t, b, k, with_rows(strip.load, strip.to - 1, strip.to + 2),
+                                 with_rows(strip.size, strip.to - 1, strip.to + 2)});
+            }
+        }
+        // The commands: the image and tiles once, then each quad's load, size and triangles, a G_VTX before the first
+        // quad of each run of edges F3DEX2 holds at once.
+        std::vector<Command> out;
+        out.push_back(first.image);
+        out.push_back(first.load_tile);
+        out.push_back(first.own_tile);
+        gpr room = strip_vertex_room((int32_t)edges.size() * 2 * VERTEX_BYTES, end);
+        if (room == 0) {
+            return;
+        }
+        int batch = -1;
+        for (const Quad& q : quads) {
+            if ((batch < 0) || (q.bottom >= batch + VERTEX_CACHE / 2)) {
+                batch = q.top;
+                int loaded = std::min((int)edges.size() - batch, VERTEX_CACHE / 2) * 2;
+                out.push_back({(G_VTX_OP << 24) | ((uint32_t)loaded << 12) | ((uint32_t)loaded << 1),
+                               (uint32_t)(room + batch * 2 * VERTEX_BYTES)});
+            }
+            out.push_back(q.load);
+            out.push_back(q.size);
+            // The game's two triangles, their corners this quad's.
+            int slot[4] = {(q.top - batch) * 2, (q.top - batch) * 2 + 1, (q.bottom - batch) * 2,
+                           (q.bottom - batch) * 2 + 1};
+            const int* role = strips[q.strip].role;
+            out.push_back({(G_TRI2_OP << 24) | ((uint32_t)slot[role[0]] * 2 << 16) | ((uint32_t)slot[role[1]] * 2 << 8) |
+                               ((uint32_t)slot[role[2]] * 2),
+                           ((uint32_t)slot[role[3]] * 2 << 16) | ((uint32_t)slot[role[4]] * 2 << 8) |
+                               ((uint32_t)slot[role[5]] * 2)});
+        }
+        int run_last = strips.back().last;
+        int run_count = run_last - run_first + 1;
+        if ((int)out.size() > run_count) {
+            // Given back: the vertices are the last put at the list's top.
+            strip_vertex_bytes -= ((int32_t)edges.size() * 2 * VERTEX_BYTES + 15) & ~15;
+            return;
+        }
+        // The vertices: each edge's left and right, copied from its strip's top corners with their y and t its row's.
+        for (int e = 0; e < (int)edges.size(); e++) {
+            const TriangleStrip& strip = strips[edges[e].strip];
+            int32_t dy = 0, dt = 0;
+            row_steps(strip, dy, dt);
+            int32_t rows = edges[e].row - strip.from;
+            for (int side = 0; side < 2; side++) {
+                gpr from = strip.corner[side];
+                gpr to = room + (e * 2 + side) * VERTEX_BYTES;
+                for (int w = 0; w < VERTEX_BYTES; w += 4) {
+                    MEM_W(w, to) = MEM_W(w, from);
+                }
+                MEM_H(2, to) = (int16_t)(strip.y[side] + rows * dy);
+                MEM_H(10, to) = (int16_t)(strip.t[side] + rows * dt);
+            }
+        }
+        std::vector<Command> rewritten(commands.begin(), commands.begin() + run_first);
+        rewritten.insert(rewritten.end(), out.begin(), out.end());
+        rewritten.insert(rewritten.end(), commands.begin() + run_last + 1, commands.end());
+        for (int i = 0; i < (int)rewritten.size(); i++) {
+            MEM_W(i * 8, start) = (int32_t)rewritten[i].w0;
+            MEM_W(i * 8 + 4, start) = (int32_t)rewritten[i].w1;
+        }
+        MEM_W(0, gfx) = (int32_t)(start + (gpr)rewritten.size() * 8);
+    }
+}
+
+// mp_hud_sprite_list(list, bytes, frame), from a game's hook as it draws a sprite: the frame's display list the sprite
+// is drawn into, its size in bytes and the game's frame number, where join_triangle_strips puts a sprite's vertices.
+extern "C" void mp_hud_sprite_list(uint8_t* rdram, gpr list, int32_t bytes, int32_t frame) {
+    frame_list = list;
+    frame_list_bytes = bytes;
+    frame_list_frame = frame;
+}
+
 // The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
 // commands at commands, for one it moved). How many commands it wrote.
 static int reach_end(uint8_t* rdram, GfxCommand* commands) {
@@ -5701,6 +6053,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
         join_strips(rdram, gfx, sprite_start, sprite_drawn);
+        join_triangle_strips(rdram, gfx, sprite_start);
         zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
         sprite_zoom = 0.0f;
         sprite_open_gfx = 0;
@@ -5714,6 +6067,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     turned_end(rdram, gfx);
     sprite_open_gfx = 0;
     join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
+    join_triangle_strips(rdram, gfx, sprite_start);
     nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
     sprite_gliding = false;
     if (lower_sprite(rdram, gfx, sprite_start, sprite_drawn)) {
