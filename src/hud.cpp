@@ -5833,10 +5833,20 @@ namespace {
     // and two triangles, the vertices loaded up to F3DEX2's 32 at a time. Left as drawn where any strip isn't one
     // (read_triangle_strip), its strips aren't all drawn from the same picture and tiles, it is drawn through anything
     // else between them, a join wouldn't fit in TMEM's room its strips take, or the list has no room.
+    // PROBE (not for merge): where join_triangle_strips gave up.
+    void tri_probe(int line, gpr start, gpr gfx, uint8_t* rdram) {
+        static int n = 0;
+        if ((std::getenv("MP_HUD_PROBE") != nullptr) && (n++ < 3000)) {
+            std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d
+", line, (uint32_t)start,
+                (uint32_t)MEM_W(0, gfx), (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
+        }
+    }
+
     void join_triangle_strips(uint8_t* rdram, gpr gfx, gpr start) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (frame_list == 0) || (end <= start) || ((end - start) / 8 > SPRITE_COMMANDS)) {
-            return;
+            { tri_probe(__LINE__, start, gfx, rdram); return; }
         }
         int count = (end - start) / 8;
         std::vector<Command> commands(count);
@@ -5884,7 +5894,7 @@ namespace {
                              (strip.load_tile.w0 != 0) && (strip.own_tile.w0 != 0) &&
                              ((strip.own_tile.w1 & MASK_T) == 0);
                 if (!whole || !read_triangle_strip(rdram, strip, vertices, c)) {
-                    return;
+                    { tri_probe(__LINE__, start, gfx, rdram); return; }
                 }
                 if (strips.empty()) {
                     run_first = strip_first;
@@ -5904,7 +5914,7 @@ namespace {
             }
         }
         if (strips.size() < 2) {
-            return;
+            { tri_probe(__LINE__, start, gfx, rdram); return; }
         }
         const TriangleStrip& first = strips[0];
         int32_t most_rows = 0;
@@ -5912,7 +5922,7 @@ namespace {
             if (!same(strip.image, first.image) || !same(strip.load_tile, first.load_tile) ||
                 !same(strip.own_tile, first.own_tile) || (((strip.load.w1 >> 24) & 7) != ((first.load.w1 >> 24) & 7)) ||
                 (((strip.size.w1 >> 24) & 7) != ((first.size.w1 >> 24) & 7))) {
-                return;
+                { tri_probe(__LINE__, start, gfx, rdram); return; }
             }
             most_rows = std::max(most_rows, strip.to - strip.from + 1);
         }
@@ -5926,7 +5936,7 @@ namespace {
             any = any || joined[k];
         }
         if (!any) {
-            return;
+            { tri_probe(__LINE__, start, gfx, rdram); return; }
         }
         // The quads drawn, top to bottom: each strip's own rows (less a texel each side it joins), and each join. A
         // quad's top and bottom are edges, each a row of a strip; one going on from the quad above shares its edge.
@@ -5971,7 +5981,7 @@ namespace {
         out.push_back(first.own_tile);
         gpr room = strip_vertex_room((int32_t)edges.size() * 2 * VERTEX_BYTES, end);
         if (room == 0) {
-            return;
+            { tri_probe(__LINE__, start, gfx, rdram); return; }
         }
         int batch = -1;
         for (const Quad& q : quads) {
@@ -5997,7 +6007,7 @@ namespace {
         if ((int)out.size() > run_count) {
             // Given back: the vertices are the last put at the list's top.
             strip_vertex_bytes -= ((int32_t)edges.size() * 2 * VERTEX_BYTES + 15) & ~15;
-            return;
+            { tri_probe(__LINE__, start, gfx, rdram); return; }
         }
         // The vertices: each edge's left and right, copied from its strip's top corners with their y and t its row's.
         for (int e = 0; e < (int)edges.size(); e++) {
@@ -6023,6 +6033,7 @@ namespace {
             MEM_W(i * 8 + 4, start) = (int32_t)rewritten[i].w1;
         }
         MEM_W(0, gfx) = (int32_t)(start + (gpr)rewritten.size() * 8);
+        tri_probe(0, start, gfx, rdram);
     }
 }
 
