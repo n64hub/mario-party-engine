@@ -6,12 +6,14 @@
 //   three    a host and two guests, whose pads go through the host (a page's guests have no straight link): the
 //            room says so, and the match plays the same game on all three
 //   nocode   a code nobody hosts: join_by_code says no room is open, in the time it is given
+//   nobox    no MPNET_MAILBOX: a page has no mailbox (ntfy.sh refuses pages), so no room codes, saying so
 //
 // The page posts its lines to /result when it is done, the last "all passed" or "N failed".
 #include <emscripten.h>
 
 #include <chrono>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -21,6 +23,7 @@
 #include <vector>
 
 #include "../lobby.h"
+#include "../mailbox.h"
 #include "../room_code.h"
 #include "../netplay.h"
 
@@ -175,6 +178,16 @@ void test_nocode() {
     CHECK(now_ms() - t0 < 6000, "gave up after %d ms", int(now_ms() - t0));
 }
 
+void test_nobox() {
+    std::string was = std::getenv("MPNET_MAILBOX") ? std::getenv("MPNET_MAILBOX") : "";
+    unsetenv("MPNET_MAILBOX");
+    CHECK(mailbox_server().empty(), "the mailbox: %s", mailbox_server().c_str());
+    std::string code, why;
+    auto l = host_by_code(options("Host"), code, why);
+    CHECK(l == nullptr && why.find("no mailbox") != std::string::npos, "why: %s", why.c_str());
+    if (!was.empty()) setenv("MPNET_MAILBOX", was.c_str(), 1);
+}
+
 EM_JS(void, post_result, (const char* text), {
     var x = new XMLHttpRequest();
     x.open('POST', '/result', false);
@@ -187,7 +200,7 @@ int main() {
     struct Test {
         const char* name;
         void (*run)();
-    } tests[] = {{"two", test_two}, {"three", test_three}, {"nocode", test_nocode}};
+    } tests[] = {{"two", test_two}, {"three", test_three}, {"nocode", test_nocode}, {"nobox", test_nobox}};
     for (auto& t : tests) {
         int before = failures;
         say("%s", t.name);

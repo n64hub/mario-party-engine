@@ -82,8 +82,9 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **The mailbox is read every second** (`GET <server>/<topic>/json?since=all&poll=1`, XMLHttpRequest from the room's
   thread): a page can't read a stream as it comes. A note is read once (by its id).
 - **ntfy.sh refuses pages.** Its front end answers every publish that carries an `Origin` header (every request a
-  page makes does) with 403 `blocked`; reading works. A page's mailbox is a server that accepts pages: ntfy's own
-  software, self-hosted, does (CORS), as does `tools/netplay/mailbox_server.py`.
+  page makes does) with 403 `blocked`; reading works. So a page has no mailbox, and no Online, until `MPNET_MAILBOX`
+  names one that accepts pages: ntfy's own software, self-hosted, does (CORS), as does
+  `tools/netplay/mailbox_server.py`. Which one the browser builds get by default is a card of its own.
 - **In a room of 3-4 the guests' pads go through the host.** A guest has no address another guest could reach, so the
   room never asks them to test a link (`LINK`) and says their pads go through the host, as for two guests who can't
   hear each other on the desktop.
@@ -211,7 +212,7 @@ hosts is refused saying so. The emsdk is the browser runtime's (6.0.12):
 ```sh
 emcmake cmake -S src/netplay -B build/netplay-web -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay-web
-python -I tools/netplay/test_web_link.py --build build/netplay-web [--browser PATH]
+python -I tools/netplay/test_web_link.py --build build/netplay-web [--browser PATH] [--real]
 ```
 
 ## The core: lockstep, the desync checker, repair and restart

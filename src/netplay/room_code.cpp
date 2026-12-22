@@ -157,7 +157,7 @@ std::string no_way_through(const std::string& detail) {
 std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std::string& why,
                                     const RoomCodeOptions& opt) {
     if (opt.mailbox.empty()) {
-        why = "Room codes are off (MPNET_MAILBOX=off).";
+        why = "Room codes are off: no mailbox is set (MPNET_MAILBOX).";
         return nullptr;
     }
     UdpSocket sock;
@@ -196,7 +196,7 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
         return nullptr;
     }
     if (opt.mailbox.empty()) {
-        why = "Room codes are off (MPNET_MAILBOX=off).";
+        why = "Room codes are off: no mailbox is set (MPNET_MAILBOX).";
         return nullptr;
     }
     UdpSocket sock;

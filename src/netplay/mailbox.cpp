@@ -595,7 +595,13 @@ constexpr size_t kNoteMax = 3000;
 
 std::string mailbox_server() {
     const char* env = std::getenv("MPNET_MAILBOX");
+#ifdef __EMSCRIPTEN__
+    // ntfy.sh refuses a page's notes (403 "blocked" to anything sent with an Origin header): a page has none but the
+    // one it is given
+    std::string s = env && *env ? env : "off";
+#else
     std::string s = env && *env ? env : "https://ntfy.sh";
+#endif
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s == "off" ? "" : s;
 }

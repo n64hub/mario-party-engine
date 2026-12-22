@@ -34,7 +34,7 @@ bool aes256gcm_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_
                     uint8_t* out);
 
 // The server: MPNET_MAILBOX, or https://ntfy.sh. http:// is allowed (a local stand-in, for tests). "off": none, and
-// room codes are not offered.
+// room codes are not offered. A page has none unless MPNET_MAILBOX names one: ntfy.sh refuses notes from pages.
 std::string mailbox_server();
 
 // The note's text out of one line of ntfy's JSON stream (an "event":"message" line), and its id; false for others
