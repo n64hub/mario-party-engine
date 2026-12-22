@@ -10,9 +10,10 @@ channels and play matches in step. The page's own checks:
     nocode   a good code nobody hosts: the guest gives up saying no room has that code
 
     python -I tools/netplay/test_web_link.py --build <the Emscripten build of src/netplay> [--browser PATH] [--keep]
+    python -I tools/netplay/test_web_link.py --build ... --real      over https://ntfy.sh and the public STUN servers
 
-No STUN server is asked (MPNET_STUN=off): the pages are on one machine, so the browsers' own addresses do. Exit code 0
-when all pass.
+No STUN server is asked (MPNET_STUN=off) but with --real: the pages are on one machine, so the browsers' own addresses
+do. Exit code 0 when all pass.
 """
 import argparse
 import os
@@ -96,6 +97,7 @@ def main():
     ap.add_argument("--browser")
     ap.add_argument("--timeout", type=float, default=240)
     ap.add_argument("--keep", action="store_true", help="keep the browser's profile and log")
+    ap.add_argument("--real", action="store_true", help="the real mailbox (ntfy.sh) and STUN servers")
     a = ap.parse_args()
     if not os.path.isfile(os.path.join(a.build, "netplay_web_link.html")):
         sys.exit(f"test_web_link: no netplay_web_link.html in {a.build}")
@@ -107,8 +109,9 @@ def main():
     mailbox_url = mailbox.stdout.readline().strip().split(" ", 1)[1]
     results = []
     pages = page_server(a.build, results)
-    url = (f"http://127.0.0.1:{pages.server_address[1]}/netplay_web_link.html"
-           f"?MPNET_MAILBOX={mailbox_url}&MPNET_STUN=off")
+    url = f"http://127.0.0.1:{pages.server_address[1]}/netplay_web_link.html"
+    if not a.real:
+        url += f"?MPNET_MAILBOX={mailbox_url}&MPNET_STUN=off"
     log_path = os.path.join(work, "browser.log")
     log = open(log_path, "w", encoding="utf-8", errors="replace")
     args = [browser, "--headless=new", "--mute-audio", f"--user-data-dir={os.path.join(work, 'profile')}",
