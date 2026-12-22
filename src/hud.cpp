@@ -5805,7 +5805,7 @@ namespace {
 
     // Whether next goes on from strip: the next rows of the same picture, loaded and drawn alike, its top the same
     // vertices as strip's bottom, its rows as tall, and both two rows tall or more.
-    bool goes_on(const TriangleStrip& strip, const TriangleStrip& next) {
+    bool goes_on(uint8_t* rdram, const TriangleStrip& strip, const TriangleStrip& next) {
         int32_t dy, dt, next_dy, next_dt;
         if (!row_steps(strip, dy, dt) || !row_steps(next, next_dy, next_dt) || (dy != next_dy) || (dt != next_dt) ||
             (next.from != strip.to + 1) || (strip.to - strip.from < 1) || (next.to - next.from < 1) ||
@@ -5922,7 +5922,7 @@ namespace {
         std::vector<bool> joined(n, false);
         bool any = false;
         for (int k = 0; k + 1 < n; k++) {
-            joined[k] = (most_rows >= JOIN_ROWS) && goes_on(strips[k], strips[k + 1]);
+            joined[k] = (most_rows >= JOIN_ROWS) && goes_on(rdram, strips[k], strips[k + 1]);
             any = any || joined[k];
         }
         if (!any) {
