@@ -1675,14 +1675,39 @@ namespace {
         return std::sqrt(std::fmin(was, on));
     }
 
+    // The IDs drawn in the frame that lay more than a fiftieth of their distance from the eye off their own way and went
+    // on from no part of their model, kept as they were the frame before (went_on_id), for a part of their model drawn
+    // after them to go on as.
+    std::unordered_map<uint32_t, Seen> strays;
+    int32_t strays_frame = 0;
+
+    // A number of the ID's copies neither the frame nor the frame before drew, or the ID where there is none.
+    uint32_t spare_copy(uint32_t id, int32_t frame) {
+        for (uint32_t c = COPIES - 1; c > 0; c--) {
+            uint32_t fresh = (id & ~COPY_BITS) | (c << COPY_SHIFT);
+            auto f = seen.find(fresh);
+            if ((f == seen.end()) || (f->second.frame < frame - 1)) {
+                return fresh;
+            }
+        }
+        return id;
+    }
+
     // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
     // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
     // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
-    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet. Where its own ID was
-    // drawn in this frame already and none such is, a number of its copies neither frame drew. near_on says whether it
-    // lies within a fiftieth of where the ID it is given was drawn the frame before.
-    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& near_on) {
+    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
+    // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
+    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies within a
+    // fiftieth of where the ID it is given was drawn the frame before.
+    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& near_on,
+                        uint32_t& strayed) {
         uint32_t chosen = id;
+        strayed = 0;
+        if (strays_frame != frame) {
+            strays.clear();
+            strays_frame = frame;
+        }
         auto own = seen.find(id);
         const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
         const bool own_before = (own != seen.end()) && (own->second.frame == frame - 1);
@@ -1696,10 +1721,15 @@ namespace {
             float best_off = 0.0f;
             for (uint32_t other : d.before) {
                 auto it = seen.find(other);
-                if ((other == id) || (it == seen.end()) || (it->second.frame != frame - 1)) {
+                if ((other == id) || (it == seen.end())) {
                     continue;
                 }
-                const Seen& s = it->second;
+                auto stray = strays.find(other);
+                if ((it->second.frame != frame - 1) &&
+                    ((it->second.frame != frame) || (stray == strays.end()) || (spare_copy(other, frame) == other))) {
+                    continue;
+                }
+                const Seen& s = (it->second.frame == frame) ? stray->second : it->second;
                 float off = off_from(s, origin);
                 float axis[3];
                 if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
@@ -1714,16 +1744,13 @@ namespace {
             if (best != 0) {
                 chosen = best;
                 near_on = true;
+                strayed = (seen[best].frame == frame) ? best : 0;
             }
             else if (own_taken) {
-                for (uint32_t c = COPIES - 1; c > 0; c--) {
-                    uint32_t fresh = (id & ~COPY_BITS) | (c << COPY_SHIFT);
-                    auto f = seen.find(fresh);
-                    if ((f == seen.end()) || (f->second.frame < frame - 1)) {
-                        chosen = fresh;
-                        break;
-                    }
-                }
+                chosen = spare_copy(id, frame);
+            }
+            else {
+                strays[id] = own->second;
             }
         }
         parts_drawn_of(chosen, frame).now.push_back(chosen);
@@ -2911,7 +2938,27 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         id |= (uint32_t)copy << COPY_SHIFT;
         if (!is_loose(id)) {
             bool near_on = false;
-            id = went_on_id(id, now, origin, frame, near_on);
+            uint32_t strayed = 0;
+            id = went_on_id(id, now, origin, frame, near_on, strayed);
+            if (strayed != 0) {
+                // The stray drawn as the ID already gives it up: drawn as a number of its copies neither frame drew,
+                // which RT64 pairs with nothing, its ID as it was the frame before.
+                uint32_t spare = spare_copy(strayed, frame);
+                seen[spare] = seen[strayed];
+                seen[strayed] = strays[strayed];
+                strays.erase(strayed);
+                for (uint32_t& drawn : parts_drawn_of(spare, frame).now) {
+                    drawn = (drawn == strayed) ? spare : drawn;
+                }
+                for (size_t i = 0; (placed_frame == frame) && (i < placed_count); i++) {
+                    if (placed[i].id == strayed) {
+                        placed[i].id = spare;
+                        placed[i].stepped = false;
+                        regroup(rdram, placed[i], drawn_kept(placed[i], camera_of(spare)),
+                                turning_camera[camera_of(spare)]);
+                    }
+                }
+            }
             // One within a fiftieth of where its ID was drawn the frame before didn't blink: its copy's number was told
             // against where the game drew its part number, which another part of its model may have gone on as.
             seemed_blink = seemed_blink && !near_on;
