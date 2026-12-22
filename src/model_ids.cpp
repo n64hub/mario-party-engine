@@ -798,12 +798,14 @@ namespace {
     // it wasn't walked.
     constexpr uint8_t NO_RANK = 0xFF;
     uint8_t queued_rank[QUEUE];
-    // Its matrix, where its game says it (mp_model_queued_at), and the queueing it came in: a camera's queue is filled
-    // before the first of it is drawn, so each queueing after a part drawn is another, and the places of one before it
-    // hold what that one left there.
+    // Its matrix, where its game says it (mp_model_queued_at, or mp_model_queued_matrix), and the queueing it came in: a
+    // camera's queue is filled before the first of it is drawn, so each queueing after a part drawn is another, and the
+    // places of one before it hold what that one left there. witness says whether its game's slots may be told by it
+    // (went_with_queue): as mp_model_queued_at says it, not mp_model_queued_matrix.
     struct QueuedAt {
         gpr mtx;
         uint32_t queueing;
+        bool witness;
     };
     QueuedAt queued_at[QUEUE];
     uint32_t queueing = 1;
@@ -1649,6 +1651,9 @@ namespace {
         int32_t frame;
         std::vector<uint32_t> now;
         std::vector<uint32_t> before;
+        // The frame dealt_on last looked at the model in, and what it found.
+        int32_t dealt_frame = -1;
+        int32_t dealt = 0;
     };
     std::unordered_map<uint32_t, PartsDrawn> parts_drawn;
 
@@ -1705,15 +1710,108 @@ namespace {
         return id;
     }
 
+    // The most parts a model may have for dealt_on to look at it.
+    constexpr int32_t DEALT_PARTS = 64;
+
+    // How many part numbers on a model's (and copy's) parts were dealt along it since the frame before (the header says
+    // why): the turn of its part numbers that brings the parts queued for this draw, at their matrices, nearest where
+    // the frame before drew them, under half as far in all as no turn does and each within a blink (a tenth of its
+    // distance from the eye). 0 where no turn does, or where its parts in either frame aren't the one run of numbers
+    // from 0, one copy each. Found once a frame for each model, at the first of its parts that needs it.
+    int32_t dealt_on(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
+        PartsDrawn& d = parts_drawn_of(id, frame);
+        if (d.dealt_frame == frame) {
+            return d.dealt;
+        }
+        d.dealt_frame = frame;
+        d.dealt = 0;
+        const int32_t n = (int32_t)d.before.size();
+        if ((n < 2) || (n > DEALT_PARTS)) {
+            return 0;
+        }
+        const uint32_t base = id & ~(uint32_t)(PARTS - 1);
+        float was[DEALT_PARTS][3];
+        bool had[DEALT_PARTS] = {};
+        for (uint32_t other : d.before) {
+            const uint32_t k = other & (uint32_t)(PARTS - 1);
+            auto it = seen.find(other);
+            if (((other & ~(uint32_t)(PARTS - 1)) != base) || (k >= (uint32_t)n) || had[k] || (it == seen.end())) {
+                return 0;
+            }
+            const Seen& w = it->second;
+            const float* there = (w.frame == frame - 1) ? w.origin :
+                                 (((w.frame == frame) && (w.before_frame == frame - 1)) ? w.before : nullptr);
+            if (there == nullptr) {
+                return 0;
+            }
+            std::memcpy(was[k], there, sizeof(was[k]));
+            had[k] = true;
+        }
+        float now[DEALT_PARTS][3];
+        bool has[DEALT_PARTS] = {};
+        const uint32_t queued_base = queued[place] & ~(uint32_t)(PARTS - 1);
+        int32_t count = 0;
+        for (int32_t q = 0; q < queued_end; q++) {
+            if ((queued_at[q].queueing != queueing) || (queued_at[q].mtx == 0) ||
+                ((queued[q] & ~(uint32_t)(PARTS - 1)) != queued_base)) {
+                continue;
+            }
+            const uint32_t k = queued[q] & (uint32_t)(PARTS - 1);
+            if ((k >= (uint32_t)n) || has[k] || (queued_rank[q] != 0)) {
+                return 0;
+            }
+            for (int c = 0; c < 3; c++) {
+                now[k][c] = element(rdram, queued_at[q].mtx, 12 + c);
+            }
+            has[k] = true;
+            count++;
+        }
+        if (count != n) {
+            return 0;
+        }
+        float none = 0.0f;
+        float best_cost = 0.0f;
+        int32_t best = 0;
+        for (int32_t turn = 0; turn < n; turn++) {
+            float cost = 0.0f;
+            bool near = true;
+            for (int32_t k = 0; k < n; k++) {
+                const float* a = now[k];
+                const float* b = was[(k + turn) % n];
+                float d2 = 0.0f;
+                float r2 = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    d2 += (a[c] - b[c]) * (a[c] - b[c]);
+                    r2 += a[c] * a[c];
+                }
+                cost += std::sqrt(d2);
+                near = near && (d2 <= (BLINK * BLINK * r2));
+            }
+            if (turn == 0) {
+                none = cost;
+            }
+            else if (near && ((best == 0) || (cost < best_cost))) {
+                best = turn;
+                best_cost = cost;
+            }
+        }
+        if ((best != 0) && ((best_cost * 2.0f) < none)) {
+            d.dealt = best;
+        }
+        return d.dealt;
+    }
+
     // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
     // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
     // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
     // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
     // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
     // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies less than
-    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before.
-    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& near_on,
-                        uint32_t& strayed) {
+    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before. But where
+    // the game dealt its model's part numbers on along it (dealt_on), the ID of the part number it was dealt from, where
+    // that ID is not drawn in this frame yet.
+    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const Pose& now, const float origin[3], int32_t frame,
+                        bool& near_on, uint32_t& strayed) {
         uint32_t chosen = id;
         strayed = 0;
         if (strays_frame != frame) {
@@ -1728,6 +1826,17 @@ namespace {
         const float own_off = own_before ? off_from(own->second, origin) : -1.0f;
         near_on = own_before && (own_off <= (BLINK * reach));
         if (own_taken || (own_off > near)) {
+            const int32_t dealt = dealt_on(rdram, id, place, frame);
+            if (dealt != 0) {
+                const uint32_t n = (uint32_t)parts_drawn_of(id, frame).before.size();
+                const uint32_t from = (id & ~(uint32_t)(PARTS - 1)) | (((id & (uint32_t)(PARTS - 1)) + (uint32_t)dealt) % n);
+                auto it = seen.find(from);
+                if ((from != id) && (it != seen.end()) && (it->second.frame == frame - 1)) {
+                    near_on = true;
+                    parts_drawn_of(from, frame).now.push_back(from);
+                    return from;
+                }
+            }
             const PartsDrawn& d = parts_drawn_of(id, frame);
             uint32_t best = 0;
             float best_off = 0.0f;
@@ -1847,7 +1956,7 @@ namespace {
         for (int32_t place = 0; place < queued_end; place++) {
             const QueuedAt& at = queued_at[place];
             const uint32_t id = queued[place];
-            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+            if ((at.queueing != queueing) || (at.mtx == 0) || !at.witness || ((id >> 30) != (ID_BASE >> 30)) ||
                 (camera_of(id) != camera)) {
                 continue;
             }
@@ -2347,8 +2456,7 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
-// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
-extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+static void queued_matrix(int32_t place, gpr mtx, bool witness) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
@@ -2357,8 +2465,19 @@ extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
         queueing++;
         queued_end = 0;
     }
-    queued_at[place] = QueuedAt{ mtx, queueing };
+    queued_at[place] = QueuedAt{ mtx, queueing, witness };
     queued_end = std::max(queued_end, place + 1);
+}
+
+// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
+extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+    queued_matrix(place, mtx, true);
+}
+
+// The same, for a game whose slots aren't told by it (went_with_queue): only a model's dealt part numbers are
+// (dealt_on). Mario Party 3 says it so.
+extern "C" void mp_model_queued_matrix(uint8_t*, int32_t place, gpr mtx) {
+    queued_matrix(place, mtx, false);
 }
 
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
@@ -2954,7 +3073,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         if (!is_loose(id)) {
             bool near_on = false;
             uint32_t strayed = 0;
-            id = went_on_id(id, now, origin, frame, near_on, strayed);
+            id = went_on_id(rdram, id, place, now, origin, frame, near_on, strayed);
             if (strayed != 0) {
                 // The stray drawn as the ID already gives it up: drawn as a number of its copies neither frame drew,
                 // which RT64 pairs with nothing, its ID as it was the frame before.
