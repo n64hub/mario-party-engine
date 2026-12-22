@@ -21,8 +21,26 @@ add_library(netplay_core STATIC
     stun.cpp
     udp.cpp
     upnp.cpp
+    webrtc.cpp
 )
 target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if (EMSCRIPTEN)
+    # A page (webrtc.h): the room's socket is WebRTC, the mailbox XMLHttpRequest, nothing to link. Its one test is a
+    # page: a host and guests by room code over real data channels, in headless Chrome (tools/netplay/test_web_link.py).
+    #
+    #   emcmake cmake -S src/netplay -B build/netplay-web -G Ninja && cmake --build build/netplay-web
+    #   python -I tools/netplay/test_web_link.py build/netplay-web
+    target_compile_options(netplay_core PUBLIC -pthread)
+    target_link_options(netplay_core PUBLIC -pthread)
+    target_compile_options(netplay_core PRIVATE -Wall -Wextra)
+    add_executable(netplay_web_link test/web_link.cpp)
+    target_link_libraries(netplay_web_link PRIVATE netplay_core)
+    # as a game's page runs: main() on a thread of its own, the page's thread free for the connections
+    target_link_options(netplay_web_link PRIVATE -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=24 -sALLOW_MEMORY_GROWTH
+                        -sINITIAL_MEMORY=64MB -sEXIT_RUNTIME=0)
+    set_target_properties(netplay_web_link PROPERTIES SUFFIX ".html")
+    return()
+endif()
 if (WIN32)
     target_link_libraries(netplay_core PUBLIC ws2_32 winhttp)
 else()

@@ -9,7 +9,8 @@
 //
 // Reading is one long-lived HTTPS request (GET <server>/<topic>/json?since=all: the notes already there, then each new
 // one as it comes) on a thread of its own; a note is one POST. The HTTP is the system's: WinHTTP on Windows, libcurl
-// (loaded when first needed, so the program runs without it until a room code is used) elsewhere.
+// (loaded when first needed, so the program runs without it until a room code is used) elsewhere. A page (Emscripten)
+// can't read a request as it comes from a worker: it asks every second instead (XMLHttpRequest, ntfy's poll=1).
 //
 // After drwienerful's mailbox.c (mario-party-netplay-handover, Copyright (C) 2026 drwienerful, GPL-3.0-or-later): the
 // same scheme (topic and key from the secret, sealed notes, one stream to read), written for the engine. The AES-GCM is
@@ -48,7 +49,7 @@ public:
     Mailbox(const Mailbox&) = delete;
     Mailbox& operator=(const Mailbox&) = delete;
 
-    // Seals and sends one note (at most 1024 bytes). Blocks up to timeout_ms; false with why when it was not taken.
+    // Seals and sends one note (at most 3000 bytes). Blocks up to timeout_ms; false with why when it was not taken.
     bool post(std::string_view text, std::string& why, int timeout_ms = 8000);
     // The next note that came, in the order they came (each one once): false when none came within timeout_ms.
     bool take(std::string& text, int timeout_ms);

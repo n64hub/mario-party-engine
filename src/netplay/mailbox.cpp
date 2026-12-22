@@ -26,6 +26,8 @@
 #ifdef _MSC_VER
 #pragma comment(lib, "winhttp.lib")
 #endif
+#elif defined(__EMSCRIPTEN__)
+#include <emscripten.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -228,7 +230,7 @@ bool b64u_decode(std::string_view s, std::vector<uint8_t>& out) {
 
 // ---- HTTP, the system's ----
 
-const char* const kUserAgent = "mario-party-engine-netplay";
+[[maybe_unused]] const char* const kUserAgent = "mario-party-engine-netplay";  // (a page's is the browser's)
 
 // Stops a stream from another thread.
 struct Cancel {
@@ -346,6 +348,84 @@ void stop_stream(Cancel& cancel) {
     cancel.stopped = true;
     if (cancel.request) WinHttpCloseHandle(HINTERNET(cancel.request));
     cancel.request = nullptr;
+}
+
+#elif defined(__EMSCRIPTEN__)  // a page: XMLHttpRequest, synchronous, on the calling thread (a worker)
+
+// The status (0: no answer at all, the reason in why), and for a GET the body in body. A worker may wait on a request,
+// and every caller here is one (the room's threads, the menu's worker): the page's own thread never waits.
+EM_JS(int, mpnet_js_http, (const char* method, const char* url, const char* body, int timeout_ms, char* out, int cap,
+                           char* why, int why_cap),
+      {
+          try {
+              var x = new XMLHttpRequest();
+              x.open(UTF8ToString(method), UTF8ToString(url), false);
+              if (timeout_ms > 0) x.timeout = timeout_ms;
+              x.setRequestHeader('X-Firebase', 'no');
+              x.send(body ? UTF8ToString(body) : null);
+              var t = x.responseText || "";
+              if (lengthBytesUTF8(t) + 1 > cap) t = t.substring(t.lastIndexOf('\n', cap / 4));
+              stringToUTF8(t, out, cap);
+              return x.status;
+          } catch (e) {
+              stringToUTF8(String(e && e.name || e), why, why_cap);
+              return 0;
+          }
+      });
+EM_JS_DEPS(mpnet_mailbox, "$UTF8ToString,$stringToUTF8,$lengthBytesUTF8");
+
+namespace {
+bool web_request(const char* method, const std::string& url, const std::string* body, int timeout_ms,
+                 std::string& got, std::string& why) {
+    std::vector<char> out(256 * 1024), w(256);
+    int status = mpnet_js_http(method, url.c_str(), body ? body->c_str() : nullptr, timeout_ms, out.data(),
+                               int(out.size()), w.data(), int(w.size()));
+    if (status == 0) {
+        why = std::string("no answer (") + w.data() + ")";
+        return false;
+    }
+    if (status < 200 || status >= 300) {
+        why = "the server answered HTTP " + std::to_string(status);
+        return false;
+    }
+    got = out.data();
+    return true;
+}
+}  // namespace
+
+bool http_post(const std::string& url, const std::string& body, int timeout_ms, std::string& why) {
+    std::string got;
+    return web_request("POST", url, &body, timeout_ms, got, why);
+}
+
+// A page can't hold a request open and read it as it comes from a worker, so it asks every second for what is there
+// (ntfy's poll=1: the same lines as the stream, then the end); the reader skips the notes it has (by their ids).
+bool http_stream(const std::string& url, const std::function<void()>& opened,
+                 const std::function<void(const char*, size_t)>& got, Cancel& cancel, std::string& why) {
+    const std::string poll = url + (url.find('?') == std::string::npos ? "?" : "&") + "poll=1";
+    for (bool first = true;; first = false) {
+        {
+            std::lock_guard<std::mutex> lock(cancel.m);
+            if (cancel.stopped) return true;
+        }
+        std::string body;
+        if (!web_request("GET", poll, nullptr, 8000, body, why)) return false;
+        if (first) opened();
+        body += '\n';
+        got(body.data(), body.size());
+        for (int i = 0; i < 10; i++) {
+            {
+                std::lock_guard<std::mutex> lock(cancel.m);
+                if (cancel.stopped) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+}
+
+void stop_stream(Cancel& cancel) {
+    std::lock_guard<std::mutex> lock(cancel.m);
+    cancel.stopped = true;
 }
 
 #else  // libcurl, loaded when first used
@@ -507,7 +587,9 @@ bool json_string(std::string_view line, std::string_view key, std::string& out) 
     return out.find('\\') == std::string::npos;
 }
 
-constexpr size_t kNoteMax = 1024;
+// A note's text: a punch line is under 200 bytes; a page's WebRTC offer or answer (webrtc.h) up to about 2 KB. Sealed
+// and in base64url, the largest is 4,038 characters: under ntfy's 4,096, past which a note becomes an attachment.
+constexpr size_t kNoteMax = 3000;
 
 }  // namespace
 
