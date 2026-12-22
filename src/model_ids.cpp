@@ -1630,6 +1630,102 @@ namespace {
         return false;
     }
 
+    // Each model's (and copy's) parts drawn in a frame and in the frame before it, by their IDs (keyed by the bits from
+    // COPY_SHIFT up), for went_on_id.
+    struct PartsDrawn {
+        int32_t frame;
+        std::vector<uint32_t> now;
+        std::vector<uint32_t> before;
+    };
+    std::unordered_map<uint32_t, PartsDrawn> parts_drawn;
+
+    // The parts of the ID's model (and copy) drawn in the frame, those of the frame before kept.
+    PartsDrawn& parts_drawn_of(uint32_t id, int32_t frame) {
+        if (parts_drawn.size() > SLOTS * 64) {
+            for (auto it = parts_drawn.begin(); it != parts_drawn.end();) {
+                it = ((frame - it->second.frame) > 60) ? parts_drawn.erase(it) : std::next(it);
+            }
+        }
+        PartsDrawn& d = parts_drawn[id >> COPY_SHIFT];
+        if (d.frame != frame) {
+            if (d.frame == frame - 1) {
+                d.before.swap(d.now);
+            }
+            else {
+                d.before.clear();
+            }
+            d.now.clear();
+            d.frame = frame;
+        }
+        return d;
+    }
+
+    // How far origin lies from where a part drawn in the frame before was, or from where its step into that frame goes
+    // on to, whichever is nearer.
+    float off_from(const Seen& s, const float origin[3]) {
+        const bool stepped = s.before_frame == s.frame - 1;
+        float was = 0.0f;
+        float on = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            float to = s.origin[c] + (stepped ? (s.origin[c] - s.before[c]) : 0.0f);
+            was += (origin[c] - s.origin[c]) * (origin[c] - s.origin[c]);
+            on += (origin[c] - to) * (origin[c] - to);
+        }
+        return std::sqrt(std::fmin(was, on));
+    }
+
+    // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
+    // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
+    // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
+    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet. Where its own ID was
+    // drawn in this frame already and none such is, a number of its copies neither frame drew.
+    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame) {
+        uint32_t chosen = id;
+        auto own = seen.find(id);
+        const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
+        const bool own_before = (own != seen.end()) && (own->second.frame == frame - 1);
+        const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+        const float near = COPY_NEAR * reach + 0.01f;
+        const float own_off = own_before ? off_from(own->second, origin) : -1.0f;
+        if (own_taken || (own_off > near)) {
+            const PartsDrawn& d = parts_drawn_of(id, frame);
+            uint32_t best = 0;
+            float best_off = 0.0f;
+            for (uint32_t other : d.before) {
+                auto it = seen.find(other);
+                if ((other == id) || (it == seen.end()) || (it->second.frame != frame - 1)) {
+                    continue;
+                }
+                const Seen& s = it->second;
+                float off = off_from(s, origin);
+                float axis[3];
+                if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
+                    (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
+                    continue;
+                }
+                if ((best == 0) || (off < best_off)) {
+                    best = other;
+                    best_off = off;
+                }
+            }
+            if (best != 0) {
+                chosen = best;
+            }
+            else if (own_taken) {
+                for (uint32_t c = COPIES - 1; c > 0; c--) {
+                    uint32_t fresh = (id & ~COPY_BITS) | (c << COPY_SHIFT);
+                    auto f = seen.find(fresh);
+                    if ((f == seen.end()) || (f->second.frame < frame - 1)) {
+                        chosen = fresh;
+                        break;
+                    }
+                }
+            }
+        }
+        parts_drawn_of(chosen, frame).now.push_back(chosen);
+        return chosen;
+    }
+
     // Each walked model a slot's parts were drawn as (the bits of their IDs from MODEL_SHIFT up: its camera, a slot and
     // a generation): the last frame a slot's parts were, and its data. And each camera's slots: the model the slot's
     // parts were last drawn as, in which frame, and the slot's data then (the header says how a slot's parts are drawn
@@ -2809,6 +2905,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
+        if (!is_loose(id)) {
+            id = went_on_id(id, now, origin, frame);
+        }
     }
     uint32_t camera = camera_of(id);
     Placed here;
