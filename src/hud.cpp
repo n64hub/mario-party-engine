@@ -4582,8 +4582,8 @@ namespace {
     // texture and drew it unpaired, in the frames between the game's where the next one has it. Mario Party 3's Vine
     // With Me zooms in on the winner over its jungle, zoomed 1.55 times in a 2048 by 1080 window: its jungle's strips,
     // cut a texel short in one frame and left whole in the next (150 texels wide, to column 149, and others so), the
-    // canopy and far trees among them, jumped ahead of the 3D and the rest of the picture in every frame between for the zoom's first half second
-    // (n64hub/mario-party-3-recomp#472). At 4:3 none was cut and none jumped.
+    // canopy and far trees among them, jumped ahead of the 3D and the rest of the picture in every frame between for
+    // the zoom's first half second (n64hub/mario-party-3-recomp#472). At 4:3 none was cut and none jumped.
     void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
                         const std::vector<bool>& is_rect) {
         cut_calls++;
