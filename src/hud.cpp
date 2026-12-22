@@ -6751,8 +6751,16 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         }
         // One not in a scissor of the lower piece stays in the piece its own was in, so one whose top crosses the
         // split between game frames keeps its texture and its pair (Vine With Me's winner's band: its strips' tops a
-        // row above the split, then two below).
-        if ((scene.lower > 0) && (own != nullptr) && (scissor_tops[r] < scene.lower)) {
+        // row above the split, then two below). Only an own less than its height above or below it, though: the
+        // nearest of the same texels can be the other piece's copy of it, where the two pieces show the same rows.
+        // Vine With Me's halves draw their trees and canopy from the same textures, and a column of strips scrolling
+        // into the lower half took the upper half's column, 121 rows up, for its own: it stayed in the upper piece,
+        // and its own after it, for as long as it was drawn. Both halves' strips of that texture were drawn with the
+        // game's tile again, and RT64 paired them as one group: as one half scrolled and the other held, a strip of
+        // the canopy paired with the strip beside it, and the frames between drew whole rows of it shifted most of a
+        // strip's width, at 2048x1080 a few times a race (n64hub/mario-party-3-recomp#472).
+        if ((scene.lower > 0) && (own != nullptr) && (scissor_tops[r] < scene.lower) &&
+            (std::abs(own->lry - lry) < lry - uly)) {
             lower = own->lower;
         }
         if (scene.lower > 0) {
