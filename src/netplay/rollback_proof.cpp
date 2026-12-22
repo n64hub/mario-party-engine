@@ -168,8 +168,18 @@ void save(Frame& f) {
     }
 }
 
+// Of [start, end), what no script writes.
+void copy_memory(const Frame& f, uint32_t start, uint32_t end) {
+    for (const Range& r : rules().written_from_outside) {
+        if (r.end <= start || r.start >= end) continue;
+        if (r.start > start) std::memcpy(ram + start, f.memory + start, r.start - start);
+        start = r.end;
+    }
+    if (start < end) std::memcpy(ram + start, f.memory + start, end - start);
+}
+
 void put_back(const Frame& f) {
-    std::memcpy(ram, f.memory, rules().memory_end);
+    copy_memory(f, 0, rules().memory_end);
     mp_coroutine::table() = f.table;
     main_at = f.main_at;
     for (const Stack& s : f.stack_places) {
@@ -220,8 +230,7 @@ bool stacks_as(const Frame& f) {
 
 void copy_ranges(const Frame& f, const std::vector<Range>& ranges) {
     for (const Range& r : ranges) {
-        uint32_t end = std::min(r.end, rules().memory_end);
-        if (r.start < end) std::memcpy(ram + r.start, f.memory + r.start, end - r.start);
+        copy_memory(f, r.start, std::min(r.end, rules().memory_end));
     }
 }
 
@@ -656,6 +665,8 @@ Rules& rules() {
     static Rules r;
     return r;
 }
+
+void cant_run_again(const char* why) { add_barrier(why); }
 
 bool on() {
     // First asked on the game's threads, which run one at a time.

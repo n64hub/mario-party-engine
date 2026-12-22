@@ -49,6 +49,9 @@ struct Rules {
     std::vector<Host> host_state;
     // Buffers other threads are filling now (a board's tiles): what they hold comes from the first run.
     std::function<void(const uint8_t* rdram, std::vector<netplay::Range>& out)> filling;
+    // Memory a test's script writes from outside the program, as offsets in order: never put back, so that what it
+    // writes while frames run again isn't lost. The game says when it takes what is there (cant_run_again).
+    std::vector<netplay::Range> written_from_outside;
     // Where the function that calls the flush keeps its caller's registers, as offsets from its stack pointer: compared,
     // where its own registers are only scratch at the flush (each written again before it is read). 0, 0: nowhere.
     uint32_t saved_from = 0, saved_to = 0;
@@ -58,6 +61,9 @@ struct Rules {
     uint32_t memory_end = 0x00900000u;
 };
 Rules& rules();
+
+// From the game's main thread: this frame did something a snapshot doesn't hold.
+void cant_run_again(const char* why);
 
 // Whether MP_ROLLBACK is set.
 bool on();
