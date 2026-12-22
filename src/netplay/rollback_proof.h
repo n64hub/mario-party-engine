@@ -49,6 +49,9 @@ struct Rules {
     std::vector<Host> host_state;
     // Buffers other threads are filling now (a board's tiles): what they hold comes from the first run.
     std::function<void(const uint8_t* rdram, std::vector<netplay::Range>& out)> filling;
+    // Where the function that calls the flush keeps its caller's registers, as offsets from its stack pointer: compared,
+    // where its own registers are only scratch at the flush (each written again before it is read). 0, 0: nowhere.
+    uint32_t saved_from = 0, saved_to = 0;
     // The scene, for the counts.
     std::function<uint32_t(const uint8_t* rdram)> scene;
     // The end of the memory to save, past the patches' statics, as an offset.

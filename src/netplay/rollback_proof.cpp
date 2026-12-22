@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <thread>
@@ -48,7 +49,7 @@ constexpr uint32_t KSEG0 = 0x80000000u;
 constexpr int WORDS = netplay::INPUT_WORDS - 1;  // io: the facts, the readings, the errors
 constexpr int MAX_DEPTH = 16;
 constexpr size_t DRIVER_STACK = 1024 * 1024;
-constexpr uint32_t MAX_REPORTS = 200;
+constexpr uint32_t MAX_REPORTS = 200;  // of each kind
 
 enum class Kind : uint8_t { Recv, Send, Jam, Dma, Count, Time };
 const char* const kind_names[] = {"osRecvMesg", "osSendMesg", "osJamMesg", "a ROM read", "osGetCount", "osGetTime"};
@@ -121,10 +122,10 @@ std::atomic<uint32_t> graphics_started{0}, graphics_done{0}, sound_started{0}, s
 std::atomic<int64_t> again_since{0};
 
 uint32_t valid_from = 0;  // the first frame that can be gone back to
-uint32_t reports = 0, same_stacks = 0, other_stacks = 0, other_process_stacks = 0, guesses = 0, guesses_whole = 0;
+uint32_t reports = 0, register_reports = 0, same_stacks = 0, other_stacks = 0, other_process_stacks = 0, guesses = 0, guesses_whole = 0;
 uint32_t wrongs = 0, wrongs_found = 0;
 std::map<uint32_t, Count> scenes;
-std::map<uint32_t, uint32_t> places;  // the 64-byte pieces that differed
+std::map<std::pair<uint32_t, uint32_t>, uint32_t> places;  // by scene, the 64-byte pieces that differed
 std::map<std::string, uint32_t> barriers, lost_why, stack_places_differed, registers_differed;
 Times t_save, t_back, t_run, t_check, t_noise, t_wait, t_whole;
 
@@ -245,7 +246,7 @@ bool compare(const Frame& f, uint32_t again, bool quiet = false) {
         for (; at < std::min(r.start, given.rdram_size); at += 4) {
             uint32_t a = word(f.memory, at + KSEG0), b = word(ram, at + KSEG0);
             if (a == b) continue;
-            places[(at & ~63u) + KSEG0]++;
+            places[{f.scene, (at & ~63u) + KSEG0}]++;
             if (words++ < 6) {
                 char text[64];
                 std::snprintf(text, sizeof text, " %08x: %08x, again %08x;", at + KSEG0, a, b);
@@ -261,24 +262,26 @@ bool compare(const Frame& f, uint32_t again, bool quiet = false) {
     return false;
 }
 
-// The registers a call keeps, of the main thread and of every process: with the memory they are all the game's code goes
+// The registers a call keeps, of the main thread (Rules::saved_from) and of every process: with the memory they are all the game's code goes
 // on from. The native stacks hold nothing else of the game's, only the host's places and leftovers, which stacks_as
 // counts.
 bool registers_as(const Frame& f, uint32_t again) {
-    static const int kept[] = {16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30};
+    static const int kept[] = {28, 29, 16, 17, 18, 19, 20, 21, 22, 23, 30};
+    static const int of_the_main_thread = 2;
     bool same = true;
     auto differs = [&](const char* whose, const char* name, uint64_t a, uint64_t b) {
         same = false;
         registers_differed[std::string(whose) + "'s " + name]++;
-        if (reports++ < MAX_REPORTS) {
+        if (register_reports++ < MAX_REPORTS) {
             std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x, after %u again: %s's %s: %llx, again %llx\n",
                          f.number, f.scene, again, whose, name, static_cast<unsigned long long>(a),
                          static_cast<unsigned long long>(b));
         }
     };
-    auto check = [&](const char* whose, const recomp_context* now, const Stack& s) {
+    auto check = [&](const char* whose, const recomp_context* now, const Stack& s, int most) {
         const uint8_t* saved = f.stacks.data() + s.at + (reinterpret_cast<const uint8_t*>(now) - s.from);
-        for (int i : kept) {
+        for (int k = 0; k < most; k++) {
+            int i = kept[k];
             uint64_t a, b;
             std::memcpy(&a, saved + size_t(i) * sizeof(gpr), 8);
             std::memcpy(&b, &now->r0 + i, 8);
@@ -295,7 +298,14 @@ bool registers_as(const Frame& f, uint32_t again) {
             if (a != b) differs(whose, name, a, b);
         }
     };
-    check("the main thread", reinterpret_cast<const recomp_context*>(stack_base) - 1, f.stack_places[0]);
+    const recomp_context* main = reinterpret_cast<const recomp_context*>(stack_base) - 1;
+    check("the main thread", main, f.stack_places[0], of_the_main_thread);
+    for (uint32_t at = rules().saved_from; at < rules().saved_to; at += 4) {
+        uint32_t a = word(f.memory, uint32_t(main->r29) + at), b = word(ram, uint32_t(main->r29) + at);
+        char name[24];
+        std::snprintf(name, sizeof name, "saved word %x", at);
+        if (a != b) differs("the main thread", name, a, b);
+    }
     size_t place = 1;
     for (size_t i = 0; i < mp_coroutine::SLOTS; i++) {
         const mp_coroutine::Process &a = f.table.slots[i], &b = mp_coroutine::table().slots[i];
@@ -304,7 +314,7 @@ bool registers_as(const Frame& f, uint32_t again) {
         } else if (a.key != 0) {
             char whose[32];
             std::snprintf(whose, sizeof whose, "process %08x", a.entry);
-            check(whose, b.registers, f.stack_places[place]);
+            check(whose, b.registers, f.stack_places[place], int(std::size(kept)));
         }
         place += a.key != 0;
     }
@@ -431,12 +441,14 @@ void report() {
         std::fprintf(stderr, "[rollback]   can't be run again: %s, %u\n", why.c_str(), n);
     }
     for (const auto& [why, n] : lost_why) std::fprintf(stderr, "[rollback]   left: %s, %u\n", why.c_str(), n);
-    std::vector<std::pair<uint32_t, uint32_t>> most;
+    std::vector<std::pair<uint32_t, std::pair<uint32_t, uint32_t>>> most;
     for (const auto& [at, n] : places) most.emplace_back(n, at);
     std::sort(most.rbegin(), most.rend());
-    for (size_t i = 0; i < most.size() && i < 40; i++) {
-        std::fprintf(stderr, "[rollback]   differed at %08x: %u\n", most[i].second, most[i].first);
+    for (size_t i = 0; i < most.size() && i < 24; i++) {
+        std::fprintf(stderr, "[rollback]   differed in scene 0x%02x at %08x: %u words\n", most[i].second.first,
+                     most[i].second.second, most[i].first);
     }
+    if (most.size() > 24) std::fprintf(stderr, "[rollback]   and in %zu places more\n", most.size() - 24);
     print_times("waiting for the tasks", t_wait);
     print_times("a snapshot", t_save);
     print_times("putting one back", t_back);
