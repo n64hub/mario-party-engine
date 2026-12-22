@@ -29,4 +29,5 @@ set(MP_NETPLAY_SOURCES
     ${MP_NETPLAY_CORE_SOURCES}
     ${CMAKE_CURRENT_LIST_DIR}/engine_native.cpp
     ${CMAKE_CURRENT_LIST_DIR}/menu.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/room_natives.cpp
 )
