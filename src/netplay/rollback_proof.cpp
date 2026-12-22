@@ -204,8 +204,7 @@ bool stacks_as(const Frame& f) {
             std::snprintf(place, sizeof place, "%s, %zu bytes from the top",
                           &s == f.stack_places.data() ? "the main thread" : "a process", s.size - at);
             if (stack_places_differed[place]++ == 0) {
-                std::fprintf(stderr, "[rollback] frame %u, the stack of %s: %016llx, again %016llx
-", f.number, place,
+                std::fprintf(stderr, "[rollback] frame %u, the stack of %s: %016llx, again %016llx\n", f.number, place,
                              static_cast<unsigned long long>(a), static_cast<unsigned long long>(b));
             }
             same = false;
@@ -360,15 +359,13 @@ void report() {
                      "same, %u differed\n", scene, c.frames, c.back, c.skipped, c.again, c.same, c.differed);
     }
     if (wrong_pads) {
-        std::fprintf(stderr, "[rollback]   run on a wrong pad: %u, found to differ: %u
-", wrongs, wrongs_found);
+        std::fprintf(stderr, "[rollback]   run on a wrong pad: %u, found to differ: %u\n", wrongs, wrongs_found);
     }
     std::vector<std::pair<uint32_t, std::string>> stack_most;
     for (const auto& [at, n] : stack_places_differed) stack_most.emplace_back(n, at);
     std::sort(stack_most.rbegin(), stack_most.rend());
     for (size_t i = 0; i < stack_most.size() && i < 16; i++) {
-        std::fprintf(stderr, "[rollback]   native stack differed, %s: %u
-", stack_most[i].second.c_str(),
+        std::fprintf(stderr, "[rollback]   native stack differed, %s: %u\n", stack_most[i].second.c_str(),
                      stack_most[i].first);
     }
     for (const auto& [why, n] : barriers) {
