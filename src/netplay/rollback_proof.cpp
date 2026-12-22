@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,11 +121,11 @@ std::atomic<uint32_t> graphics_started{0}, graphics_done{0}, sound_started{0}, s
 std::atomic<int64_t> again_since{0};
 
 uint32_t valid_from = 0;  // the first frame that can be gone back to
-uint32_t reports = 0, same_stacks = 0, other_stacks = 0, guesses = 0, guesses_whole = 0;
+uint32_t reports = 0, same_stacks = 0, other_stacks = 0, other_process_stacks = 0, guesses = 0, guesses_whole = 0;
 uint32_t wrongs = 0, wrongs_found = 0;
 std::map<uint32_t, Count> scenes;
 std::map<uint32_t, uint32_t> places;  // the 64-byte pieces that differed
-std::map<std::string, uint32_t> barriers, lost_why, stack_places_differed;
+std::map<std::string, uint32_t> barriers, lost_why, stack_places_differed, registers_differed;
 Times t_save, t_back, t_run, t_check, t_noise, t_wait, t_whole;
 
 double since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -190,10 +191,11 @@ bool stacks_as(const Frame& f) {
         const mp_coroutine::Process &a = mp_coroutine::table().slots[i], &b = f.table.slots[i];
         if (a.key != b.key || (a.key != 0 && a.at != b.at)) {
             stack_places_differed["a process's depth"]++;
+            other_process_stacks++;
             return false;
         }
     }
-    bool same = true;
+    bool same = true, processes_same = true;
     for (const Stack& s : f.stack_places) {
         for (size_t at = 0; at + 8 <= s.size; at += 8) {
             uint64_t a, b;
@@ -208,8 +210,10 @@ bool stacks_as(const Frame& f) {
                              static_cast<unsigned long long>(a), static_cast<unsigned long long>(b));
             }
             same = false;
+            processes_same = processes_same && &s == f.stack_places.data();
         }
     }
+    other_process_stacks += !processes_same;
     return same;
 }
 
@@ -255,6 +259,56 @@ bool compare(const Frame& f, uint32_t again, bool quiet = false) {
                      f.scene, again, words, first.c_str());
     }
     return false;
+}
+
+// The registers a call keeps, of the main thread and of every process: with the memory they are all the game's code goes
+// on from. The native stacks hold nothing else of the game's, only the host's places and leftovers, which stacks_as
+// counts.
+bool registers_as(const Frame& f, uint32_t again) {
+    static const int kept[] = {16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30};
+    bool same = true;
+    auto differs = [&](const char* whose, const char* name, uint64_t a, uint64_t b) {
+        same = false;
+        registers_differed[std::string(whose) + "'s " + name]++;
+        if (reports++ < MAX_REPORTS) {
+            std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x, after %u again: %s's %s: %llx, again %llx\n",
+                         f.number, f.scene, again, whose, name, static_cast<unsigned long long>(a),
+                         static_cast<unsigned long long>(b));
+        }
+    };
+    auto check = [&](const char* whose, const recomp_context* now, const Stack& s) {
+        const uint8_t* saved = f.stacks.data() + s.at + (reinterpret_cast<const uint8_t*>(now) - s.from);
+        for (int i : kept) {
+            uint64_t a, b;
+            std::memcpy(&a, saved + size_t(i) * sizeof(gpr), 8);
+            std::memcpy(&b, &now->r0 + i, 8);
+            char name[8];
+            std::snprintf(name, sizeof name, "r%d", i);
+            if (a != b) differs(whose, name, a, b);
+        }
+        for (int i = 20; i < 32; i++) {
+            uint64_t a, b;
+            std::memcpy(&a, saved + offsetof(recomp_context, f0) + size_t(i) * sizeof(fpr), 8);
+            std::memcpy(&b, &now->f0 + i, 8);
+            char name[8];
+            std::snprintf(name, sizeof name, "f%d", i);
+            if (a != b) differs(whose, name, a, b);
+        }
+    };
+    check("the main thread", reinterpret_cast<const recomp_context*>(stack_base) - 1, f.stack_places[0]);
+    size_t place = 1;
+    for (size_t i = 0; i < mp_coroutine::SLOTS; i++) {
+        const mp_coroutine::Process &a = f.table.slots[i], &b = mp_coroutine::table().slots[i];
+        if (a.key != b.key || a.entry != b.entry || (a.key != 0 && a.at != b.at)) {
+            differs("a process", "place", a.key, b.key);
+        } else if (a.key != 0) {
+            char whose[32];
+            std::snprintf(whose, sizeof whose, "process %08x", a.entry);
+            check(whose, b.registers, f.stack_places[place]);
+        }
+        place += a.key != 0;
+    }
+    return same;
 }
 
 // ---- Running again ----
@@ -320,6 +374,7 @@ bool run_again(uint32_t from, bool guessing, bool wrong = false) {
         count.again++;
         t = Clock::now();
         bool same = compare(frame_at(k + 1), k + 1 - from);
+        same = registers_as(frame_at(k + 1), k + 1 - from) && same;
         t_check.add(since(t));
         if (same && next_call != f.calls.size()) {
             lost_why["fewer calls than the first run"]++;
@@ -351,9 +406,10 @@ void report() {
         all.again += c.again, all.same += c.same, all.differed += c.differed;
     }
     std::fprintf(stderr, "[rollback] == frame %u, going back %d%s: %u frames, %u gone back from, %u skipped; %u run "
-                 "again, %u the same, %u differed; native stacks the same to the byte %u, not %u; guesses %u, %u run to "
+                 "again, %u the same, %u differed; native stacks the same to the byte %u, not %u (a process's: %u); guesses %u, %u run to "
                  "their end\n", now_frame, depth, guess ? " with a guess first" : "", all.frames, all.back, all.skipped,
-                 all.again, all.same, all.differed, same_stacks, other_stacks, guesses, guesses_whole);
+                 all.again, all.same, all.differed, same_stacks, other_stacks, other_process_stacks,
+                 guesses, guesses_whole);
     for (const auto& [scene, c] : scenes) {
         std::fprintf(stderr, "[rollback]   scene 0x%02x: %u frames, %u gone back from, %u skipped; %u run again, %u the "
                      "same, %u differed\n", scene, c.frames, c.back, c.skipped, c.again, c.same, c.differed);
@@ -367,6 +423,9 @@ void report() {
     for (size_t i = 0; i < stack_most.size() && i < 16; i++) {
         std::fprintf(stderr, "[rollback]   native stack differed, %s: %u\n", stack_most[i].second.c_str(),
                      stack_most[i].first);
+    }
+    for (const auto& [which, n] : registers_differed) {
+        std::fprintf(stderr, "[rollback]   register differed: %s, %u\n", which.c_str(), n);
     }
     for (const auto& [why, n] : barriers) {
         std::fprintf(stderr, "[rollback]   can't be run again: %s, %u\n", why.c_str(), n);

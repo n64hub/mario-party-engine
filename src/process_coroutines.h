@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "recomp.h"
+
 namespace mp_coroutine {
 
 // Saves this stack's registers (the callee-saved ones, the FPU's rounding modes) and its place in *from, and goes on
@@ -25,6 +27,7 @@ struct Process {
     uint32_t key = 0;     // 0: a free slot
     uint32_t entry = 0;
     void* at = nullptr;   // where it sleeps: its saved stack pointer
+    recomp_context* registers = nullptr;  // the game's, on its stack
 };
 struct Table {
     Process slots[SLOTS];

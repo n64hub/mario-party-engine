@@ -107,6 +107,7 @@ void make_stacks() {
 
 void run_process() {
     recomp_context ctx{};
+    processes.slots[now.slot].registers = &ctx;
     ctx.r29 = static_cast<int32_t>(now.sp);
     gpr* saved[] = {&ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r30};
     for (int i = 0; i < 9; i++) {
