@@ -205,7 +205,10 @@ def close_game(p):
         p.wait(10)
     except subprocess.TimeoutExpired:
         p.kill()
-        p.wait(10)
+        try:
+            p.wait(60)  # a busy PC can take well over 10 s to end a killed game
+        except subprocess.TimeoutExpired:
+            print('game %d has not ended 60 s after it was killed: carrying on to the report' % p.pid, flush=True)
 
 
 def hold_game(p, stop):
