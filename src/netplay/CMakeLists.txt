@@ -39,7 +39,7 @@ if (EMSCRIPTEN)
     target_link_libraries(netplay_web_link PRIVATE netplay_core)
     # as a game's page runs: main() on a thread of its own, the page's thread free for the connections
     target_link_options(netplay_web_link PRIVATE -sPROXY_TO_PTHREAD -sPTHREAD_POOL_SIZE=24 -sALLOW_MEMORY_GROWTH
-                        -sINITIAL_MEMORY=64MB -sEXIT_RUNTIME=0)
+                        -sINITIAL_MEMORY=64MB -sEXIT_RUNTIME=0 -Wl,--build-id)
     set_target_properties(netplay_web_link PROPERTIES SUFFIX ".html")
     return()
 endif()

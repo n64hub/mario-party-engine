@@ -103,7 +103,8 @@ std::vector<std::string> set_differences(const GameSet& host, const GameSet& gue
     }
     a = find(host, ItemKind::Rom, "");
     b = find(guest, ItemKind::Rom, "");
-    if (!a || !b || a->code != b->code) {
+    // In neither set: a room before the start (engine_native.h's identity_before_start), the match's connect checks it.
+    if ((a || b) && (!a || !b || a->code != b->code)) {
         lines.push_back(has + " a different ROM from the host's");
     }
 
