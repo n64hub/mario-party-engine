@@ -612,17 +612,7 @@ struct Lobby::State {
     }
 
     void make_match(Config c, bool new_save) {
-        // test settings (MPNET_LOG, MPNET_RECORD, ...) still come from the environment
-        std::string err;
-        Config env = config_from_env(err);
-        c.log_dir = env.log_dir;
-        c.record = env.record;
-        c.dump_at = env.dump_at;
-        c.break_at = env.break_at;
-        c.break_offset = env.break_offset;
-        c.snaps = env.snaps;
-        c.repair = env.repair;
-        c.give_up_ms = env.give_up_ms;
+        test_settings_from_env(c);  // MPNET_LOG, MPNET_RECORD, ... still come from the environment
         match.config = c;
         match.new_save = new_save;
         v.stage = LobbyStage::Started;

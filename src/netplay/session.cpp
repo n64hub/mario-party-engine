@@ -2957,6 +2957,19 @@ Config config_from_env(std::string& error) {
     return c;
 }
 
+void test_settings_from_env(Config& c) {
+    std::string err;
+    Config env = config_from_env(err);
+    c.log_dir = env.log_dir;
+    c.record = env.record;
+    c.dump_at = env.dump_at;
+    c.break_at = env.break_at;
+    c.break_offset = env.break_offset;
+    c.snaps = env.snaps;
+    c.repair = env.repair;
+    c.give_up_ms = env.give_up_ms;
+}
+
 bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }
 
 // ---- a save with a program's own files after it ----
