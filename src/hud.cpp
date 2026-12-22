@@ -5837,8 +5837,7 @@ namespace {
     void tri_probe(int line, gpr start, gpr gfx, uint8_t* rdram) {
         static int n = 0;
         if ((std::getenv("MP_HUD_PROBE") != nullptr) && (n++ < 3000)) {
-            std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d
-", line, (uint32_t)start,
+            std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d\n", line, (uint32_t)start,
                 (uint32_t)MEM_W(0, gfx), (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
         }
     }
