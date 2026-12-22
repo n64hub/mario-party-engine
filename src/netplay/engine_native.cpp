@@ -1,7 +1,8 @@
 // The engine's netplay native, mp_netplay_flush (engine_native.h says how a game calls it), and the engine's part of
 // netplay::Game: the game check's program, ROM and mods, and the save every copy plays on (saves/<game>/online.bin,
-// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), or else from the
-// environment (MPNET_*, docs/netplay.md: the test harness's way); without either the native returns 0 and does nothing.
+// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), from the copy of
+// the program that started this one (restart_into_match, relaunch.h), or else from the environment (MPNET_*,
+// docs/netplay.md: the test harness's way); without any the native returns 0 and does nothing.
 //
 // From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c and gameset.c), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later.
@@ -33,6 +34,7 @@
 
 #include "menu.h"
 #include "pads.h"
+#include "relaunch.h"
 #include "sha256.h"
 #include "webrtc.h"
 
@@ -285,6 +287,19 @@ bool start() {
         std::lock_guard<std::mutex> lock(pending_mutex);
         match = std::move(pending);
     }
+    if (!match) {
+        netplay::Lobby::Match handed;
+        std::string why;
+        if (netplay::take_handed_match(handed, why)) {
+            match = std::make_unique<netplay::Lobby::Match>(std::move(handed));
+        } else if (!why.empty()) {
+            std::fprintf(stderr, "[netplay] the match handed to this copy: %s\n", why.c_str());
+            if (hooks().show_message) {
+                hooks().show_message("Online", "The match couldn't be joined: " + why);
+            }
+            return false;
+        }
+    }
     if (match) {
         new_save = match->new_save;
         current = std::make_unique<netplay::Session>(make_game(), match->config);
@@ -345,6 +360,16 @@ netplay::GameSet identity_before_start(const std::string& mod_game_id) { return 
 void play_match(netplay::Lobby::Match match) {
     std::lock_guard<std::mutex> lock(pending_mutex);
     pending = std::make_unique<netplay::Lobby::Match>(std::move(match));
+}
+
+bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
+    if (!netplay::hand_over(std::move(match), {"--game", recomp::current_mod_game_id()}, why)) {
+        return false;
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    ultramodern::quit();
+    return true;
 }
 
 }  // namespace mp_netplay

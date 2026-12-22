@@ -15,6 +15,7 @@ add_library(netplay_core STATIC
     mailbox.cpp
     pads.cpp
     punch.cpp
+    relaunch.cpp
     room_code.cpp
     room_open.cpp
     room_pages.cpp
@@ -89,3 +90,8 @@ add_test(NAME netplay_room_pages COMMAND netplay_room_pages)
 add_executable(netplay_upnp test/upnp.cpp)
 target_link_libraries(netplay_upnp PRIVATE netplay_core)
 add_test(NAME netplay_upnp COMMAND netplay_upnp)
+
+# A match handed to a new copy of the program (relaunch.h): its text and taking it up (test_room_code.py plays one).
+add_executable(netplay_relaunch test/relaunch.cpp)
+target_link_libraries(netplay_relaunch PRIVATE netplay_core)
+add_test(NAME netplay_relaunch COMMAND netplay_relaunch)
