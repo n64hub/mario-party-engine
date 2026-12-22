@@ -5844,6 +5844,13 @@ namespace {
             (uint32_t)end, (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
         for (gpr at = start; (at < end) && (at < start + 8 * 80); at += 8) {
             std::fprintf(stderr, "TRIPROBE  %08X %08X\n", (uint32_t)MEM_W(0, at), (uint32_t)MEM_W(4, at));
+            if (((uint32_t)MEM_W(0, at) >> 24) == 0x01) {
+                gpr v = (gpr)(int32_t)(0x80000000u | ((uint32_t)MEM_W(4, at) & 0x00FFFFFFu));
+                for (int i = 0; i < 4; i++, v += 16) {
+                    std::fprintf(stderr, "TRIPROBE   v %08X %08X %08X %08X\n", (uint32_t)MEM_W(0, v),
+                        (uint32_t)MEM_W(4, v), (uint32_t)MEM_W(8, v), (uint32_t)MEM_W(12, v));
+                }
+            }
         }
     }
 
