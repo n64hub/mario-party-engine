@@ -368,14 +368,20 @@ void show_home(const std::string& why) {
 
     text(p.body, "Host a room", theme::Typography::Header3);
     Element* h = row(p.body);
+#ifdef __EMSCRIPTEN__  // a page can't listen on a port (webrtc.h): room codes only (add_option sees there are)
+    Button* host = button(h, "Host with a room code", ButtonStyle::Primary, code_host_pressed);
+#else
     p.port_in = field(h, "UDP port", p.saved.port, 120.0f);
     Button* host = button(h, "Host", ButtonStyle::Primary, host_pressed);
     if (p.codes.host) button(h, "Host with a room code", ButtonStyle::Secondary, code_host_pressed);
+#endif
 
     text(p.body, "Join a room", theme::Typography::Header3);
+#ifndef __EMSCRIPTEN__
     Element* j = row(p.body);
     p.address_in = field(j, "Host's address", p.saved.address, 320.0f);
     button(j, "Join", ButtonStyle::Primary, join_pressed);
+#endif
     if (p.codes.join) {
         Element* c = row(p.body);
         p.code_in = field(c, "Room code", "", 320.0f);
@@ -763,6 +769,9 @@ void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::str
             return netplay::join_by_code(code, std::move(o), why);
         };
     }
+#ifdef __EMSCRIPTEN__
+    if (!p.codes.host || !p.codes.join) return;  // a page has no other way to play online
+#endif
     menu->add_option("Online", open_page);
 }
 

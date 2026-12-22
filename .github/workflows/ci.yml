@@ -9,6 +9,10 @@
 # emu.py): 2, 3 and 4 copies of the core over the network emulator (relay.py) on clean, bad and awful networks, a player
 # dropping and one behind a router, each run judged on sync and on lag (lag_limits.json). Last, room codes: a host and
 # two guests find each other through a stand-in mailbox (tools/netplay/test_room_code.py).
+#
+# The browser builds' netplay: the netplay-web job builds the core with Emscripten, where the room's link is WebRTC
+# data channels (src/netplay/webrtc.h), and runs its test page in headless Chrome: a host and guests meet by room code
+# through the stand-in mailbox and play a match over real data channels (tools/netplay/test_web_link.py).
 name: CI
 
 on:
@@ -66,3 +70,19 @@ jobs:
           name: emu-runs-${{ matrix.os }}
           path: build/emu-runs
           retention-days: 7
+  netplay-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '6.0.12'  # the browser runtime's (N64Recomp-browser)
+      - name: Build
+        run: |
+          emcmake cmake -S src/netplay -B build/netplay-web -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/netplay-web -j 4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Room codes and WebRTC between pages
+        run: python -I tools/netplay/test_web_link.py --build build/netplay-web --browser "$(command -v google-chrome)"

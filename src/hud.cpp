@@ -49,6 +49,13 @@
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 //   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
 //   Dungeon Dash, each team's stick prompt).
+// - mp_hud_side_span_start and mp_hud_side_span_end around a stretch of a function that draws a HUD box in its own code
+//   (texture and fill rectangles through the display list's pointer), with the side of the window it goes to: while the
+//   scene around it is zoomed out to the window's sides, the box is drawn at that side's edge, as far in from it as it
+//   is from 4:3's nearer edge, so one at 4:3's right goes to the window's left. The box's extent is read from its
+//   rectangles each time it is drawn, and every scissor the stretch sets reaches the window's sides. Mario Party 3's
+//   Picking Panic, each team's fruit counter, in its half's top right in 4:3, moved to the far top left, over the
+//   zoomed canopy and clear of the basket (n64hub/mario-party-3-recomp#477).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -590,6 +597,12 @@
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
 //   only.
+// - mp_hud_sprite_held, from a game's hook before mp_hud_sprite_start, says that the sprite about to be drawn is HUD
+//   kept at its 4:3 place and size though it is as wide as the screen, as an enlarged one is: neither a picture
+//   stretched over the window nor one zoomed with a zoomed scene. It holds for that sprite only. Mario Party 3's Story
+//   Mode Stamp Card is a sprite 320 wide, the card short of its edges, and the stamps put on it are HUD: stretched as a
+//   picture its round slots were ovals, the stamps round beside them, and zoomed with the opening its labels were cut
+//   off at the window's top and bottom (n64hub/mario-party-3-recomp#485).
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -1051,6 +1064,8 @@ namespace {
     int32_t scene_floor_list = 0;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
+    // Whether the next sprite is HUD kept at 4:3 though it is as wide as the screen, from mp_hud_sprite_held.
+    bool sprite_held = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
     // A zoomed sprite drawn in triangles, zoomed in its own fields (mp_hud_sprite_zoom_fields): the address of its x,
@@ -3764,6 +3779,10 @@ extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
 
+extern "C" void mp_hud_sprite_held(uint8_t* rdram, int32_t held) {
+    sprite_held = held != 0;
+}
+
 namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
@@ -3908,8 +3927,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // as enlarged ones, the dim covered only the 4:3 middle, the board bright at the window's sides (Trinity #96), and
     // the bubbles stopped at 4:3's edges, black past them (MP3 #380). A sprite that grows past the screen as it comes
     // in stays short of its height: the board title card, 120 rows, is 192 at its 1.6 overshoot.
-    bool fill = (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
-    bool enlarged = !mp_display_list::picture_is_4x3() && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
+    // One a game's hook holds (mp_hud_sprite_held) is kept to 4:3 as an enlarged one is, whatever its scale.
+    bool held = sprite_held;
+    sprite_held = false;
+    bool fill = !held && (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
+    bool enlarged = !mp_display_list::picture_is_4x3() &&
+                    (held || ((sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill));
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
@@ -5409,6 +5432,96 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
 }
 
 namespace {
+    // The box mp_hud_side_span_start started (see the header): the display list's pointer it is drawn through, where
+    // its rectangle alignment is in it (its offset set at the end, once the box's extent is known), and the side of
+    // the window it goes to (-1 left, 1 right); 0 for none.
+    gpr side_span_gfx = 0;
+    gpr side_span_align = 0;
+    int32_t side_span_side = 0;
+    // The most commands of a box mp_hud_side_span_end looks at.
+    constexpr int SIDE_SPAN_COMMANDS = 4096;
+}
+
+extern "C" void mp_hud_side_span_start(uint8_t* rdram, gpr gfx, int32_t side) {
+    side_span_gfx = 0;
+    // Only where the scene around it reaches the window's sides, as mp_hud_zoomed_picture_start zooms one: with a 4:3
+    // picture's sides black, the box would sit on the black.
+    bool zoomed = (scene_zoom() > 0.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    if ((gfx == 0) || (side == 0) || !zoomed || (picture_aspect() <= 4.0f / 3.0f + 0.001f)) {
+        return;
+    }
+    GfxCommand commands[6];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_to_window(&commands[3]);
+    side_span_align = (int32_t)MEM_W(0, gfx) + 8;
+    emit(rdram, gfx, commands, 6);
+    side_span_gfx = gfx;
+    side_span_side = side;
+}
+
+extern "C" void mp_hud_side_span_end(uint8_t* rdram, gpr gfx) {
+    if ((side_span_gfx == 0) || (side_span_gfx != gfx)) {
+        side_span_gfx = 0;
+        return;
+    }
+    side_span_gfx = 0;
+    const gpr start = side_span_align + 40;
+    const gpr end = (int32_t)MEM_W(0, gfx);
+    // The box's extent (quarter pixels) from its texture and fill rectangles, and the last scissor it set.
+    int32_t left = INT32_MAX, right = INT32_MIN;
+    Command scissor{};
+    for (gpr at = start; (at < end) && ((at - start) / 8 < SIDE_SPAN_COMMANDS); at += 8) {
+        uint32_t w0 = (uint32_t)MEM_W(0, at), w1 = (uint32_t)MEM_W(4, at);
+        uint32_t op = w0 >> 24;
+        if ((op == 0xE4) || (op == 0xF6)) {
+            int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF), lrx = (int32_t)((w0 >> 12) & 0xFFF);
+            if (lrx > ulx) {
+                left = std::min(left, ulx);
+                right = std::max(right, lrx);
+            }
+            if (op == 0xE4) {
+                at += 16;
+            }
+        } else if (op == G_SETSCISSOR) {
+            scissor = {w0, w1};
+        }
+    }
+    // A rectangle drawn at x is at the origin plus x plus the offset: from the window's left edge, or its right less
+    // the screen's width; in a picture that stops short of the window's edges, from the window's centre, as a
+    // panel's is (mp_hud_sprite_start). The box is moved on from there to as far in from that side as it is from 4:3's
+    // nearer edge.
+    GfxCommand align[2];
+    gEXSetRectAlign(&align[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    if (left < right) {
+        const int32_t wide = SCREEN_W * 4;
+        const int32_t inset = std::max(0, std::min(left, wide - right));
+        const float fraction = (side_span_side < 0) ? 0.0f : 1.0f;
+        uint16_t origin = (side_span_side < 0) ? G_EX_ORIGIN_LEFT : G_EX_ORIGIN_RIGHT;
+        int32_t offset = (side_span_side < 0) ? 0 : -wide;
+        float half = picture_short_half();
+        if (half > 0.0f) {
+            origin = G_EX_ORIGIN_CENTER;
+            offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
+        }
+        offset += (side_span_side < 0) ? (inset - left) : (wide - inset - right);
+        gEXSetRectAlign(&align[0], origin, origin, offset, 0, offset, 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        MEM_W(i * 8, side_span_align) = (int32_t)align[i].values.word0;
+        MEM_W(i * 8 + 4, side_span_align) = (int32_t)align[i].values.word1;
+    }
+    // Back to RT64's own alignment, and the game's last scissor set again under it, as the game left it (one it set
+    // before the box keeps its own place).
+    GfxCommand commands[6];
+    gEXSetRectAlign(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_own(&commands[2]);
+    commands[5].values.word0 = scissor.w0;
+    commands[5].values.word1 = scissor.w1;
+    emit(rdram, gfx, commands, (scissor.w0 != 0) ? 6 : 5);
+}
+
+namespace {
     // Where the picture mp_hud_picture_start started is in the display list, after its aspect: 0 for none.
     gpr own_start = 0;
     // Whether the picture mp_hud_picture_start started is zoomed with a scene zoomed whole (recomp_hud_scene_zoom), as
@@ -6638,8 +6751,16 @@ extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
         }
         // One not in a scissor of the lower piece stays in the piece its own was in, so one whose top crosses the
         // split between game frames keeps its texture and its pair (Vine With Me's winner's band: its strips' tops a
-        // row above the split, then two below).
-        if ((scene.lower > 0) && (own != nullptr) && (scissor_tops[r] < scene.lower)) {
+        // row above the split, then two below). Only an own less than its height above or below it, though: the
+        // nearest of the same texels can be the other piece's copy of it, where the two pieces show the same rows.
+        // Vine With Me's halves draw their trees and canopy from the same textures, and a column of strips scrolling
+        // into the lower half took the upper half's column, 121 rows up, for its own: it stayed in the upper piece,
+        // and its own after it, for as long as it was drawn. Both halves' strips of that texture were drawn with the
+        // game's tile again, and RT64 paired them as one group: as one half scrolled and the other held, a strip of
+        // the canopy paired with the strip beside it, and the frames between drew whole rows of it shifted most of a
+        // strip's width, at 2048x1080 a few times a race (n64hub/mario-party-3-recomp#472).
+        if ((scene.lower > 0) && (own != nullptr) && (scissor_tops[r] < scene.lower) &&
+            (std::abs(own->lry - lry) < lry - uly)) {
             lower = own->lower;
         }
         if (scene.lower > 0) {
