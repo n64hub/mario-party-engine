@@ -5835,10 +5835,17 @@ namespace {
     // else between them, a join wouldn't fit in TMEM's room its strips take, or the list has no room.
     // PROBE (not for merge): where join_triangle_strips gave up.
     void tri_probe(int line, gpr start, gpr gfx, uint8_t* rdram) {
-        static int n = 0;
-        if ((std::getenv("MP_HUD_PROBE") != nullptr) && (n++ < 3000)) {
-            std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d\n", line, (uint32_t)start,
-                (uint32_t)MEM_W(0, gfx), (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
+        static std::map<int, int> seen;
+        if ((std::getenv("MP_HUD_PROBE") == nullptr) || (MEM_W(0, (gpr)(int32_t)0x800CE200) != 0x13) || (seen[line]++ >= 12)) {
+            return;
+        }
+        gpr end = (int32_t)MEM_W(0, gfx);
+        std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d
+", line, (uint32_t)start,
+            (uint32_t)end, (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
+        for (gpr at = start; (at < end) && (at < start + 8 * 80); at += 8) {
+            std::fprintf(stderr, "TRIPROBE  %08X %08X
+", (uint32_t)MEM_W(0, at), (uint32_t)MEM_W(4, at));
         }
     }
 
@@ -5919,9 +5926,6 @@ namespace {
             }
             if (tris > 1) {
                 tri_probe(__LINE__ * 1000 + tris, start, gfx, rdram);
-                for (int i = 0; i < count && i < 40; i++) {
-                    std::fprintf(stderr, "TRIPROBE  %08X %08X\n", commands[i].w0, commands[i].w1);
-                }
             }
             return;
         }
