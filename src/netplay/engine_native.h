@@ -89,4 +89,11 @@ netplay::GameSet identity_before_start(const std::string& mod_game_id);
 // The match the room started: the game's first flush connects it (Session::use_socket, connect).
 void play_match(netplay::Lobby::Match match);
 
+// The same from a room in the running game (its own menus' Online, room.h): the game starts over from its boot at its
+// next flush, in the same window, and that boot's first flush connects the match, so every copy starts it from the same
+// state however long each played before. Any thread. False, with the match left alone, when the game can't start over
+// (a runtime without recomp::restart_game) or is in a match.
+bool can_start_over();
+bool start_over_on(netplay::Lobby::Match& match);
+
 }  // namespace mp_netplay

@@ -14,3 +14,7 @@ std::vector<uint32_t> mp_prc_started();
 // ends them all: a game that takes up a snapshot in which that process hasn't started (or is another one) has it start
 // afresh, from RDRAM, at its next resume. From the thread that runs the scheduler, between resumes.
 void mp_prc_end(uint32_t key);
+
+// Ends every process's thread, as the scheduler's reset does: for a restart of the whole game (recomp::restart_game),
+// whose game threads have ended, so no process runs.
+void mp_prc_end_all();

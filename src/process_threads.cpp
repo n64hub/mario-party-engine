@@ -31,7 +31,7 @@
 // have started, which hold state on a native stack, so that a game knows when a snapshot of RDRAM holds all of its
 // state; and mp_prc_end(key): ends that process's thread without running any more of it, as recomp_prc_reset ends
 // them all, so that a game taking up a snapshot in which the process hasn't started (or is another) starts it afresh,
-// from RDRAM, at its next resume.
+// from RDRAM, at its next resume; and mp_prc_end_all(): what recomp_prc_reset does, before a restart of the whole game.
 //
 // Built with MP_PROCESS_STATS (CMake option of that name), it prints every 5 seconds how many processes are alive, how
 // many resumes a second the scheduler makes, and what a resume costs beyond the process's own run: two handoffs.
@@ -273,6 +273,12 @@ void mp_prc_end(uint32_t key) {
     run_until_back(w);
 }
 
+void mp_prc_end_all() {
+    for (uint32_t key : mp_prc_started()) {
+        mp_prc_end(key);
+    }
+}
+
 extern "C" void recomp_prc_resume(uint8_t* rdram, recomp_context* ctx) {
     uint32_t key = _arg<0, uint32_t>(rdram, ctx);
     int32_t jump = _arg<1, int32_t>(rdram, ctx);
@@ -336,15 +342,5 @@ extern "C" void recomp_prc_exit(uint8_t* rdram, recomp_context* ctx) {
 // HuPrcEnd, for a process whose function returns.
 extern "C" void recomp_prc_reset(uint8_t* rdram, recomp_context* ctx) {
     end_vram = _arg<0, uint32_t>(rdram, ctx);
-    std::vector<Worker*> left;
-    {
-        std::lock_guard lock{ workers_mutex };
-        for (auto& [key, w] : running) {
-            left.push_back(w);
-        }
-    }
-    for (Worker* w : left) {
-        w->killed = true;
-        run_until_back(w);
-    }
+    mp_prc_end_all();
 }
