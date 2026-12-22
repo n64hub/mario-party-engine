@@ -58,7 +58,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One whose strips are edged part way
   down a line (Mario Party 2's Honeycomb Havoc sky) has its edges moved onto lines' tops and joined so too, with no
-  smeared band at each strip. One drawn in strips that grows or
+  smeared band at each strip. One drawn a few rows at a time in triangles rather than texture rectangles (Mario Party
+  3's Log Jam hills and grass, zoomed past 4:3) is joined so too, each strip and join drawn from vertices of its own
+  put at the top of the frame's display list (`mp_hud_sprite_list`). One drawn in strips that grows or
   shrinks (Mario Party's text windows as they open and close, Mario Party 3's title logo as it bounces) grows or
   shrinks whole in the frames between the game's too, not at the game's rate, with no line between its strips.
   A scene a game draws as texture rectangles in its own code at a scale that changes (Mario Party 3's Vine With Me
@@ -304,7 +306,7 @@ Anything else the games share comes here when a change needs it in more than one
   box's text, `src/window_text.cpp`'s `recomp_window_text_clean`), and its
   `patches/survey.c` a `survey_tick`, which the scheduler calls once a frame.
 - The game's `us.toml` hooks the sprite manager (with each sprite's width and place on the screen, from its own layout
-  of a sprite), its board's panels, its message module's letters, a minigame's corner HUD and Bobsled Run's bar for `src/hud.cpp`, and
+  of a sprite, and the frame's display list it draws into), its board's panels, its message module's letters, a minigame's corner HUD and Bobsled Run's bar for `src/hud.cpp`, and
   the wipe module and the end of a frame's last display list for `src/wipe.cpp` (their headers say which functions),
   and where a walk and the map's view take their pace, for `src/board_options.cpp`, and the model walk, its queue and
   the queue's draw for `src/model_ids.cpp` (its header says where), where the model engine finds the texels a
