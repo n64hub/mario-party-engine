@@ -7,6 +7,7 @@
 //            room says so, and the match plays the same game on all three
 //   nocode   a code nobody hosts: join_by_code says no room is open, in the time it is given
 //   nobox    no MPNET_MAILBOX: a page has no mailbox (ntfy.sh refuses pages), so no room codes, saying so
+//   buildid  the page reads the build id its linker stamped it with, for the game check
 //
 // The page posts its lines to /result when it is done, the last "all passed" or "N failed".
 #include <emscripten.h>
@@ -26,6 +27,7 @@
 #include "../mailbox.h"
 #include "../room_code.h"
 #include "../netplay.h"
+#include "../webrtc.h"
 
 using namespace netplay;
 
@@ -188,6 +190,14 @@ void test_nobox() {
     if (!was.empty()) setenv("MPNET_MAILBOX", was.c_str(), 1);
 }
 
+// The page's build id (its link has -Wl,--build-id), the same from the page's program thread and one of its own.
+void test_buildid() {
+    std::vector<uint8_t> id = page_build_id(), other;
+    std::thread([&] { other = page_build_id(); }).join();
+    CHECK(id.size() >= 8, "%d bytes", int(id.size()));
+    CHECK(id == other, "another thread reads another id (%d bytes)", int(other.size()));
+}
+
 EM_JS(void, post_result, (const char* text), {
     var x = new XMLHttpRequest();
     x.open('POST', '/result', false);
@@ -200,7 +210,8 @@ int main() {
     struct Test {
         const char* name;
         void (*run)();
-    } tests[] = {{"two", test_two}, {"three", test_three}, {"nocode", test_nocode}, {"nobox", test_nobox}};
+    } tests[] = {{"two", test_two}, {"three", test_three}, {"nocode", test_nocode}, {"nobox", test_nobox},
+                 {"buildid", test_buildid}};
     for (auto& t : tests) {
         int before = failures;
         say("%s", t.name);
