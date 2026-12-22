@@ -29,6 +29,7 @@
 #include <string>
 #include <thread>
 
+#include "librecomp/addresses.hpp"
 #include "librecomp/game.hpp"
 #include "librecomp/helpers.hpp"
 #include "netplay.h"
