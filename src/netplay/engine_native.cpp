@@ -348,8 +348,7 @@ mp_rollback::Setup rollback_setup() {
                 io[1 + netplay::PORTS * netplay::READS] = 0;
             };
         } else {
-            std::fprintf(stderr, "[rollback] %s
-", why.c_str());
+            std::fprintf(stderr, "[rollback] %s\n", why.c_str());
         }
     }
     return s;
