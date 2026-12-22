@@ -15,6 +15,7 @@ add_library(netplay_core STATIC
     mailbox.cpp
     pads.cpp
     punch.cpp
+    relaunch.cpp
     room_code.cpp
     session.cpp
     sha256.cpp
