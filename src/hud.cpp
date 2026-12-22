@@ -5697,30 +5697,6 @@ static int reach_end(uint8_t* rdram, GfxCommand* commands) {
 
 extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_zoom > 0.0f) {
-    // PROBE (not for merge): log a zoomed triangle sprite's commands, and its vertices.
-    if ((sprite_fields != 0) && (std::getenv("MP_HUD_PROBE") != nullptr)) {
-        static int probe_count = 0;
-        if (probe_count < 400) {
-            probe_count++;
-            gpr end = (gpr)(int32_t)MEM_W(0, gfx);
-            std::fprintf(stderr, "PROBE sprite %d fields %08X zoom %f x %f y %f sx %f sy %f\n", probe_count,
-                (uint32_t)sprite_fields, sprite_zoom, word_float((uint32_t)MEM_W(0, sprite_fields)),
-                word_float((uint32_t)MEM_W(4, sprite_fields)), word_float((uint32_t)MEM_W(0, sprite_fields_scale)),
-                word_float((uint32_t)MEM_W(4, sprite_fields_scale)));
-            for (gpr at = sprite_start; (at < end) && (at < sprite_start + 8 * 400); at += 8) {
-                uint32_t w0 = (uint32_t)MEM_W(0, at), w1 = (uint32_t)MEM_W(4, at);
-                std::fprintf(stderr, "PROBE  %08X %08X\n", w0, w1);
-                if ((w0 >> 24) == 0x01) { // G_VTX (F3DEX2): n vertices at w1
-                    int n = (w0 >> 12) & 0xFF;
-                    gpr v = (gpr)(int32_t)(w1 | 0x80000000);
-                    for (int i = 0; i < n; i++, v += 16) {
-                        std::fprintf(stderr, "PROBE   v %d %d %d st %d %d\n", (int16_t)MEM_H(0, v), (int16_t)MEM_H(2, v),
-                            (int16_t)MEM_H(4, v), (int16_t)MEM_H(8, v), (int16_t)MEM_H(10, v));
-                    }
-                }
-            }
-        }
-    }
         put_back_fields(rdram);
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
