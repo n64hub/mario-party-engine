@@ -1,5 +1,6 @@
 // The Online menu (menu.h says what it is). Two recompui contexts: the page (the start menu's Online, then the room),
-// shown in place of the launcher, and the boxes over a match, which take no input.
+// shown in place of the launcher, and the boxes over a match, which take no input. And game_pages: the same rooms, name
+// and room codes for the running game's own menus.
 //
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later.
@@ -19,15 +20,19 @@
 #include "elements/ui_select.h"
 #include "elements/ui_text_input.h"
 
+#if __has_include("SDL.h")
+#include "SDL.h"
+#else
+#include "SDL2/SDL.h"
+#endif
 #include "librecomp/game.hpp"
 
 #include "engine_native.h"
 #include "mailbox.h"
-#include "punch.h"
 #include "room_code.h"
 #include "room_open.h"
+#include "room_pages.h"
 #include "udp.h"
-#include "upnp.h"
 
 namespace mp_netplay_menu {
 
@@ -652,6 +657,52 @@ void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::str
 }
 
 void set_room_codes(RoomCodes codes) { page().codes = std::move(codes); }
+
+bool game_pages_on() {
+#ifdef __EMSCRIPTEN__
+    return false;  // a page can't start the game again into the match (relaunch.h)
+#else
+    return mp_netplay::registered() && netplay::online_menu_on() && page().codes.host && page().codes.join;
+#endif
+}
+
+netplay::RoomPages& game_pages() {
+    static netplay::RoomPages pages([] {
+        netplay::RoomPagesSetup s;
+        s.options = [] {
+            netplay::LobbyOptions o;
+            o.key = netplay::room_key(std::string(page().game_id.begin(), page().game_id.end()));
+            return o;
+        };
+        // On the opener's thread, as is the game check: it reads the whole program file, and the game plays on. The
+        // same check as the start menu's room, so that a player there and one here can share a room.
+        s.host = [](netplay::LobbyOptions o) {
+            o.set = mp_netplay::identity_before_start(page().mod_game_id);
+            return host_with_code(page().codes, std::move(o));
+        };
+        s.join = [](const std::string& code, netplay::LobbyOptions o) {
+            o.set = mp_netplay::identity_before_start(page().mod_game_id);
+            return join_with_code(page().codes, code, std::move(o));
+        };
+        s.name = [] { return load_saved().name; };
+        s.save_name = [](const std::string& name) {
+            Saved saved = load_saved();
+            saved.name = name;
+            store_saved(saved);
+        };
+        s.pasted = [] {
+            std::string text;
+            if (char* t = SDL_GetClipboardText()) {
+                text = t;
+                SDL_free(t);
+            }
+            return text;
+        };
+        s.copied = [](const std::string& code) { SDL_SetClipboardText(code.c_str()); };
+        return s;
+    }());
+    return pages;
+}
 
 void hold(bool waiting) {
     {

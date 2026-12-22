@@ -8,24 +8,8 @@ project(netplay_core CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_library(netplay_core STATIC
-    digest.cpp
-    game_set.cpp
-    lobby.cpp
-    mailbox.cpp
-    pads.cpp
-    punch.cpp
-    relaunch.cpp
-    room_code.cpp
-    room_open.cpp
-    room_pages.cpp
-    session.cpp
-    sha256.cpp
-    stun.cpp
-    udp.cpp
-    upnp.cpp
-    webrtc.cpp
-)
+include(${CMAKE_CURRENT_LIST_DIR}/sources.cmake)
+add_library(netplay_core STATIC ${MP_NETPLAY_CORE_SOURCES})
 target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if (EMSCRIPTEN)
     # A page (webrtc.h): the room's socket is WebRTC, the mailbox XMLHttpRequest, nothing to link. Its one test is a

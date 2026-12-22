@@ -571,10 +571,11 @@ menu->add_start_game_or_load_rom_option();
 mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
 ```
 
-and listing `src/netplay/{digest,game_set,lobby,mailbox,pads,punch,relaunch,room_code,session,sha256,stun,udp,upnp,engine_native,menu}.cpp`
-in its CMake (with `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl
-`udp.cpp` and `mailbox.cpp` also name their library to the linker, so a program linking another game's netplay
-objects without that game's CMake still links). A program that doesn't register
+and building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
+${MP_NETPLAY_SOURCES})`; a game's own list misses the next file added here, and only a full link shows it), with
+`ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl `udp.cpp` and `mailbox.cpp` also
+name their library to the linker, so a program linking another game's netplay objects without that game's CMake still
+links. A program that doesn't register
 shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.
@@ -585,6 +586,26 @@ with Start closed, which is how the menu was checked in Mario Party 3 (a Linux b
 Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
 ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
 only the host is named on every room page, with each other guest, as going through the host).
+
+### Online in a game's own menus
+
+`src/netplay/room_pages.h` has the pages of a room for a game that shows Online among its own modes: the first page
+(Host a Room, Join a Room, the player's name), the room's code and the name to type by controller, the room with its
+players, ready and Start, the host's settings (who plays each port, the input delay, the save, removing a player), and
+leaving. A page is a title, lines of text, a list of choices and where the cursor starts, with no drawing: the game
+shows it in its own menu's look and hands the player's presses in, so what the pages say and do is the same in every
+game. `RoomPage::version` goes up when anything on the page changes (another player's ready, say), so a game redraws
+only then, and `screen` when it is another page.
+
+- The game shows its Online only when `mp_netplay_menu::game_pages_on()`: where the start menu shows one
+  (`MPNET_ONLINE=1`) and there are room codes. The pages are `mp_netplay_menu::game_pages()`: this game's, with the
+  room codes, the check and the name the start menu's Online uses, so a player there and one in the game's own menu
+  can share a room.
+- A hosted room's code is put on the clipboard, and Join starts with a code found there, so a code from a chat needs no
+  typing. Hosting or joining by address and port is the start menu's only.
+- When `update()` says Started, the game hands `take_match()` to `restart_into_match` (below).
+
+`netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
 
 ### Starting the game again into a match
 
@@ -615,8 +636,8 @@ so `hand_over` refuses there (the web builds have no such menu). `netplay_relaun
 both ways and taking it up; `test_room_code.py` plays a host and a guest by code, each handing the match on
 (`netplay_emu --relaunch`).
 
-A game whose build lists the engine's sources one by one lists `src/netplay/relaunch.cpp` too: `engine_native.cpp`
-calls it.
+A game whose build lists the engine's sources one by one lists `src/netplay/{relaunch,room_open,room_pages}.cpp` too
+(`engine_native.cpp` and `menu.cpp` call them), or moves to `src/netplay/sources.cmake`.
 
 ### Testing the core
 
