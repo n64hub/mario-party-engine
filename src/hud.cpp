@@ -49,6 +49,13 @@
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 //   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
 //   Dungeon Dash, each team's stick prompt).
+// - mp_hud_side_span_start and mp_hud_side_span_end around a stretch of a function that draws a HUD box in its own code
+//   (texture and fill rectangles through the display list's pointer), with the side of the window it goes to: while the
+//   scene around it is zoomed out to the window's sides, the box is drawn at that side's edge, as far in from it as it
+//   is from 4:3's nearer edge, so one at 4:3's right goes to the window's left. The box's extent is read from its
+//   rectangles each time it is drawn, and every scissor the stretch sets reaches the window's sides. Mario Party 3's
+//   Picking Panic, each team's fruit counter, in its half's top right in 4:3, moved to the far top left, over the
+//   zoomed canopy and clear of the basket (n64hub/mario-party-3-recomp#477).
 // - mp_hud_bar where a minigame has made a bar across the screen of basic sprites, with where it keeps the indexes of
 //   one of each of its pieces' pictures and the rows of the screen over it: every sprite drawn from those pictures is
 //   stretched over the window (gEXSetRectAspect G_EX_ASPECT_STRETCH), and every other sprite drawn with its y on those
@@ -5406,6 +5413,96 @@ extern "C" void mp_hud_front_picture_end(uint8_t* rdram, gpr gfx) {
     gEXEnable(&suffix[0]);
     gEXSetRectAspect(&suffix[1], G_EX_ASPECT_AUTO);
     carry_sides(rdram, gfx, start, prefix, 2, suffix, 2);
+}
+
+namespace {
+    // The box mp_hud_side_span_start started (see the header): the display list's pointer it is drawn through, where
+    // its rectangle alignment is in it (its offset set at the end, once the box's extent is known), and the side of
+    // the window it goes to (-1 left, 1 right); 0 for none.
+    gpr side_span_gfx = 0;
+    gpr side_span_align = 0;
+    int32_t side_span_side = 0;
+    // The most commands of a box mp_hud_side_span_end looks at.
+    constexpr int SIDE_SPAN_COMMANDS = 4096;
+}
+
+extern "C" void mp_hud_side_span_start(uint8_t* rdram, gpr gfx, int32_t side) {
+    side_span_gfx = 0;
+    // Only where the scene around it reaches the window's sides, as mp_hud_zoomed_picture_start zooms one: with a 4:3
+    // picture's sides black, the box would sit on the black.
+    bool zoomed = (scene_zoom() > 0.0f) || (picture_4x3 && (picture_sides == SIDES_FILLED));
+    if ((gfx == 0) || (side == 0) || !zoomed || (picture_aspect() <= 4.0f / 3.0f + 0.001f)) {
+        return;
+    }
+    GfxCommand commands[6];
+    gEXEnable(&commands[0]);
+    gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_to_window(&commands[3]);
+    side_span_align = (int32_t)MEM_W(0, gfx) + 8;
+    emit(rdram, gfx, commands, 6);
+    side_span_gfx = gfx;
+    side_span_side = side;
+}
+
+extern "C" void mp_hud_side_span_end(uint8_t* rdram, gpr gfx) {
+    if ((side_span_gfx == 0) || (side_span_gfx != gfx)) {
+        side_span_gfx = 0;
+        return;
+    }
+    side_span_gfx = 0;
+    const gpr start = side_span_align + 40;
+    const gpr end = (int32_t)MEM_W(0, gfx);
+    // The box's extent (quarter pixels) from its texture and fill rectangles, and the last scissor it set.
+    int32_t left = INT32_MAX, right = INT32_MIN;
+    Command scissor{};
+    for (gpr at = start; (at < end) && ((at - start) / 8 < SIDE_SPAN_COMMANDS); at += 8) {
+        uint32_t w0 = (uint32_t)MEM_W(0, at), w1 = (uint32_t)MEM_W(4, at);
+        uint32_t op = w0 >> 24;
+        if ((op == 0xE4) || (op == 0xF6)) {
+            int32_t ulx = (int32_t)((w1 >> 12) & 0xFFF), lrx = (int32_t)((w0 >> 12) & 0xFFF);
+            if (lrx > ulx) {
+                left = std::min(left, ulx);
+                right = std::max(right, lrx);
+            }
+            if (op == 0xE4) {
+                at += 16;
+            }
+        } else if (op == G_SETSCISSOR) {
+            scissor = {w0, w1};
+        }
+    }
+    // A rectangle drawn at x is at the origin plus x plus the offset: from the window's left edge, or its right less
+    // the screen's width; in a picture that stops short of the window's edges, from the window's centre, as a
+    // panel's is (mp_hud_sprite_start). The box is moved on from there to as far in from that side as it is from 4:3's
+    // nearer edge.
+    GfxCommand align[2];
+    gEXSetRectAlign(&align[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    if (left < right) {
+        const int32_t wide = SCREEN_W * 4;
+        const int32_t inset = std::max(0, std::min(left, wide - right));
+        const float fraction = (side_span_side < 0) ? 0.0f : 1.0f;
+        uint16_t origin = (side_span_side < 0) ? G_EX_ORIGIN_LEFT : G_EX_ORIGIN_RIGHT;
+        int32_t offset = (side_span_side < 0) ? 0 : -wide;
+        float half = picture_short_half();
+        if (half > 0.0f) {
+            origin = G_EX_ORIGIN_CENTER;
+            offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
+        }
+        offset += (side_span_side < 0) ? (inset - left) : (wide - inset - right);
+        gEXSetRectAlign(&align[0], origin, origin, offset, 0, offset, 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        MEM_W(i * 8, side_span_align) = (int32_t)align[i].values.word0;
+        MEM_W(i * 8 + 4, side_span_align) = (int32_t)align[i].values.word1;
+    }
+    // Back to RT64's own alignment, and the game's last scissor set again under it, as the game left it (one it set
+    // before the box keeps its own place).
+    GfxCommand commands[6];
+    gEXSetRectAlign(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
+    scissor_own(&commands[2]);
+    commands[5].values.word0 = scissor.w0;
+    commands[5].values.word1 = scissor.w1;
+    emit(rdram, gfx, commands, (scissor.w0 != 0) ? 6 : 5);
 }
 
 namespace {

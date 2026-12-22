@@ -52,7 +52,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   sides over the other page (`mp_hud_sprite_texels`, `mp_hud_sprite_groups`), and one crossing 4:3's edges reaches past
   them inside its tint as the sprites above do, so a page sliding across the window isn't cut off at 4:3's edges.
   A minigame's corner HUD (each player's name and coins in Mario Party's Grab Bag, Crane Game and Bash 'n' Cash) is
-  drawn at the window's sides, as far in from its edges as from 4:3's. A bar across the screen (Bobsled Run's progress
+  drawn at the window's sides, as far in from its edges as from 4:3's. A HUD box a minigame draws in its own code can
+  be moved to the window's left or right edge while its scene is zoomed out to it, as far in as from 4:3's nearer edge
+  (Mario Party 3's Picking Panic fruit counters, at the top left of each team's half: `mp_hud_side_span_start`,
+  `mp_hud_side_span_end`). A bar across the screen (Bobsled Run's progress
   bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
   across it with it.
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
