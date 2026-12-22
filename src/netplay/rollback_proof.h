@@ -12,13 +12,16 @@
 //
 // Each mp_netplay_flush F (engine_native.cpp), where every process has yielded: a snapshot of the game's memory, the
 // native stacks and the coroutines' table; then the snapshot of F-N is put back and the frames F-N..F-1 run again on
-// the inputs they had, each compared with the first run by the desync checker's fingerprint, outside the same noise.
+// the inputs they had, each compared with the first run by the desync checker's fingerprint, outside the same noise,
+// and by the registers the game's code goes on with (this copy's own count in one of those is how a fault got past the
+// memory alone).
 // Then the noise (sound, scheduler, lists, screen buffers) is put back as it was at F, and the game goes on from the
 // re-run's state: every frame is played on from a re-run one.
 //
 // What the game's main thread asks the runtime is written down in the first run and answered from that in a re-run
 // (messages received and sent, clocks), so a re-run waits for nothing and sends nothing: no graphics or sound task, no
-// controller read, rumble or save write. A ROM read is done again. Some calls change what a snapshot doesn't hold (an
+// controller read, rumble or save write. A ROM read is done again; what another thread filled for the main thread (a
+// board's tiles) is given back with the message that said so. Some calls change what a snapshot doesn't hold (an
 // overlay load, an OS thread's start or end, an answer from the controller port): a frame with one can't be run again,
 // so the frames before it are not gone back to, and the counts name why.
 #pragma once

@@ -19,6 +19,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   process, run one at a time, on the desktop and in a browser alike ([docs/processes.md](docs/processes.md)).
   `src/process_threads.h` declares `mp_prc_started()` for a game's own code: the processes that have started, so a
   game knows when a snapshot of RDRAM holds all of its state (for netplay).
+- `src/process_coroutines.cpp`, `src/netplay/rollback_proof.cpp` and `cmake/rollback_proof.cmake`: a test build for
+  Linux, off by default, that puts the processes on coroutines, goes back a few frames each frame and checks that they
+  come out the same when run again ([docs/netplay-rollback.md](docs/netplay-rollback.md)).
 - `patches/camera_view.c`: a camera's view past 4:3, its scissor to the window's edges and a board's pan moved from
   its viewport into its projection, so the 3D widens without stretching and pans with the board at the display's rate.
   A game's patches of the two functions that start a camera's view call it. In a scene drawn at 4:3, a camera's

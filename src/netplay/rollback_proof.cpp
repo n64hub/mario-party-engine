@@ -126,8 +126,9 @@ std::atomic<uint32_t> graphics_started{0}, graphics_done{0}, sound_started{0}, s
 std::atomic<int64_t> again_since{0};
 
 uint32_t valid_from = 0;  // the first frame that can be gone back to
-uint32_t reports = 0, register_reports = 0, same_stacks = 0, other_stacks = 0, other_process_stacks = 0, guesses = 0, guesses_whole = 0;
-uint32_t wrongs = 0, wrongs_found = 0;
+uint32_t reports = 0, register_reports = 0;  // printed
+uint32_t same_stacks = 0, other_stacks = 0, other_process_stacks = 0;
+uint32_t guesses = 0, guesses_whole = 0, wrongs = 0, wrongs_found = 0;
 std::map<uint32_t, Count> scenes;
 std::map<std::pair<uint32_t, uint32_t>, uint32_t> places;  // by scene, the 64-byte pieces that differed
 std::map<std::string, uint32_t> barriers, lost_why, stack_places_differed, registers_differed;
@@ -275,9 +276,9 @@ bool compare(const Frame& f, uint32_t again, bool quiet = false) {
     return false;
 }
 
-// The registers a call keeps, of the main thread (Rules::saved_from) and of every process: with the memory they are all the game's code goes
-// on from. The native stacks hold nothing else of the game's, only the host's places and leftovers, which stacks_as
-// counts.
+// The registers a call keeps, of the main thread (Rules::saved_from) and of every process: with the memory they are all
+// the game's code goes on from. The native stacks hold nothing else of the game's, only the host's places and
+// leftovers, which stacks_as counts.
 bool registers_as(const Frame& f, uint32_t again) {
     static const int kept[] = {28, 29, 16, 17, 18, 19, 20, 21, 22, 23, 30};
     static const int of_the_main_thread = 2;
@@ -381,8 +382,8 @@ bool run_again(uint32_t from, bool guessing, bool wrong = false) {
                 scenes[f.scene].differed++;
                 lost_why[lost]++;
                 if (reports++ < MAX_REPORTS) {
-                    std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x: left at %s (queue %08x, call %zu of %zu, which was %s, "
-                                 "queue %08x)\n", k, f.scene, lost, lost_queue, next_call, f.calls.size(),
+                    std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x: left at %s (queue %08x, call %zu of %zu, "
+                                 "which was %s, queue %08x)\n", k, f.scene, lost, lost_queue, next_call, f.calls.size(),
                                  next_call > 0 ? kind_names[int(f.calls[next_call - 1].kind)] : "none",
                                  next_call > 0 ? f.calls[next_call - 1].queue : 0);
                 }
@@ -431,10 +432,10 @@ void report() {
         all.again += c.again, all.same += c.same, all.differed += c.differed;
     }
     std::fprintf(stderr, "[rollback] == frame %u, going back %d%s: %u frames, %u gone back from, %u skipped; %u run "
-                 "again, %u the same, %u differed; native stacks the same to the byte %u, not %u (a process's: %u); guesses %u, %u run to "
-                 "their end\n", now_frame, depth, guess ? " with a guess first" : "", all.frames, all.back, all.skipped,
-                 all.again, all.same, all.differed, same_stacks, other_stacks, other_process_stacks,
-                 guesses, guesses_whole);
+                 "again, %u the same, %u differed; native stacks the same to the byte %u, not %u (a process's: %u); "
+                 "guesses %u, %u run to their end\n", now_frame, depth, guess ? " with a guess first" : "", all.frames,
+                 all.back, all.skipped, all.again, all.same, all.differed, same_stacks, other_stacks,
+                 other_process_stacks, guesses, guesses_whole);
     for (const auto& [scene, c] : scenes) {
         std::fprintf(stderr, "[rollback]   scene 0x%02x: %u frames, %u gone back from, %u skipped; %u run again, %u the "
                      "same, %u differed\n", scene, c.frames, c.back, c.skipped, c.again, c.same, c.differed);
