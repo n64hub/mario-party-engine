@@ -67,7 +67,8 @@
 //   a course's draw (below). So is one of another model queued in a walk (a model held at one of its parts, or a part
 //   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
 //   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
-//   (above).
+//   (above), and how a model's part numbers were dealt on along it (below); or mp_model_queued_matrix, which tells only
+//   the deal, for a game whose slots it hasn't been measured to tell (Mario Party 3).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -126,6 +127,25 @@
 //   between, in three runs at 640x360, the sweep's start drew 51 of 51 and 53 of 54 moving tiles partway, the pan's 44
 //   of 46 (the other two a flag and a line that barely change) and the pullback's 51 of 51, the in-between 0.48 to 0.57
 //   of the way by the whole picture. Past 32 copies, a part is left untagged.
+//   A model's parts are paired by their part numbers, but not where the game drew them in another order: a walked part
+//   that lies more than a fiftieth of its distance from the eye off its own way goes on as the part of its model (and
+//   copy) of the frame before that it lies nearest, within a fiftieth and half as far as off its own way, turned under
+//   75 degrees, the same side out, and not drawn in this frame yet (or drawn as a stray, which gives that ID up); where
+//   none is and its own ID was drawn already, as a number of its copies neither frame drew (went_on_id). And a model
+//   whose numbers the game dealt on along it, each part numbered as the one a few along it was, goes on by that deal:
+//   Mario Party 3's Thwomp Pull draws each of its three ropes, from a Thwomp to the knot the player holds, as 5 parts
+//   of one model, and in about half its frames numbers them from another of the 5 on, 1 to 4 along. As a pull lurches
+//   the ropes (about every 1.15 s), their parts, about 900 units from the eye, step 18 to 31 units, past a fiftieth:
+//   paired by their numbers, the frame between drew each rope dashed, its parts each partway to another's place, and
+//   paired by where they lie, the part by each outer Thwomp went unpaired, drawn at a number neither frame drew, a
+//   piece broken off (n64hub/mario-party-3-recomp#476). So where a model's parts are the one run of numbers from 0 (2
+//   to 64 of them, one copy each) in the frame before and in the queue now, at the matrices its game says
+//   (mp_model_queued_at or mp_model_queued_matrix), the turn of its numbers that brings the queued parts nearest where
+//   the frame before drew them is found, once a frame for the model; where a turn other than none brings each within a
+//   tenth of its distance from the eye of that place, and all of them under half as far in all as none does, each part
+//   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
+//   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
+//   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -386,6 +406,13 @@
 // foot are put back), nor is a pan's steady slide. In the 427x240 frames of a 112 s play, the pair was one
 // purple patch of 383 pixels in the frame between in all four towers, and two of 201 to 215 each in its neighbours;
 // after, two in every frame. The trade was found in that frame alone, once in each tower.
+// But a part that moved onto where another still stands took no place: the other drawn in this frame already at its
+// place of the frame before, or, not drawn yet, at its place of the frame before that too. Mario Party 3's Thwomp Pull
+// lurches its three Thwomps toward the player on each pull, the middle one onto where a part of another model stands
+// still, and that Thwomp was put at its new place while the two beside it were drawn halfway, in 12 of 12 pulls
+// (n64hub/mario-party-3-recomp#476). Since, all three halfway in each, their tops 151, 147 and 143 rows down a 533x300
+// dump in the frame before, the frame between and the game's frame after. A block of Awful Tower swapped or moved onto
+// another's place leaves it, and its partner moves too.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
