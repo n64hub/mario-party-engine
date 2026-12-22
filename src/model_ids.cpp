@@ -574,6 +574,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "display_list.h"
 #include "librecomp/helpers.hpp"
