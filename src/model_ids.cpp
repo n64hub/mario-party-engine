@@ -228,8 +228,11 @@
 // goes on so, as it turns to its first face from rest and to each after from one it was put at, nor the setup star's
 // back, from rest. But the setup's stars, put back to start a spin, may: one went 25.7 degrees, then 77.1 and 51.4, and
 // the frame between drew it 38 degrees on and the card on its face at its own turn, the card twice. So a part that goes
-// on so at the place of another model's part (as below) is still drawn at its own matrix, and the parts at its place
-// with it: two models at one place are one thing the game put somewhere else, where a foot turns alone.
+// on so at the place of another model's part (as below) that turned 10 degrees or more too is still drawn at its own
+// matrix, and the parts at its place with it: two models turning at one place are one thing the game put somewhere
+// else, where a foot turns alone. A player's shadow is at the place of its foot, and doesn't turn: Wario's walk on the
+// board turns a leg 77 to 105 degrees in 3 of its 11 frames, going on with its turn, 5 units from his shadow, and held
+// for the shadow, all of him stood still for those frames and then stepped (n64hub/mario-party-trinity-recomp#312).
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -974,6 +977,8 @@ namespace {
         bool went_on;
         // Whether it turned far on its way: its place interpolated, its turn at its own (the header says why).
         bool spun;
+        // Whether it turned 10 degrees or more, or turned far on its way.
+        bool turns;
         uint8_t jumped;
         // How far it jumped before it was found put back (wrap_tag), for where its model's copy turns out to have swung.
         uint8_t jumped_before;
@@ -3222,6 +3227,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.fresh = here.own && keep && !paired && !model_before;
     here.went_on = went_on && keep;
     here.spun = spun && keep;
+    const float* spin = seen[id].spin;
+    here.turns = spun || (spin[0] != 0.0f) || (spin[1] != 0.0f) || (spin[2] != 0.0f);
     // A course's part is never one thing with another part at its place (the header says why).
     here.course = is_course(id);
     size_t others = here.course ? 0 : placed_count;
@@ -3252,20 +3259,21 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.jumped = LEAPT;
         }
     }
-    // A part turned more than 75 degrees, going on with its turn, at the place of another model's part, is drawn at
-    // its own matrix after all (the header says why), and so are the parts at its place, below.
+    // A part turned more than 75 degrees, going on with its turn, at the place of another model's part that turned 10
+    // degrees or more too, is drawn at its own matrix after all (the header says why), and so are the parts at its
+    // place, below.
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
         if (other.course || (camera_of(other.id) != camera) || ((other.id >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
             !same_place(other.origin, here.origin)) {
             continue;
         }
-        if (here.went_on && !here.own) {
+        if (here.went_on && other.turns && !here.own) {
             here.own = true;
             here.spreads = true;
             keep = false;
         }
-        if (other.went_on && !other.own) {
+        if (other.went_on && here.turns && !other.own) {
             other.own = true;
             other.spreads = true;
             other.keep = false;
