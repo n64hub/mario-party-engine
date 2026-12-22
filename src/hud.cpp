@@ -4558,44 +4558,13 @@ namespace {
         return (coord >= 0) ? (coord / 4096) : -((-coord + 4095) / 4096);
     }
 
-    // The calls of cut_past_edges.
-    uint32_t cut_calls = 0;
-
-    // A tile's cut not made in so many calls of cut_past_edges is forgotten: some 2 seconds of a game zooming two
-    // pictures a frame at 30 frames a second, as uncut_sizes' are.
-    constexpr uint32_t CUT_EDGE_CALLS = 120;
-
-    // The last column or row of a tile's rectangles (its last texel, no farther than its size's) as cut_past_edges
-    // held it, and the call it was last reached in.
-    struct CutEdge {
-        int64_t last;
-        uint32_t seen;
-    };
-
-    // By the texture the tile was loaded from, the tile, its upper left corner (uls, ult, 10.2) and the axis (0 across,
-    // 1 down), in any picture.
-    std::map<std::array<uint32_t, 5>, CutEdge> cut_edges;
-
     // The commands of a picture zoom_to_sides zooms, each tile sized (SetTileSize) past the last row or column the
     // game's texture rectangles drawn from it reach (from t by dtdy to each one's bottom edge, from s by dsdx to its
     // right edge) cut to it, where no other rectangle of the same picture (by its texture image, as one_image reads it)
-    // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as it
-    // is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel. Each cut is
-    // held where it was while its rectangles reach a single texel nearer or farther than it, in a call of the last
-    // CUT_EDGE_CALLS; further on or back is taken as the picture's new reach. A picture the game zooms itself steps its
-    // rectangles a little less a pixel every frame, so the last texel they reach goes a texel on and back as their
-    // edges round, and RT64, which tells a texture by its texels out to the tile's edges, took each such tile for a new
-    // texture and drew it unpaired, in the frames between the game's where the next one has it. Mario Party 3's Vine
-    // With Me zooms in on the winner over its jungle, zoomed 1.55 times in a 2048 by 1080 window: its jungle's strips,
-    // cut a texel short in one frame and left whole in the next (150 texels wide, to column 149, and others so), the
-    // canopy and far trees among them, jumped ahead of the 3D and the rest of the picture in every frame between for
-    // the zoom's first half second (n64hub/mario-party-3-recomp#472). At 4:3 none was cut and none jumped.
+    // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as
+    // it is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel.
     void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
                         const std::vector<bool>& is_rect) {
-        cut_calls++;
-        for (auto it = cut_edges.begin(); it != cut_edges.end();) {
-            it = (cut_calls - it->second.seen > CUT_EDGE_CALLS) ? cut_edges.erase(it) : std::next(it);
-        }
         int count = (int)commands.size();
         std::vector<Command> read = commands;
         one_image(read);
@@ -4609,8 +4578,6 @@ namespace {
         std::vector<uint32_t> image_of(count, 0);
         std::vector<int> size_of(count, -1);
         std::unordered_map<int, std::array<int64_t, 2>> reach;
-        // The texture each SetTileSize's tile was loaded from.
-        std::unordered_map<int, uint32_t> size_image;
         for (int i = 0; i < count; i++) {
             uint32_t w0 = read[i].w0, w1 = read[i].w1;
             if (is_rect[i]) {
@@ -4639,7 +4606,6 @@ namespace {
                 case 0xF2:
                     size_at[(w1 >> 24) & 7] = i;
                     reach[i] = {INT64_MIN, INT64_MIN};
-                    size_image[i] = loaded;
                     break;
             }
         }
@@ -4697,25 +4663,11 @@ namespace {
             const int64_t tile_last[2] = {((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2};
             const int shift[2] = {12, 0};
             for (int axis = 0; axis < 2; axis++) {
-                if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] < tile_first[axis]) ||
-                    (((w1 >> shift[axis]) & 3) != 0)) {
+                if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
+                    (last[axis] < tile_first[axis]) || (((w1 >> shift[axis]) & 3) != 0)) {
                     continue;
                 }
-                // Held (above): a tile left whole is held too, so one its rectangles reach the last texel of in a
-                // frame and a texel short of in the next stays whole.
-                CutEdge& held = cut_edges[{size_image[at], (w1 >> 24) & 7, (w0 >> 12) & 0xFFF, w0 & 0xFFF,
-                                           (uint32_t)axis}];
-                int64_t reached = std::min(last[axis], tile_last[axis]);
-                if ((held.seen != 0) && ((reached == held.last - 1) || (reached == held.last + 1))) {
-                    reached = held.last;
-                } else {
-                    held.last = reached;
-                }
-                held.seen = cut_calls;
-                if (reached >= tile_last[axis]) {
-                    continue;
-                }
-                w1 = (w1 & ~(0xFFFu << shift[axis])) | ((uint32_t)(reached << 2) << shift[axis]);
+                w1 = (w1 & ~(0xFFFu << shift[axis])) | ((uint32_t)(last[axis] << 2) << shift[axis]);
             }
             commands[at].w1 = w1;
         }
@@ -4879,8 +4831,9 @@ namespace {
     // edge, its copies the pattern's width each, took in texels left of its own, which its tile doesn't hold (Mario
     // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
     // there was one. A zoom of 1 is drawn only for a scene held whole at 4:3 (scene_zoom), kept to its 4:3 size and
-    // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it.
-    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0) {
+    // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it. cut
+    // says whether its tiles are cut (cut_past_edges): not a picture drawn uncut (mp_hud_zoomed_picture_end).
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0, bool cut = true) {
         gpr end = (int32_t)MEM_W(0, gfx);
         bool held = (zoom >= 1.0f) && (scene_zoom() == 1.0f);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || ((zoom <= 1.0f) && !held)) {
@@ -4926,7 +4879,9 @@ namespace {
                 i += 2;
             }
         }
-        cut_past_edges(commands, rects, is_rect);
+        if (cut) {
+            cut_past_edges(commands, rects, is_rect);
+        }
         // The tallest piece under a scissor of the game's, for piece_shift.
         int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
@@ -5344,6 +5299,14 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // lower half's back from mp_hud_uncut_split's, so as a player fell in a piranha plant's pit the lower half's canopy
     // was paired with the upper's again, whole columns of it slid most of a strip's width in the frames between
     // (n64hub/mario-party-3-recomp#472). At 4:3 it was never joined, its spanned and uncut tiles drawn as they are.
+    // Its tiles are not cut (cut_past_edges) either: mp_hud_uncut_end has sized them already, each held where the game
+    // last set it while the game moves it a texel (steady_sizes), and the cut, made to the last texel its rectangles
+    // reached in that frame, undid that. As Vine With Me zooms in on its winner, zoomed 1.55 times in a 2048 by 1080
+    // window, the last texel its jungle's strips reached went a texel on and back every frame as the game stepped them
+    // a little under a pixel, so a strip 150 texels wide was cut to 149 in one frame and left whole in the next, and
+    // RT64, which tells a texture by its texels out to the tile's edges, took each for a new texture: dozens of strips,
+    // the canopy among them, stood where the next frame has them in each frame between for the zoom's first
+    // second or so, ahead of the 3D and the rest of the picture (#472 again). At 4:3 none was cut and none jumped.
     bool uncut_inside = zoomed_uncut;
     zoomed_uncut = false;
     bool turned = (start != 0) && (start == rescaled_span) && rescaled_turned;
@@ -5354,7 +5317,7 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     }
     float scene = scene_zoom();
     zoom_to_sides(rdram, gfx, start, (scene > 0.0f) ? scene : (picture_aspect() * 0.75f),
-                  (scene > 0.0f) ? scene_pattern : 0);
+                  (scene > 0.0f) ? scene_pattern : 0, !uncut_inside);
 }
 
 // recomp_hud_backdrop_zoom(gfx, start), a native the patches call, the address of the display list's pointer in a0 and
