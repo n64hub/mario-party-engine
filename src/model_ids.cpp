@@ -2907,7 +2907,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         id |= (uint32_t)copy << COPY_SHIFT;
         if (!is_loose(id)) {
+            uint32_t drawn_as = id;
             id = went_on_id(id, now, origin, frame);
+            // One that goes on from another part of its model lies within a fiftieth of where that part was: its copy's
+            // number was told where its own part was, so it didn't blink.
+            seemed_blink = seemed_blink && ((id == drawn_as) || ((id & COPY_BITS) != (drawn_as & COPY_BITS)));
         }
     }
     uint32_t camera = camera_of(id);
