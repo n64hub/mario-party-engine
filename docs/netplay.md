@@ -797,3 +797,5 @@ What it shows:
 - **LAN hitches.** At one frame of delay a LAN match has a few short hitches (up to about 20 ms, under 0.2 s a
   minute in all; scheduling, mostly, and more on a busy machine); a player who would rather have none sets the room's
   input delay to 2.
+
+What rollback would hide of this lag, and what it would take: [netplay-rollback.md](netplay-rollback.md).
