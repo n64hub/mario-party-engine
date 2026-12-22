@@ -32,7 +32,7 @@
 #include "librecomp/game.hpp"
 #include "librecomp/helpers.hpp"
 #include "netplay.h"
-#include "process_coroutines.h"
+#include "../process_coroutines.h"
 
 namespace mp_rollback {
 
