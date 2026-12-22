@@ -597,6 +597,12 @@
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
 //   only.
+// - mp_hud_sprite_held, from a game's hook before mp_hud_sprite_start, says that the sprite about to be drawn is HUD
+//   kept at its 4:3 place and size though it is as wide as the screen, as an enlarged one is: neither a picture
+//   stretched over the window nor one zoomed with a zoomed scene. It holds for that sprite only. Mario Party 3's Story
+//   Mode Stamp Card is a sprite 320 wide, the card short of its edges, and the stamps put on it are HUD: stretched as a
+//   picture its round slots were ovals, the stamps round beside them, and zoomed with the opening its labels were cut
+//   off at the window's top and bottom (n64hub/mario-party-3-recomp#485).
 // - mp_hud_rescaled_start and mp_hud_rescaled_end, from a game's hooks at the start and the return of a function that
 //   draws a scene as texture rectangles in its own code, with the address of the display list's pointer it draws
 //   through, a key of the caller's (the function's address) and the scale the scene is drawn at (its bits, as the
@@ -1058,6 +1064,8 @@ namespace {
     int32_t scene_floor_list = 0;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
+    // Whether the next sprite is HUD kept at 4:3 though it is as wide as the screen, from mp_hud_sprite_held.
+    bool sprite_held = false;
     // The zoom of the sprite being drawn, from mp_hud_sprite_start to its end: 0 for none.
     float sprite_zoom = 0.0f;
     // A zoomed sprite drawn in triangles, zoomed in its own fields (mp_hud_sprite_zoom_fields): the address of its x,
@@ -3771,6 +3779,10 @@ extern "C" void mp_hud_sprite_behind(uint8_t* rdram, int32_t behind) {
     sprite_behind = behind != 0;
 }
 
+extern "C" void mp_hud_sprite_held(uint8_t* rdram, int32_t held) {
+    sprite_held = held != 0;
+}
+
 namespace {
     // The commands the sprite being drawn opened with (its alignment, scissor or aspect) in the list whose pointer is at
     // sprite_open_gfx (0 for none): from sprite_open_at up to sprite_open_end, where the list went on after them.
@@ -3915,8 +3927,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // as enlarged ones, the dim covered only the 4:3 middle, the board bright at the window's sides (Trinity #96), and
     // the bubbles stopped at 4:3's edges, black past them (MP3 #380). A sprite that grows past the screen as it comes
     // in stays short of its height: the board title card, 120 rows, is 192 at its 1.6 overshoot.
-    bool fill = (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
-    bool enlarged = !mp_display_list::picture_is_4x3() && (sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill;
+    // One a game's hook holds (mp_hud_sprite_held) is kept to 4:3 as an enlarged one is, whatever its scale.
+    bool held = sprite_held;
+    sprite_held = false;
+    bool fill = !held && (sprite_scale > 1.0f) && (width >= screen_wide) && (height >= SCREEN_H);
+    bool enlarged = !mp_display_list::picture_is_4x3() &&
+                    (held || ((sprite_scale > 1.0f) && (width / sprite_scale < screen_wide - 0.5f) && !fill));
     sprite_scale = 0.0f;
     bool at = sprite_at;
     sprite_at = false;
