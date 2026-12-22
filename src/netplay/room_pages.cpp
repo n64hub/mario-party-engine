@@ -75,7 +75,7 @@ std::string player_line(const LobbyPlayer& p) {
         case Check::Different: s += ": a different game"; break;
         default: s += p.ready ? ": ready" : ": not ready"; break;
     }
-    return p.you ? s + ", " + std::to_string(p.ping_ms) + " ms" : s + ", " + std::to_string(p.ping_ms) + " ms";
+    return s + ", " + std::to_string(p.ping_ms) + " ms";
 }
 
 }  // namespace

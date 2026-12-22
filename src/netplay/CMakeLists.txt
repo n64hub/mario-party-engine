@@ -16,6 +16,8 @@ add_library(netplay_core STATIC
     pads.cpp
     punch.cpp
     room_code.cpp
+    room_open.cpp
+    room_pages.cpp
     session.cpp
     sha256.cpp
     stun.cpp
@@ -77,6 +79,11 @@ add_test(NAME netplay_lobby COMMAND netplay_lobby)
 add_executable(netplay_room_code test/room_code.cpp)
 target_link_libraries(netplay_room_code PRIVATE netplay_core)
 add_test(NAME netplay_room_code COMMAND netplay_room_code)
+
+# Online's pages in a game's own menus: two players' presses, over real rooms on this machine.
+add_executable(netplay_room_pages test/room_pages.cpp)
+target_link_libraries(netplay_room_pages PRIVATE netplay_core)
+add_test(NAME netplay_room_pages COMMAND netplay_room_pages)
 
 # UPnP against a stand-in router on 127.0.0.1 (upnp.h).
 add_executable(netplay_upnp test/upnp.cpp)

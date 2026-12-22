@@ -37,7 +37,8 @@ std::vector<uint8_t> encode_set(const GameSet& set);
 bool decode_set(const uint8_t* data, size_t size, GameSet& out);
 
 // What differs between the host's set and a guest's, one line each, written for `you` (the guest reading it: "You
-// have ...") or for the host about player n ("Player 2 has ..."). Options never count: the host's apply.
+// have ...") or for the host about player n ("Player 2 has ..."). Options never count: the host's apply. A ROM in
+// neither set doesn't either: a room's sets have none (engine_native.h's identity_before_start).
 std::vector<std::string> set_differences(const GameSet& host, const GameSet& guest, bool you, int player);
 
 // The host's options (kind Option), as key=value lines.

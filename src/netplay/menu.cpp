@@ -25,7 +25,7 @@
 #include "mailbox.h"
 #include "punch.h"
 #include "room_code.h"
-#include "stun.h"
+#include "room_open.h"
 #include "udp.h"
 #include "upnp.h"
 
@@ -87,69 +87,9 @@ void store_saved(const Saved& s) {
     f << "name=" << s.name << "\nport=" << s.port << "\naddress=" << s.address << "\n";
 }
 
-// "a.b.c.d:port" or "name:port" (a name is looked up).
-bool parse_host(const std::string& text, netplay::Addr& out) {
-    size_t colon = text.rfind(':');
-    if (colon == std::string::npos || colon == 0) return false;
-    std::string host = text.substr(0, colon);
-    int port = std::atoi(text.c_str() + colon + 1);
-    if (port <= 0 || port > 65535) return false;
-    while (!host.empty() && host.back() == ' ') host.pop_back();
-    while (!host.empty() && host.front() == ' ') host.erase(host.begin());
-    return netplay::resolve(host.c_str(), uint16_t(port), out);
-}
-
-// This machine's public address as a STUN server sees it (0 when none answers), from `sock` before it carries
-// anything else.
-uint32_t public_ip(netplay::UdpSocket& sock) {
-    for (int i = 0; netplay::kDefaultStunServers[i]; i++) {
-        std::string s = netplay::kDefaultStunServers[i];
-        size_t colon = s.rfind(':');
-        netplay::Addr server, mapped;
-        if (!netplay::resolve(s.substr(0, colon).c_str(), uint16_t(std::atoi(s.c_str() + colon + 1)), server)) continue;
-        if (netplay::stun_query(sock, server, mapped, 1500)) return mapped.ip;
-    }
-    return 0;
-}
-
-std::string ip_text(uint32_t ip) {
-    netplay::Addr a{ip, 0};
-    std::string s = netplay::to_string(a);
-    return s.substr(0, s.rfind(':'));
-}
-
-// The host's line on the room page: where players join, and whether the router was made to send the port here (UPnP:
-// `forward`, or why not in upnp_why; neither when it is off).
-std::string address_line(uint16_t port, uint32_t ip, uint32_t lan, const netplay::PortForward* forward,
-                         const std::string& upnp_why) {
-    uint16_t outside = forward ? forward->external_port() : port;  // the router's port: another PC may have had ours
-    std::string line;
-    if (ip) line = "Players join at " + ip_text(ip) + ":" + std::to_string(outside);
-    if (lan && lan != ip) {
-        line += std::string(line.empty() ? "Players join at " : ", or on this network at ") + ip_text(lan) + ":" +
-                std::to_string(port);
-    }
-    if (!line.empty()) line += ". ";
-    std::string p = "UDP port " + std::to_string(port);
-    if (forward && forward->behind_another_router()) {
-        line += "Your router opened UDP port " + std::to_string(outside) +
-                " (UPnP), but another router is in front of it (or your internet company's), and that one must send "
-                "the port on to it too.";
-    } else if (forward) {
-        line += "Your router opened UDP port " + std::to_string(outside) + " (UPnP)";
-        line += outside != port ? std::string(", as another PC has ") + p + "." : ".";
-    } else if (!upnp_why.empty()) {
-        line += "UPnP could not open the port: " + upnp_why + ". Forward " + p + " to this PC on your router by hand.";
-    } else {
-        line += "Your router must send " + p + " to this PC.";
-    }
-    return line;
-}
-
 // ---- the page ----
 
 struct Page {
-    std::mutex m;  // what the worker hands back
     std::u8string game_id;
     std::string mod_game_id;
     ContextId ctx = ContextId::null();
@@ -179,12 +119,7 @@ struct Page {
     bool ready = false;
     bool leaving = false;  // Leave was pressed: the page is rebuilt on the next tick, not under the button
 
-    // the worker: opening or joining a room (a lookup, STUN, a room code's punch) without holding the UI
-    std::thread worker;
-    bool working = false, worker_done = false;
-    std::unique_ptr<netplay::Lobby> made;
-    std::shared_ptr<netplay::PortForward> made_forward;
-    std::string made_why, made_address, made_code;
+    netplay::RoomOpener opener;  // opening or joining a room, without holding the UI
 };
 
 Page& page() {
@@ -224,6 +159,7 @@ TextInput* field(Element* parent, const std::string& label, const std::string& v
 
 void close_page() {
     Page& p = page();
+    p.opener.drop();
     if (p.lobby) p.lobby->leave();
     p.lobby.reset();
     p.forward.reset();
@@ -247,20 +183,12 @@ netplay::LobbyOptions options() {
     return o;
 }
 
-// Runs `make` on the worker; the page shows `doing` until it hands back a room (or why not).
-void start_worker(const std::string& doing, std::function<void(Page&)> make) {
+// Opens a room on the opener's thread; the page shows `doing` until it hands one back (or why not).
+void start_opening(const std::string& doing, std::function<netplay::OpenedRoom()> open) {
     Page& p = page();
-    if (p.working) return;
-    if (p.worker.joinable()) p.worker.join();
-    p.working = true;
-    p.worker_done = false;
+    if (p.opener.working()) return;
     p.status->set_text(doing);
-    p.worker = std::thread([make] {
-        Page& q = page();
-        make(q);
-        std::lock_guard<std::mutex> lock(q.m);
-        q.worker_done = true;
-    });
+    p.opener.start(std::move(open));
 }
 
 void host_pressed() {
@@ -271,83 +199,38 @@ void host_pressed() {
         p.status->set_text("The port is a number from 1 to 65535.");
         return;
     }
-    start_worker("Opening a room…", [port](Page& q) {
-        netplay::UdpSocket sock;
-        std::string why, where;
-        std::unique_ptr<netplay::Lobby> lobby;
-        std::shared_ptr<netplay::PortForward> forward;
-        if (!sock.open(uint16_t(port))) {
-            why = "Port " + std::to_string(port) + " can't be opened: another program may be using it.";
-        } else {
-            // the router is asked (UPnP) while STUN is
-            std::string upnp_why;
-            std::thread upnp;
-            if (netplay::upnp_enabled()) {
-                upnp = std::thread([&] { forward = netplay::PortForward::open(uint16_t(port), upnp_why); });
-            }
-            uint32_t ip = public_ip(sock);
-            if (upnp.joinable()) upnp.join();
-            if (!ip && forward && !forward->behind_another_router()) ip = forward->external_ip();
-            where = address_line(uint16_t(port), ip, netplay::local_ip_toward(netplay::Addr{0x08080808u, 53}),
-                                 forward.get(), upnp_why);
-            lobby = netplay::Lobby::host(std::move(sock), options());
-        }
-        std::lock_guard<std::mutex> lock(q.m);
-        q.made = std::move(lobby);
-        q.made_forward = q.made ? std::move(forward) : nullptr;
-        q.made_why = why;
-        q.made_address = where;
-        q.made_code.clear();
-    });
+    start_opening("Opening a room…", [port, o = options()] { return netplay::host_on_port(uint16_t(port), o); });
 }
 
 void join_pressed() {
-    Page& p = page();
     remember();
-    std::string address = p.saved.address;
-    start_worker("Joining " + address + "…", [address](Page& q) {
-        netplay::Addr host;
-        std::string why;
-        std::unique_ptr<netplay::Lobby> lobby;
-        if (!parse_host(address, host)) {
-            why = "\"" + address + "\" isn't an address: it is the host's address and port, like 203.0.113.5:7100.";
-        } else {
-            lobby = netplay::Lobby::join(host, options(), why);
-        }
-        std::lock_guard<std::mutex> lock(q.m);
-        q.made = std::move(lobby);
-        q.made_why = why;
-        q.made_address.clear();
-        q.made_code.clear();
-    });
+    std::string address = page().saved.address;
+    start_opening("Joining " + address + "…", [address, o = options()] { return netplay::join_address(address, o); });
+}
+
+netplay::OpenedRoom host_with_code(const RoomCodes& codes, netplay::LobbyOptions o) {
+    netplay::OpenedRoom room;
+    room.lobby = codes.host(std::move(o), room.code, room.why);
+    return room;
+}
+
+netplay::OpenedRoom join_with_code(const RoomCodes& codes, const std::string& code, netplay::LobbyOptions o) {
+    netplay::OpenedRoom room;
+    room.lobby = codes.join(code, std::move(o), room.why);
+    return room;
 }
 
 void code_host_pressed() {
     remember();
-    start_worker("Opening a room…", [](Page& q) {
-        std::string code, why;
-        auto lobby = q.codes.host(options(), code, why);
-        std::lock_guard<std::mutex> lock(q.m);
-        q.made = std::move(lobby);
-        q.made_why = why;
-        q.made_address.clear();
-        q.made_code = code;
-    });
+    start_opening("Opening a room…", [codes = page().codes, o = options()] { return host_with_code(codes, o); });
 }
 
 void code_join_pressed() {
     Page& p = page();
     remember();
     std::string code = p.code_in ? p.code_in->get_text() : "";
-    start_worker("Joining room " + code + "…", [code](Page& q) {
-        std::string why;
-        auto lobby = q.codes.join(code, options(), why);
-        std::lock_guard<std::mutex> lock(q.m);
-        q.made = std::move(lobby);
-        q.made_why = why;
-        q.made_address.clear();
-        q.made_code.clear();
-    });
+    start_opening("Joining room " + code + "…",
+                  [codes = p.codes, code, o = options()] { return join_with_code(codes, code, o); });
 }
 
 void show_home(const std::string& why) {
@@ -586,24 +469,17 @@ void start_match() {
 
 void tick() {
     Page& p = page();
-    if (p.working) {
-        bool done;
-        {
-            std::lock_guard<std::mutex> lock(p.m);
-            done = p.worker_done;
-        }
-        if (!done) return;
-        p.working = false;
-        p.worker.join();
-        std::lock_guard<std::mutex> lock(p.m);
-        if (!p.made) {
-            if (p.status) p.status->set_text(p.made_why);
+    if (p.opener.working()) {
+        netplay::OpenedRoom room;
+        if (!p.opener.take(room)) return;
+        if (!room.lobby) {
+            if (p.status) p.status->set_text(room.why);
             return;
         }
-        p.lobby = std::move(p.made);
-        p.forward = std::move(p.made_forward);
-        p.address_line = p.made_address;
-        p.room_code = p.made_code;
+        p.lobby = std::move(room.lobby);
+        p.forward = std::move(room.forward);
+        p.address_line = room.address;
+        p.room_code = room.code;
         p.ready = false;
         p.shape.clear();
     }
