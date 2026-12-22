@@ -2948,20 +2948,21 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.jumped = LEAPT;
         }
     }
-    // A part turned more than 75 degrees, going on with its turn, at the place of another model's part, is drawn at
-    // its own matrix after all (the header says why), and so are the parts at its place, below.
+    // A part turned more than 75 degrees, going on with its turn, at the place of another model's part that turned that
+    // far too, is drawn at its own matrix after all (the header says why), and so are the parts at its place, below.
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
         if (other.course || (camera_of(other.id) != camera) || ((other.id >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
             !same_place(other.origin, here.origin)) {
             continue;
         }
-        if (here.went_on && !here.own) {
+        const bool both = (here.went_on || here.spun) && (other.went_on || other.spun);
+        if (both && here.went_on && !here.own) {
             here.own = true;
             here.spreads = true;
             keep = false;
         }
-        if (other.went_on && !other.own) {
+        if (both && other.went_on && !other.own) {
             other.own = true;
             other.spreads = true;
             other.keep = false;
