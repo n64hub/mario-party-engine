@@ -101,6 +101,12 @@
 //   screen. To make room, its commands drop their syncs (RT64 has no use for them) and each
 //   strip's texture image and tile settings that are the same as those already set. A sprite whose commands would still
 //   not fit in their own place is left as it was.
+//   A sprite drawn in triangles a few rows at a time is joined so too (join_triangle_strips), where its game's hook
+//   tells the engine the frame's display list it is drawn into (mp_hud_sprite_list): Mario Party 3's Log Jam draws its
+//   hills and grass, 320 texels of colour indices, in strips of 6 rows, each its own load and two triangles, and with
+//   Texture Filtering at Original a hard line crossed them every 6 rows, the rows each side of it out of step
+//   (n64hub/mario-party-3-recomp#466). The game's vertices are shared from one strip to the next, so each strip and
+//   join is drawn from vertices of its own, put at the top of that list.
 //   A sprite drawn in strips that grows or shrinks, at another scale than the last time it was drawn or the time
 //   before, is drawn without joins. RT64 pairs each strip with the same strip of the frame before at its other scale
 //   (its texels at its corners the same within a pixel's), so the sprite grows or shrinks whole over the frames
