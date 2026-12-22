@@ -1698,8 +1698,8 @@ namespace {
     // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
     // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
     // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
-    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies within a
-    // fiftieth of where the ID it is given was drawn the frame before.
+    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies less than
+    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before.
     uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& near_on,
                         uint32_t& strayed) {
         uint32_t chosen = id;
@@ -1714,7 +1714,7 @@ namespace {
         const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         const float near = COPY_NEAR * reach + 0.01f;
         const float own_off = own_before ? off_from(own->second, origin) : -1.0f;
-        near_on = own_before && (own_off <= near);
+        near_on = own_before && (own_off <= (BLINK * reach));
         if (own_taken || (own_off > near)) {
             const PartsDrawn& d = parts_drawn_of(id, frame);
             uint32_t best = 0;
@@ -2959,8 +2959,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                     }
                 }
             }
-            // One within a fiftieth of where its ID was drawn the frame before didn't blink: its copy's number was told
-            // against where the game drew its part number, which another part of its model may have gone on as.
+            // One less than a blink off the way its ID was drawn the frame before didn't blink: its copy's number was told
+            // against where the game drew its part number, which another part of its model may have gone on as (a rope's
+            // last node setting off as the game deals its part numbers on along the rope).
             seemed_blink = seemed_blink && !near_on;
         }
     }
