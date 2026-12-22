@@ -95,7 +95,7 @@ struct Count {
 };
 
 int depth = -1;
-bool guess = false;
+bool guess = false, wrong_pads = false;
 uint32_t first_frame = 0;
 
 uint8_t* ram = nullptr;
@@ -121,9 +121,10 @@ std::atomic<int64_t> again_since{0};
 
 uint32_t valid_from = 0;  // the first frame that can be gone back to
 uint32_t reports = 0, same_stacks = 0, other_stacks = 0, guesses = 0, guesses_whole = 0;
+uint32_t wrongs = 0, wrongs_found = 0;
 std::map<uint32_t, Count> scenes;
 std::map<uint32_t, uint32_t> places;  // the 64-byte pieces that differed
-std::map<std::string, uint32_t> barriers, lost_why;
+std::map<std::string, uint32_t> barriers, lost_why, stack_places_differed;
 Times t_save, t_back, t_run, t_check, t_noise, t_wait, t_whole;
 
 double since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -179,15 +180,38 @@ void put_back(const Frame& f) {
     }
 }
 
+// The native stacks against the first run's; where one differs is counted by its distance from its stack's top.
 bool stacks_as(const Frame& f) {
-    if (main_at != f.main_at) return false;
+    if (main_at != f.main_at) {
+        stack_places_differed["the main thread's depth"]++;
+        return false;
+    }
     for (size_t i = 0; i < mp_coroutine::SLOTS; i++) {
         const mp_coroutine::Process &a = mp_coroutine::table().slots[i], &b = f.table.slots[i];
-        if (a.key != b.key || (a.key != 0 && a.at != b.at)) return false;
+        if (a.key != b.key || (a.key != 0 && a.at != b.at)) {
+            stack_places_differed["a process's depth"]++;
+            return false;
+        }
     }
-    return std::all_of(f.stack_places.begin(), f.stack_places.end(), [&](const Stack& s) {
-        return std::memcmp(s.from, f.stacks.data() + s.at, s.size) == 0;
-    });
+    bool same = true;
+    for (const Stack& s : f.stack_places) {
+        for (size_t at = 0; at + 8 <= s.size; at += 8) {
+            uint64_t a, b;
+            std::memcpy(&a, f.stacks.data() + s.at + at, 8);
+            std::memcpy(&b, s.from + at, 8);
+            if (a == b) continue;
+            char place[96];
+            std::snprintf(place, sizeof place, "%s, %zu bytes from the top",
+                          &s == f.stack_places.data() ? "the main thread" : "a process", s.size - at);
+            if (stack_places_differed[place]++ == 0) {
+                std::fprintf(stderr, "[rollback] frame %u, the stack of %s: %016llx, again %016llx
+", f.number, place,
+                             static_cast<unsigned long long>(a), static_cast<unsigned long long>(b));
+            }
+            same = false;
+        }
+    }
+    return same;
 }
 
 void copy_ranges(const Frame& f, const std::vector<Range>& ranges) {
@@ -204,11 +228,12 @@ void write_inputs(const uint32_t* inputs) {
 // ---- Comparing ----
 
 // The memory now against the first run's at the same flush, by the checker's fingerprint; one that differs is taken
-// apart. again: how many frames were run to get here.
-bool compare(const Frame& f, uint32_t again) {
+// apart, but for a wrong run's (quiet). again: how many frames were run to get here.
+bool compare(const Frame& f, uint32_t again, bool quiet = false) {
     netplay::Digest d;
     netplay::make_digest(ram, given.rdram_size, f.mask, 0, d);
     if (d.sum == f.digest.sum && d.buckets == f.digest.buckets) return true;
+    if (quiet) return false;
     std::vector<Range> left_out = f.mask.ranges();
     left_out.push_back({given.rdram_size, given.rdram_size});
     uint32_t at = 0, words = 0;
@@ -245,8 +270,8 @@ bool compare(const Frame& f, uint32_t again) {
 }
 
 // Frame `from` put back, and the frames from there to the present run again. False: one differed, or was left. A
-// guess's frames aren't compared.
-bool run_again(uint32_t from, bool guessing) {
+// guess's frames aren't compared, and a wrong run's differences aren't counted.
+bool run_again(uint32_t from, bool guessing, bool wrong = false) {
     Clock::time_point t = Clock::now();
     put_back(frame_at(from));
     t_back.add(since(t));
@@ -259,6 +284,11 @@ bool run_again(uint32_t from, bool guessing) {
         Frame& f = frame_at(k);
         guessed[0] = f.inputs[0];  // the sound facts are never guessed (docs/netplay-rollback.md)
         write_inputs(guessing ? guessed : f.inputs);
+        if (wrong) {
+            for (int r = 0; r < netplay::READS; r++) {
+                put_word(io_at + 4 * uint32_t(1 + r), f.inputs[1 + r] ^ 0x80000000u);  // A
+            }
+        }
         run = guessing ? Run::Guess : Run::Again;
         running = &f;
         next_call = 0;
@@ -270,7 +300,7 @@ bool run_again(uint32_t from, bool guessing) {
         again_since = 0;
         if (lost != nullptr) {
             mp_coroutine::abandon_running();
-            if (!guessing) {
+            if (!guessing && !wrong) {
                 scenes[f.scene].again++;
                 scenes[f.scene].differed++;
                 lost_why[lost]++;
@@ -282,6 +312,10 @@ bool run_again(uint32_t from, bool guessing) {
             return false;
         }
         if (guessing) continue;
+        if (wrong) {
+            if (next_call != f.calls.size() || !compare(frame_at(k + 1), k + 1 - from, true)) return false;
+            continue;
+        }
         t_run.add(took);
         Count& count = scenes[f.scene];
         count.again++;
@@ -324,6 +358,18 @@ void report() {
     for (const auto& [scene, c] : scenes) {
         std::fprintf(stderr, "[rollback]   scene 0x%02x: %u frames, %u gone back from, %u skipped; %u run again, %u the "
                      "same, %u differed\n", scene, c.frames, c.back, c.skipped, c.again, c.same, c.differed);
+    }
+    if (wrong_pads) {
+        std::fprintf(stderr, "[rollback]   run on a wrong pad: %u, found to differ: %u
+", wrongs, wrongs_found);
+    }
+    std::vector<std::pair<uint32_t, std::string>> stack_most;
+    for (const auto& [at, n] : stack_places_differed) stack_most.emplace_back(n, at);
+    std::sort(stack_most.rbegin(), stack_most.rend());
+    for (size_t i = 0; i < stack_most.size() && i < 16; i++) {
+        std::fprintf(stderr, "[rollback]   native stack differed, %s: %u
+", stack_most[i].second.c_str(),
+                     stack_most[i].first);
     }
     for (const auto& [why, n] : barriers) {
         std::fprintf(stderr, "[rollback]   can't be run again: %s, %u\n", why.c_str(), n);
@@ -400,6 +446,10 @@ void one_flush() {
     } else {
         uint32_t from = now_frame - uint32_t(depth);
         count.back++;
+        if (wrong_pads && now_frame % 60 == 0) {
+            wrongs++;
+            if (!run_again(from, false, true)) wrongs_found++;
+        }
         if (guess) {
             guesses++;
             if (run_again(from, true)) guesses_whole++;
@@ -547,6 +597,7 @@ bool on() {
             return v != nullptr ? std::atoi(v) : 0;
         };
         guess = number("MP_ROLLBACK_GUESS") == 1;
+        wrong_pads = number("MP_ROLLBACK_WRONG") == 1;
         first_frame = uint32_t(std::max(number("MP_ROLLBACK_FROM"), 0));
         depth = std::clamp(number("MP_ROLLBACK"), 0, MAX_DEPTH);
     }

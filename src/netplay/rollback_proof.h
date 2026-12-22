@@ -5,6 +5,8 @@
 //   MP_ROLLBACK=N            each game frame, go back N frames and run them again (1 to 16; unset or 0: off)
 //   MP_ROLLBACK_GUESS=1      first run them on guessed pads (the pads held from the frame before), then go back once
 //                            more and run them on the real ones, as a real rollback does
+//   MP_ROLLBACK_WRONG=1      every 60th frame, first run them with A held or let go on controller 1, which the
+//                            comparison must find: the control that it can
 //   MP_ROLLBACK_FROM=F       start at frame F
 //   MPNET_PADS               the emulated player (netplay/pads.h), as in a match
 //
