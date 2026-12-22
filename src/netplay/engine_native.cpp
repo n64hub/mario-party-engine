@@ -35,6 +35,9 @@
 #include "menu.h"
 #include "pads.h"
 #include "relaunch.h"
+#ifdef MP_ROLLBACK_PROOF
+#include "rollback_proof.h"
+#endif
 #include "sha256.h"
 
 namespace mp_display_list {
@@ -329,6 +332,29 @@ bool start() {
     return true;
 }
 
+#ifdef MP_ROLLBACK_PROOF
+// The rollback proof (rollback_proof.h): the checker's view of the game, and MPNET_PADS's pads on controller 1.
+mp_rollback::Setup rollback_setup() {
+    netplay::Game game = make_game();
+    mp_rollback::Setup s;
+    s.rdram_size = game.rdram_size;
+    s.noise = game.noise;
+    s.dynamic_noise = game.dynamic_noise;
+    if (const char* spec = std::getenv("MPNET_PADS"); spec && *spec) {
+        std::string why;
+        if (pads.open(spec, 0, why)) {
+            s.pads = [](uint32_t frame, uint32_t* io) {
+                io[1] = io[2] = pads.pad(frame);
+                io[1 + netplay::PORTS * netplay::READS] = 0;
+            };
+        } else {
+            std::fprintf(stderr, "[rollback] %s\n", why.c_str());
+        }
+    }
+    return s;
+}
+#endif
+
 }  // namespace
 
 Hooks& hooks() {
@@ -337,6 +363,13 @@ Hooks& hooks() {
 }
 
 netplay::Session* session() { return current.get(); }
+
+bool playing() {
+#ifdef MP_ROLLBACK_PROOF
+    if (mp_rollback::on()) return true;
+#endif
+    return current != nullptr && current->error().empty();
+}
 
 uint32_t facts_age() { return phase == Phase::On && current ? agreed_age : 0; }
 
@@ -371,6 +404,13 @@ bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
 extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     using namespace mp_netplay;
     gpr io = ctx->r4;
+#ifdef MP_ROLLBACK_PROOF
+    if (mp_rollback::on()) {
+        mp_rollback::flush(rdram, ctx, uint32_t(io), rollback_setup);
+        _return<uint32_t>(ctx, 1);
+        return;
+    }
+#endif
     if (phase == Phase::Unset) {
         phase = start() ? Phase::On : Phase::Off;
     }
