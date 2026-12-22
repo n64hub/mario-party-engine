@@ -412,7 +412,9 @@
 // still, and that Thwomp was put at its new place while the two beside it were drawn halfway, in 12 of 12 pulls
 // (n64hub/mario-party-3-recomp#476). Since, all three halfway in each, their tops 151, 147 and 143 rows down a 533x300
 // dump in the frame before, the frame between and the game's frame after. A block of Awful Tower swapped or moved onto
-// another's place leaves it, and its partner moves too.
+// another's place leaves it, or its partner moves too: in 40 s of its build (four computer players, 16:9, 533x300),
+// with the check and without it in one build, no frame between was unlike both its neighbours nor had a part off the
+// rest, and the parts held were the same places at the same moments.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
