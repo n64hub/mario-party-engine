@@ -9,7 +9,10 @@
 // the graphics and sound tasks) only leave messages, which the runtime takes in at such a call; the driver waits for the
 // tasks to be done before it changes the memory they read.
 //
-// The calls are caught by the linker (--wrap: cmake/rollback_proof.cmake lists them).
+// The calls are caught by the linker (--wrap: cmake/rollback_proof.cmake lists them). Empty anywhere but on Linux on
+// x86-64: a game's check that every netplay source compiles takes this one too.
+
+#if defined(__linux__) && defined(__x86_64__)
 
 #include "rollback_proof.h"
 
@@ -689,3 +692,5 @@ extern "C" bool __wrap__ZN11ultramodern3rsp8run_taskEPhPK6OSTask(uint8_t* rdram,
     sound_done++;
     return ok;
 }
+
+#endif  // Linux on x86-64
