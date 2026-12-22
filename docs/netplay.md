@@ -62,6 +62,38 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
 a room joined by address uses no mailbox. UPnP never leaves the home network.
 
+A page (In a browser, below) asks the same STUN servers, through the browser's ICE (and every one listed, as browsers
+do); its notes to the mailbox hold an SDP instead of a punch line (the same addresses, with the DTLS fingerprint), up
+to 3000 bytes sealed; and it reads the mailbox once a second while the room is being made. It uses no UPnP.
+
+### In a browser (WebRTC)
+
+A page (the browser builds, N64Recomp-browser, built with Emscripten) can't send UDP, so there the room's socket is
+WebRTC data channels (`src/netplay/webrtc.h`): one `RTCPeerConnection` per peer, each with one channel, negotiated
+(id 0 on both sides), unordered and never resent, so the lockstep sees what it sees over UDP. `UdpSocket` keeps its
+calls; a peer is a stand-in address (the peer's number, port 1) that only that socket can send to. The browser does
+the gathering and the punch itself (ICE, through the same STUN servers as the desktop), so on a page:
+
+- **Room codes only.** The mailbox carries the offer and the answer (SDP: ICE candidates, the DTLS fingerprint) where
+  the desktop carries the punch lines. The guest posts `o <nonce> <offer>`; the host posts `h` when the room opens,
+  then `a <nonce> <answer>` for each guest it answers; the guest waits 15 s for the answer and 10 s more for the
+  channel to open. The Online menu has no UDP port, no Host by port and no Join by address, and no Online at all
+  without a mailbox. A note may be 3000 bytes (an SDP with its candidates is 500-1500), sealed as on the desktop.
+- **The mailbox is read every second** (`GET <server>/<topic>/json?since=all&poll=1`, XMLHttpRequest from the room's
+  thread): a page can't read a stream as it comes. A note is read once (by its id).
+- **ntfy.sh refuses pages.** Its front end answers every publish that carries an `Origin` header (every request a
+  page makes does) with 403 `blocked`; reading works. So a page has no mailbox, and no Online, until `MPNET_MAILBOX`
+  names one that accepts pages: ntfy's own software, self-hosted, does (CORS), as does
+  `tools/netplay/mailbox_server.py`. Which one the browser builds get by default is a card of its own.
+- **In a room of 3-4 the guests' pads go through the host.** A guest has no address another guest could reach, so the
+  room never asks them to test a link (`LINK`) and says their pads go through the host, as for two guests who can't
+  hear each other on the desktop.
+- **Settings come from the page's address**: each `MPNET_` parameter of the URL is set in the environment before the
+  game starts, so `?MPNET_ONLINE=1` shows Online, and `MPNET_MAILBOX` and `MPNET_STUN` work as above (`MPNET_STUN=off`:
+  no STUN server, for pages on one machine).
+- **The game check knows the program by its version only**: a page has no program file to hash. Desktop and browser
+  builds never share a room (their programs differ), so a page plays pages.
+
 ### What the network can and can't do
 
 Every packet path was reviewed before online play shipped (A1's core, A3's room and menu, A5's punch, room codes and
@@ -169,6 +201,18 @@ a host and a guest over ntfy.sh and the public STUN servers:
 
 ```sh
 python -I tools/netplay/test_room_code.py --emu build/netplay [--real]
+```
+
+`tools/netplay/test_web_link.py` runs the browser link (In a browser, above), as engine CI's `netplay-web` job does:
+`netplay_web_link.html` (`src/netplay/test/web_link.cpp`, the core built with Emscripten) in headless Chrome or Edge,
+where a host and one guest, then a host and two guests (their pads through the host), meet by room code through the
+stand-in mailbox on another port (CORS) and play a match over real data channels with no mismatch; and a code nobody
+hosts is refused saying so. The emsdk is the browser runtime's (6.0.12):
+
+```sh
+emcmake cmake -S src/netplay -B build/netplay-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build/netplay-web
+python -I tools/netplay/test_web_link.py --build build/netplay-web [--browser PATH] [--real]
 ```
 
 ## The core: lockstep, the desync checker, repair and restart

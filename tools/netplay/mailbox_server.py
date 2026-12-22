@@ -4,6 +4,8 @@ just the two calls the mailbox makes, over plain HTTP on this machine.
     POST /<topic>                      stores the body as a note on the topic
     GET  /<topic>/json?since=all       an "open" line, the topic's notes so far, then each new one as it comes, one JSON
                                        object a line (as ntfy's), and a keepalive line every --keepalive seconds
+    GET  /<topic>/json?poll=1&...      the topic's notes so far, then the end (as ntfy's poll=1: what a page reads)
+Every answer allows any origin (CORS, as ntfy's), so a page served from elsewhere can use it.
 
     python3 -I mailbox_server.py [--host 127.0.0.1] [--port 0] [--keepalive 5] [--log FILE]
 
@@ -34,6 +36,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def end_headers(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
+    def do_OPTIONS(self):  # a page's preflight
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def topic(self):
         path = self.path.split("?", 1)[0].strip("/")
@@ -66,6 +79,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         topic = parts[0]
+        if "poll=1" in self.path.split("?", 1)[-1].split("&"):
+            with lock:
+                notes = list(topics.get(topic, []))
+            out = "".join(json.dumps(m, separators=(",", ":")) + "\n" for m in notes).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.end_headers()

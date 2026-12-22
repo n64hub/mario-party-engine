@@ -118,6 +118,7 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& o) noexcept {
     return *this;
 }
 
+#ifndef __EMSCRIPTEN__  // a page's room socket is WebRTC data channels (webrtc.cpp)
 bool UdpSocket::open(uint16_t port) {
     close();
     if (!net_ready()) return false;
@@ -208,6 +209,8 @@ intptr_t UdpSocket::release() {
     fd_ = kNoSocket;
     return fd;
 }
+
+#endif  // __EMSCRIPTEN__
 
 // ---- TCP ----
 

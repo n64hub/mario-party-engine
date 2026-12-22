@@ -4,9 +4,12 @@
 #include "mailbox.h"
 #include "sha256.h"
 #include "stun.h"  // random_bytes
+#include "webrtc.h"
 
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <thread>
 
 namespace netplay {
 
@@ -24,14 +27,18 @@ std::array<uint8_t, 32> derive(const RoomSecret& s, const char* label) {
 }
 
 // What the two sides put in the mailbox: "h <line>" from the host, "g <line>" from each guest.
-std::string note(char who, const Candidates& c) { return std::string(1, who) + " " + encode(c); }
-bool read_note(const std::string& text, char who, Candidates& c) {
+[[maybe_unused]] std::string note(char who, const Candidates& c) { return std::string(1, who) + " " + encode(c); }
+[[maybe_unused]] bool read_note(const std::string& text, char who, Candidates& c) {
     return text.size() > 2 && text[0] == who && text[1] == ' ' && decode(std::string_view(text).substr(2), c);
 }
 
 std::string mailbox_why(const std::string& server, const std::string& detail) {
+#ifdef __EMSCRIPTEN__
+    return "The room's mailbox (" + server + ") can't be reached: " + detail + ".";  // a page has no other way in
+#else
     return "The room's mailbox (" + server + ") can't be reached: " + detail +
            ". Host or join by address and port instead.";
+#endif
 }
 
 // The room code's side of the host's room: the mailbox, read on the room's thread, and the punches to each guest.
@@ -118,6 +125,121 @@ RoomCodeOptions room_code_options() {
     return o;
 }
 
+#ifdef __EMSCRIPTEN__
+// A page (webrtc.h): each guest posts "o <nonce> <its offer>", the host "a <nonce> <its answer>" to it, and the browsers
+// connect. The host's first note, "h", only shows the mailbox takes notes before the code is shown.
+
+namespace {
+
+struct WebHostSide {
+    Mailbox mailbox;
+    std::set<std::string> answered;  // the guests' nonces (a note is read once, but a guest may post again)
+    WebHostSide(const RoomSecret& s, const std::string& server) : mailbox(s.data(), s.size(), server) {}
+};
+
+// "<who> <nonce> <sdp>"
+bool read_web_note(const std::string& text, char who, std::string& nonce, std::string& sdp) {
+    if (text.size() < 4 || text[0] != who || text[1] != ' ') return false;
+    size_t sp = text.find(' ', 2);
+    if (sp == std::string::npos || sp == 2 || sp > 40) return false;
+    nonce = text.substr(2, sp - 2);
+    sdp = text.substr(sp + 1);
+    return !sdp.empty();
+}
+
+std::string no_way_through(const std::string& detail) {
+    return "Couldn't connect to the host: " + detail +
+           ". A strict router or firewall on either side can stop browsers reaching each other.";
+}
+
+}  // namespace
+
+std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std::string& why,
+                                    const RoomCodeOptions& opt) {
+    if (opt.mailbox.empty()) {
+        why = "Room codes are off: no mailbox is set (MPNET_MAILBOX).";
+        return nullptr;
+    }
+    UdpSocket sock;
+    sock.open(0);
+    RoomSecret secret = new_room_secret();
+    auto side = std::make_shared<WebHostSide>(secret, opt.mailbox);
+    std::string detail;
+    if (!side->mailbox.post("h", detail)) {
+        why = mailbox_why(opt.mailbox, detail);
+        return nullptr;
+    }
+    code = room_code_text(secret);
+    options.key = room_code_key(secret);
+    const intptr_t handle = sock.native();
+    options.tick = [side, handle](UdpSocket&) {
+        std::string text, nonce, sdp;
+        while (side->mailbox.take(text, 0)) {
+            if (!read_web_note(text, 'o', nonce, sdp) || !side->answered.insert(nonce).second) continue;
+            // gathering takes up to seconds: not on the room's thread, whose pings must go on time
+            std::thread([side, handle, nonce, sdp] {
+                int peer = 0;
+                std::string answer, why;
+                if (rtc::answer(handle, sdp, peer, answer, why)) side->mailbox.post("a " + nonce + " " + answer, why);
+            }).detach();
+        }
+    };
+    return Lobby::host(std::move(sock), std::move(options));
+}
+
+std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions options, std::string& why,
+                                    const RoomCodeOptions& opt) {
+    RoomSecret secret;
+    CodeRead r = read_room_code(code, secret);
+    if (r != CodeRead::Ok) {
+        why = code_read_why(r, code);
+        return nullptr;
+    }
+    if (opt.mailbox.empty()) {
+        why = "Room codes are off: no mailbox is set (MPNET_MAILBOX).";
+        return nullptr;
+    }
+    UdpSocket sock;
+    sock.open(0);
+    int peer = 0;
+    std::string offer, detail;
+    if (!rtc::offer(sock, peer, offer, detail)) {
+        why = "This browser couldn't start a connection: " + detail + ".";
+        return nullptr;
+    }
+    uint8_t nb[8];
+    random_bytes(nb, sizeof nb);
+    std::string nonce;
+    for (uint8_t b : nb) nonce += "0123456789abcdef"[b >> 4], nonce += "0123456789abcdef"[b & 15];
+    Mailbox mailbox(secret.data(), secret.size(), opt.mailbox);
+    if (!mailbox.post("o " + nonce + " " + offer, detail)) {
+        why = mailbox_why(opt.mailbox, detail);
+        return nullptr;
+    }
+    const int64_t until = now_ms() + opt.host_line_ms;
+    std::string answer;
+    bool found = false;
+    while (!found && now_ms() < until) {
+        std::string text, their_nonce;
+        if (mailbox.take(text, 250)) found = read_web_note(text, 'a', their_nonce, answer) && their_nonce == nonce;
+    }
+    if (!found) {
+        std::string trouble = mailbox.trouble();
+        why = !trouble.empty() ? mailbox_why(opt.mailbox, trouble)
+                               : "No room with the code " + room_code_text(secret) +
+                                     " is open: the host may have closed it, or the code is another one.";
+        return nullptr;
+    }
+    if (!rtc::take_answer(peer, answer, detail) || !rtc::wait_open(peer, detail, opt.punch.timeout_ms)) {
+        why = no_way_through(detail);
+        return nullptr;
+    }
+    options.key = room_code_key(secret);
+    return Lobby::join(std::move(sock), rtc::peer_addr(peer), std::move(options));
+}
+
+#else  // the desktop: the hole punch
+
 std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std::string& why,
                                     const RoomCodeOptions& opt) {
     if (opt.mailbox.empty()) {
@@ -195,5 +317,7 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
     options.key = room_code_key(secret);
     return Lobby::join(std::move(sock), res.peer, std::move(options));
 }
+
+#endif  // __EMSCRIPTEN__
 
 }  // namespace netplay
