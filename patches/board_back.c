@@ -310,7 +310,9 @@ void board_back_view(Gfx** gfx, f32 left, f32 top, f32 scale, s32 mirrored, s32 
     gEXPushViewport((*gfx)++);
     gSPViewport((*gfx)++, &viewport);
     gEXPushProjectionMatrix((*gfx)++);
-    gEXMatrixGroup((*gfx)++, G_EX_ID_IGNORE, G_EX_INTERPOLATE_SIMPLE, G_EX_PUSH, G_MTX_PROJECTION, G_EX_COMPONENT_SKIP,
+    // The map's projection in a group of its own, of no ID and its aspect adjusted to the window's, in place of the one
+    // on top of RT64's stack (board_back_end puts RT64's own back, as RT64 can't take a projection's group off again).
+    gEXMatrixGroup((*gfx)++, G_EX_ID_IGNORE, G_EX_INTERPOLATE_SIMPLE, G_EX_NOPUSH, G_MTX_PROJECTION, G_EX_COMPONENT_SKIP,
                    G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP,
                    G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP, G_EX_ORDER_LINEAR, G_EX_EDIT_NONE, G_EX_ASPECT_ADJUST,
                    G_EX_COMPONENT_SKIP, G_EX_COMPONENT_SKIP);
@@ -548,7 +550,18 @@ void board_back_end(Gfx** gfx) {
     }
     gSPPopMatrix((*gfx)++, G_MTX_MODELVIEW);
     gEXPopMatrixGroup((*gfx)++, G_MTX_MODELVIEW);
-    gEXPopMatrixGroup((*gfx)++, G_MTX_PROJECTION);
+    // RT64's own group for a projection, as its stack starts with, in place of the map's: each component interpolated
+    // its own way, the projection paired with the one in its place in the frame before. gEXPopMatrixGroup can't take
+    // the map's off: it puts its proj bit in the command's second word, keeping only G_MTX_PROJECTION's bit 0 (F3DEX2's
+    // is 0x04), where RT64 reads it from the first word's bit 8, the opcode's, so every pop is a modelview's. A pop of
+    // the map's projection's group here took the modelview's group the caller was in off, and the projection's group of
+    // no ID stayed on top, so the projection gEXPopProjectionMatrix puts back was in it until a camera's own group took
+    // its place: RT64 pairs a projection of no ID with nothing, and what it drew moved at the game's rate, not the
+    // display's.
+    gEXMatrixGroup((*gfx)++, G_EX_ID_AUTO, G_EX_INTERPOLATE_DECOMPOSE, G_EX_NOPUSH, G_MTX_PROJECTION, G_EX_COMPONENT_AUTO,
+                   G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_SKIP,
+                   G_EX_COMPONENT_AUTO, G_EX_ORDER_AUTO, G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP,
+                   G_EX_COMPONENT_AUTO);
     gEXPopGeometryMode((*gfx)++);
     gEXPopProjectionMatrix((*gfx)++);
     gEXPopViewport((*gfx)++);
