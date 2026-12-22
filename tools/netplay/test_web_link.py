@@ -8,6 +8,8 @@ channels and play matches in step. The page's own checks:
     three    a host and two guests: the guests' pads go through the host (a page can't reach the other guest by
              address), and all three play the match with no mismatch
     nocode   a good code nobody hosts: the guest gives up saying no room has that code
+    nobox    with no MPNET_MAILBOX a page has no mailbox and so no room codes, and says so
+    buildid  the page reads the build id its linker stamped it with, for the game check
 
     python -I tools/netplay/test_web_link.py --build <the Emscripten build of src/netplay> [--browser PATH] [--keep]
     python -I tools/netplay/test_web_link.py --build ... --real [--mailbox URL]   the public STUN servers, and a real

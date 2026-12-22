@@ -84,15 +84,17 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **ntfy.sh refuses pages.** Its front end answers every publish that carries an `Origin` header (every request a
   page makes does) with 403 `blocked`; reading works. So a page has no mailbox, and no Online, until `MPNET_MAILBOX`
   names one that accepts pages: ntfy's own software, self-hosted, does (CORS), as does
-  `tools/netplay/mailbox_server.py`. Which one the browser builds get by default is a card of its own.
+  `tools/netplay/mailbox_server.py`. The browser builds have no default, by choice, until one is picked.
 - **In a room of 3-4 the guests' pads go through the host.** A guest has no address another guest could reach, so the
   room never asks them to test a link (`LINK`) and says their pads go through the host, as for two guests who can't
   hear each other on the desktop.
 - **Settings come from the page's address**: each `MPNET_` parameter of the URL is set in the environment before the
   game starts, so `?MPNET_ONLINE=1` shows Online, and `MPNET_MAILBOX` and `MPNET_STUN` work as above (`MPNET_STUN=off`:
   no STUN server, for pages on one machine).
-- **The game check knows the program by its version only**: a page has no program file to hash. Desktop and browser
-  builds never share a room (their programs differ), so a page plays pages.
+- **The game check knows the program by its build id**: a page has no program file to hash, so the game links with
+  `-Wl,--build-id`, which stamps the wasm with a hash of its code and data, and the check reads that
+  (`page_build_id`, `webrtc.h`). A page linked without it is known by its version only. Desktop and browser builds
+  never share a room (their programs differ), so a page plays pages of the same build.
 
 ### What the network can and can't do
 

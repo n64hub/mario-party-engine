@@ -176,6 +176,25 @@ void test_differs() {
     CHECK(!d.empty() && d[0].find("ROM") != std::string::npos, "the line: %s", d.empty() ? "" : d[0].c_str());
 }
 
+// The Online menu's room (mp_netplay::identity_before_start): the ROM isn't loaded yet, so no set has one.
+void test_no_rom_yet() {
+    auto before_start = [](const char* name) {
+        LobbyOptions o = options(name);
+        o.set.erase(std::remove_if(o.set.begin(), o.set.end(), [](const GameItem& i) { return i.kind == ItemKind::Rom; }),
+                    o.set.end());
+        return o;
+    };
+    auto host = open_host(before_start("Host"));
+    auto a = open_guest(*host, before_start("Ann"));
+    a->set_ready(true);
+    CHECK(wait_for([&] { return host->view().can_start; }), "no ROM in either set is no difference: %s",
+          host->view().not_yet.c_str());
+    // a set with a ROM and one without differ, either way round
+    GameSet with = game(7), without = before_start("").set;
+    CHECK(set_differences(with, without, true, 2).size() == 1, "the guest's ROM is missing");
+    CHECK(set_differences(without, with, true, 2).size() == 1, "the host's ROM is missing");
+}
+
 void test_match() {
     auto host = open_host(options("Host"));
     auto a = open_guest(*host, options("Ann"));
@@ -447,8 +466,8 @@ int main(int argc, char** argv) {
     struct Test {
         const char* name;
         void (*run)();
-    } tests[] = {{"room", test_room}, {"differs", test_differs}, {"match", test_match}, {"leave", test_leave},
-                 {"full", test_full}, {"cookie", test_cookie}, {"links", test_links}, {"online", test_online}};
+    } tests[] = {{"room", test_room}, {"differs", test_differs}, {"norom", test_no_rom_yet}, {"match", test_match},
+                 {"leave", test_leave}, {"full", test_full}, {"cookie", test_cookie}, {"links", test_links}, {"online", test_online}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;
