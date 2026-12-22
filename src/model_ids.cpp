@@ -67,7 +67,8 @@
 //   a course's draw (below). So is one of another model queued in a walk (a model held at one of its parts, or a part
 //   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
 //   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
-//   (above).
+//   (above), and how a model's part numbers were dealt on along it (below); or mp_model_queued_matrix, which tells only
+//   the deal, for a game whose slots it hasn't been measured to tell (Mario Party 3).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -126,6 +127,25 @@
 //   between, in three runs at 640x360, the sweep's start drew 51 of 51 and 53 of 54 moving tiles partway, the pan's 44
 //   of 46 (the other two a flag and a line that barely change) and the pullback's 51 of 51, the in-between 0.48 to 0.57
 //   of the way by the whole picture. Past 32 copies, a part is left untagged.
+//   A model's parts are paired by their part numbers, but not where the game drew them in another order: a walked part
+//   that lies more than a fiftieth of its distance from the eye off its own way goes on as the part of its model (and
+//   copy) of the frame before that it lies nearest, within a fiftieth and half as far as off its own way, turned under
+//   75 degrees, the same side out, and not drawn in this frame yet (or drawn as a stray, which gives that ID up); where
+//   none is and its own ID was drawn already, as a number of its copies neither frame drew (went_on_id). And a model
+//   whose numbers the game dealt on along it, each part numbered as the one a few along it was, goes on by that deal:
+//   Mario Party 3's Thwomp Pull draws each of its three ropes, from a Thwomp to the knot the player holds, as 5 parts
+//   of one model, and in about half its frames numbers them from another of the 5 on, 1 to 4 along. As a pull lurches
+//   the ropes (about every 1.15 s), their parts, about 900 units from the eye, step 18 to 31 units, past a fiftieth:
+//   paired by their numbers, the frame between drew each rope dashed, its parts each partway to another's place, and
+//   paired by where they lie, the part by each outer Thwomp went unpaired, drawn at a number neither frame drew, a
+//   piece broken off (n64hub/mario-party-3-recomp#476). So where a model's parts are the one run of numbers from 0 (2
+//   to 64 of them, one copy each) in the frame before and in the queue now, at the matrices its game says
+//   (mp_model_queued_at or mp_model_queued_matrix), the turn of its numbers that brings the queued parts nearest where
+//   the frame before drew them is found, once a frame for the model; where a turn other than none brings each within a
+//   tenth of its distance from the eye of that place, and all of them under half as far in all as none does, each part
+//   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
+//   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
+//   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -386,6 +406,15 @@
 // foot are put back), nor is a pan's steady slide. In the 427x240 frames of a 112 s play, the pair was one
 // purple patch of 383 pixels in the frame between in all four towers, and two of 201 to 215 each in its neighbours;
 // after, two in every frame. The trade was found in that frame alone, once in each tower.
+// But a part that moved onto where another still stands took no place: the other drawn in this frame already at its
+// place of the frame before, or, not drawn yet, at its place of the frame before that too. Mario Party 3's Thwomp Pull
+// lurches its three Thwomps toward the player on each pull, the middle one onto where a part of another model stands
+// still, and that Thwomp was put at its new place while the two beside it were drawn halfway, in 12 of 12 pulls
+// (n64hub/mario-party-3-recomp#476). Since, all three halfway in each, their tops 151, 147 and 143 rows down a 533x300
+// dump in the frame before, the frame between and the game's frame after. A block of Awful Tower swapped or moved onto
+// another's place leaves it, or its partner moves too: in 40 s of its build (four computer players, 16:9, 533x300),
+// with the check and without it in one build, no frame between was unlike both its neighbours nor had a part off the
+// rest, and the parts held were the same places at the same moments.
 //
 // Where the camera neither turned nor moved, the engine chooses each part's place itself (G_EX_COMPONENT_SKIP or
 // INTERPOLATE, its rotation still RT64's, its scale too where it is drawn partway), by RT64's own rule on the part's
@@ -574,6 +603,7 @@
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "display_list.h"
 #include "librecomp/helpers.hpp"
@@ -797,12 +827,14 @@ namespace {
     // it wasn't walked.
     constexpr uint8_t NO_RANK = 0xFF;
     uint8_t queued_rank[QUEUE];
-    // Its matrix, where its game says it (mp_model_queued_at), and the queueing it came in: a camera's queue is filled
-    // before the first of it is drawn, so each queueing after a part drawn is another, and the places of one before it
-    // hold what that one left there.
+    // Its matrix, where its game says it (mp_model_queued_at, or mp_model_queued_matrix), and the queueing it came in: a
+    // camera's queue is filled before the first of it is drawn, so each queueing after a part drawn is another, and the
+    // places of one before it hold what that one left there. witness says whether its game's slots may be told by it
+    // (went_with_queue): as mp_model_queued_at says it, not mp_model_queued_matrix.
     struct QueuedAt {
         gpr mtx;
         uint32_t queueing;
+        bool witness;
     };
     QueuedAt queued_at[QUEUE];
     uint32_t queueing = 1;
@@ -1539,13 +1571,25 @@ namespace {
     }
 
     // Whether a part, at origin in this frame, stands where another part of its camera stood in the frame before
-    // (one place, as same_place says): the game swapped the two, or moved it onto the other's place.
+    // (one place, as same_place says): the game swapped the two, or moved it onto the other's place. Not where the
+    // other still stands (the header says why): drawn in this frame already, at its place of the frame before; not
+    // drawn yet, at its place of the frame before that too, so it stood still into the frame before.
     bool took_place(uint32_t id, const float origin[3], int32_t frame) {
         uint32_t camera = camera_of(id);
         for (const auto& [other, was] : seen) {
-            const float* there = (was.frame == frame - 1) ? was.origin :
-                                 (((was.frame == frame) && (was.before_frame == frame - 1)) ? was.before : nullptr);
-            if ((other != id) && (there != nullptr) && (camera_of(other) == camera) && same_place(there, origin)) {
+            if ((other == id) || (camera_of(other) != camera)) {
+                continue;
+            }
+            const float* there = nullptr;
+            bool stands = false;
+            if (was.frame == frame - 1) {
+                there = was.origin;
+                stands = (was.before_frame == frame - 2) && same_place(was.before, was.origin, NEW_PLACE);
+            } else if ((was.frame == frame) && (was.before_frame == frame - 1)) {
+                there = was.before;
+                stands = same_place(was.origin, was.before, NEW_PLACE);
+            }
+            if ((there != nullptr) && !stands && same_place(there, origin)) {
                 return true;
             }
         }
@@ -1630,6 +1674,239 @@ namespace {
         return false;
     }
 
+    // Each model's (and copy's) parts drawn in a frame and in the frame before it, by their IDs (keyed by the bits from
+    // COPY_SHIFT up), for went_on_id.
+    struct PartsDrawn {
+        int32_t frame;
+        std::vector<uint32_t> now;
+        std::vector<uint32_t> before;
+        // The frame dealt_on last looked at the model in, and what it found.
+        int32_t dealt_frame = -1;
+        int32_t dealt = 0;
+    };
+    std::unordered_map<uint32_t, PartsDrawn> parts_drawn;
+
+    // The parts of the ID's model (and copy) drawn in the frame, those of the frame before kept.
+    PartsDrawn& parts_drawn_of(uint32_t id, int32_t frame) {
+        if (parts_drawn.size() > SLOTS * 64) {
+            for (auto it = parts_drawn.begin(); it != parts_drawn.end();) {
+                it = ((frame - it->second.frame) > 60) ? parts_drawn.erase(it) : std::next(it);
+            }
+        }
+        PartsDrawn& d = parts_drawn[id >> COPY_SHIFT];
+        if (d.frame != frame) {
+            if (d.frame == frame - 1) {
+                d.before.swap(d.now);
+            }
+            else {
+                d.before.clear();
+            }
+            d.now.clear();
+            d.frame = frame;
+        }
+        return d;
+    }
+
+    // How far origin lies from where a part drawn in the frame before was, or from where its step into that frame goes
+    // on to, whichever is nearer.
+    float off_from(const Seen& s, const float origin[3]) {
+        const bool stepped = s.before_frame == s.frame - 1;
+        float was = 0.0f;
+        float on = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            float to = s.origin[c] + (stepped ? (s.origin[c] - s.before[c]) : 0.0f);
+            was += (origin[c] - s.origin[c]) * (origin[c] - s.origin[c]);
+            on += (origin[c] - to) * (origin[c] - to);
+        }
+        return std::sqrt(std::fmin(was, on));
+    }
+
+    // The IDs drawn in the frame that lay more than a fiftieth of their distance from the eye off their own way and went
+    // on from no part of their model, kept as they were the frame before (went_on_id), for a part of their model drawn
+    // after them to go on as.
+    std::unordered_map<uint32_t, Seen> strays;
+    int32_t strays_frame = 0;
+
+    // A number of the ID's copies neither the frame nor the frame before drew, or the ID where there is none.
+    uint32_t spare_copy(uint32_t id, int32_t frame) {
+        for (uint32_t c = COPIES - 1; c > 0; c--) {
+            uint32_t fresh = (id & ~COPY_BITS) | (c << COPY_SHIFT);
+            auto f = seen.find(fresh);
+            if ((f == seen.end()) || (f->second.frame < frame - 1)) {
+                return fresh;
+            }
+        }
+        return id;
+    }
+
+    // The most parts a model may have for dealt_on to look at it.
+    constexpr int32_t DEALT_PARTS = 64;
+
+    // How many part numbers on a model's (and copy's) parts were dealt along it since the frame before (the header says
+    // why): the turn of its part numbers that brings the parts queued for this draw, at their matrices, nearest where
+    // the frame before drew them, under half as far in all as no turn does and each within a blink (a tenth of its
+    // distance from the eye). 0 where no turn does, or where its parts in either frame aren't the one run of numbers
+    // from 0, one copy each. Found once a frame for each model, at the first of its parts that needs it.
+    int32_t dealt_on(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
+        PartsDrawn& d = parts_drawn_of(id, frame);
+        if (d.dealt_frame == frame) {
+            return d.dealt;
+        }
+        d.dealt_frame = frame;
+        d.dealt = 0;
+        const int32_t n = (int32_t)d.before.size();
+        if ((n < 2) || (n > DEALT_PARTS)) {
+            return 0;
+        }
+        const uint32_t base = id & ~(uint32_t)(PARTS - 1);
+        float was[DEALT_PARTS][3];
+        bool had[DEALT_PARTS] = {};
+        for (uint32_t other : d.before) {
+            const uint32_t k = other & (uint32_t)(PARTS - 1);
+            auto it = seen.find(other);
+            if (((other & ~(uint32_t)(PARTS - 1)) != base) || (k >= (uint32_t)n) || had[k] || (it == seen.end())) {
+                return 0;
+            }
+            const Seen& w = it->second;
+            const float* there = (w.frame == frame - 1) ? w.origin :
+                                 (((w.frame == frame) && (w.before_frame == frame - 1)) ? w.before : nullptr);
+            if (there == nullptr) {
+                return 0;
+            }
+            std::memcpy(was[k], there, sizeof(was[k]));
+            had[k] = true;
+        }
+        float now[DEALT_PARTS][3];
+        bool has[DEALT_PARTS] = {};
+        const uint32_t queued_base = queued[place] & ~(uint32_t)(PARTS - 1);
+        int32_t count = 0;
+        for (int32_t q = 0; q < queued_end; q++) {
+            if ((queued_at[q].queueing != queueing) || (queued_at[q].mtx == 0) ||
+                ((queued[q] & ~(uint32_t)(PARTS - 1)) != queued_base)) {
+                continue;
+            }
+            const uint32_t k = queued[q] & (uint32_t)(PARTS - 1);
+            if ((k >= (uint32_t)n) || has[k] || (queued_rank[q] != 0)) {
+                return 0;
+            }
+            for (int c = 0; c < 3; c++) {
+                now[k][c] = element(rdram, queued_at[q].mtx, 12 + c);
+            }
+            has[k] = true;
+            count++;
+        }
+        if (count != n) {
+            return 0;
+        }
+        float none = 0.0f;
+        float best_cost = 0.0f;
+        int32_t best = 0;
+        for (int32_t turn = 0; turn < n; turn++) {
+            float cost = 0.0f;
+            bool near = true;
+            for (int32_t k = 0; k < n; k++) {
+                const float* a = now[k];
+                const float* b = was[(k + turn) % n];
+                float d2 = 0.0f;
+                float r2 = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    d2 += (a[c] - b[c]) * (a[c] - b[c]);
+                    r2 += a[c] * a[c];
+                }
+                cost += std::sqrt(d2);
+                near = near && (d2 <= (BLINK * BLINK * r2));
+            }
+            if (turn == 0) {
+                none = cost;
+            }
+            else if (near && ((best == 0) || (cost < best_cost))) {
+                best = turn;
+                best_cost = cost;
+            }
+        }
+        if ((best != 0) && ((best_cost * 2.0f) < none)) {
+            d.dealt = best;
+        }
+        return d.dealt;
+    }
+
+    // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
+    // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
+    // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
+    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
+    // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
+    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies less than
+    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before. But where
+    // the game dealt its model's part numbers on along it (dealt_on), the ID of the part number it was dealt from, where
+    // that ID is not drawn in this frame yet.
+    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const Pose& now, const float origin[3], int32_t frame,
+                        bool& near_on, uint32_t& strayed) {
+        uint32_t chosen = id;
+        strayed = 0;
+        if (strays_frame != frame) {
+            strays.clear();
+            strays_frame = frame;
+        }
+        auto own = seen.find(id);
+        const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
+        const bool own_before = (own != seen.end()) && (own->second.frame == frame - 1);
+        const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+        const float near = COPY_NEAR * reach + 0.01f;
+        const float own_off = own_before ? off_from(own->second, origin) : -1.0f;
+        near_on = own_before && (own_off <= (BLINK * reach));
+        if (own_taken || (own_off > near)) {
+            const int32_t dealt = dealt_on(rdram, id, place, frame);
+            if (dealt != 0) {
+                const uint32_t n = (uint32_t)parts_drawn_of(id, frame).before.size();
+                const uint32_t from = (id & ~(uint32_t)(PARTS - 1)) | (((id & (uint32_t)(PARTS - 1)) + (uint32_t)dealt) % n);
+                auto it = seen.find(from);
+                if ((from != id) && (it != seen.end()) && (it->second.frame == frame - 1)) {
+                    near_on = true;
+                    parts_drawn_of(from, frame).now.push_back(from);
+                    return from;
+                }
+            }
+            const PartsDrawn& d = parts_drawn_of(id, frame);
+            uint32_t best = 0;
+            float best_off = 0.0f;
+            for (uint32_t other : d.before) {
+                auto it = seen.find(other);
+                if ((other == id) || (it == seen.end())) {
+                    continue;
+                }
+                auto stray = strays.find(other);
+                if ((it->second.frame != frame - 1) &&
+                    ((it->second.frame != frame) || (stray == strays.end()) || (spare_copy(other, frame) == other))) {
+                    continue;
+                }
+                const Seen& s = (it->second.frame == frame) ? stray->second : it->second;
+                float off = off_from(s, origin);
+                float axis[3];
+                if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
+                    (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
+                    continue;
+                }
+                if ((best == 0) || (off < best_off)) {
+                    best = other;
+                    best_off = off;
+                }
+            }
+            if (best != 0) {
+                chosen = best;
+                near_on = true;
+                strayed = (seen[best].frame == frame) ? best : 0;
+            }
+            else if (own_taken) {
+                chosen = spare_copy(id, frame);
+            }
+            else {
+                strays[id] = own->second;
+            }
+        }
+        parts_drawn_of(chosen, frame).now.push_back(chosen);
+        return chosen;
+    }
+
     // Each walked model a slot's parts were drawn as (the bits of their IDs from MODEL_SHIFT up: its camera, a slot and
     // a generation): the last frame a slot's parts were, and its data. And each camera's slots: the model the slot's
     // parts were last drawn as, in which frame, and the slot's data then (the header says how a slot's parts are drawn
@@ -1708,7 +1985,7 @@ namespace {
         for (int32_t place = 0; place < queued_end; place++) {
             const QueuedAt& at = queued_at[place];
             const uint32_t id = queued[place];
-            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+            if ((at.queueing != queueing) || (at.mtx == 0) || !at.witness || ((id >> 30) != (ID_BASE >> 30)) ||
                 (camera_of(id) != camera)) {
                 continue;
             }
@@ -2208,8 +2485,7 @@ extern "C" int32_t mp_model_course_left(uint8_t* rdram, int32_t index, int32_t f
     return 1;
 }
 
-// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
-extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+static void queued_matrix(int32_t place, gpr mtx, bool witness) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
@@ -2218,8 +2494,19 @@ extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
         queueing++;
         queued_end = 0;
     }
-    queued_at[place] = QueuedAt{ mtx, queueing };
+    queued_at[place] = QueuedAt{ mtx, queueing, witness };
     queued_end = std::max(queued_end, place + 1);
+}
+
+// The matrix of the part just queued (mp_model_queued) at a place of the queue, where a game's hook knows it.
+extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
+    queued_matrix(place, mtx, true);
+}
+
+// The same, for a game whose slots aren't told by it (went_with_queue): only a model's dealt part numbers are
+// (dealt_on). Mario Party 3 says it so.
+extern "C" void mp_model_queued_matrix(uint8_t*, int32_t place, gpr mtx) {
+    queued_matrix(place, mtx, false);
 }
 
 extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model) {
@@ -2559,7 +2846,10 @@ static gpr wrap_tag(uint8_t* rdram, gpr at, Placed& here, gpr mtx, bool kept, bo
         w.wrapped = frame;
         w.with_model = w.with_model || with_model;
         here.wrapped = index;
-        if (same && stood && kept && room && !w.with_model) {
+        // Put back by about the move of the time before is a loop, not a blink (a part put away doesn't come back by the
+        // same move again and again), though it moved a tenth of its distance from the eye and its distance changed.
+        if (same && stood && (kept || (here.doubt && !here.own)) && room && !w.with_model) {
+            here.doubt = false;
             GfxCommand enable;
             gEXEnable(&enable);
             MEM_W(0, at) = enable.values.word0;
@@ -2809,6 +3099,34 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             return untagged(rdram, at, (int32_t)camera_of(id), queued_model[place]);
         }
         id |= (uint32_t)copy << COPY_SHIFT;
+        if (!is_loose(id)) {
+            bool near_on = false;
+            uint32_t strayed = 0;
+            id = went_on_id(rdram, id, place, now, origin, frame, near_on, strayed);
+            if (strayed != 0) {
+                // The stray drawn as the ID already gives it up: drawn as a number of its copies neither frame drew,
+                // which RT64 pairs with nothing, its ID as it was the frame before.
+                uint32_t spare = spare_copy(strayed, frame);
+                seen[spare] = seen[strayed];
+                seen[strayed] = strays[strayed];
+                strays.erase(strayed);
+                for (uint32_t& drawn : parts_drawn_of(spare, frame).now) {
+                    drawn = (drawn == strayed) ? spare : drawn;
+                }
+                for (size_t i = 0; (placed_frame == frame) && (i < placed_count); i++) {
+                    if (placed[i].id == strayed) {
+                        placed[i].id = spare;
+                        placed[i].stepped = false;
+                        regroup(rdram, placed[i], drawn_kept(placed[i], camera_of(spare)),
+                                turning_camera[camera_of(spare)]);
+                    }
+                }
+            }
+            // One less than a blink off the way its ID was drawn the frame before didn't blink: its copy's number was told
+            // against where the game drew its part number, which another part of its model may have gone on as (a rope's
+            // last node setting off as the game deals its part numbers on along the rope).
+            seemed_blink = seemed_blink && !near_on;
+        }
     }
     uint32_t camera = camera_of(id);
     Placed here;
@@ -3000,9 +3318,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
 
     here.keep = keep;
-    const bool kept = drawn_kept(here, camera);
+    bool kept = drawn_kept(here, camera);
     if (!here.course) {
         at = wrap_tag(rdram, at, here, mtx, kept && paired && !here.own, steady, was_step, frame, list, list_bytes);
+        kept = drawn_kept(here, camera);
     }
     GfxCommand enable;
     gEXEnable(&enable);

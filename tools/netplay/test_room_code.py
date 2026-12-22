@@ -8,6 +8,8 @@ servers, stun_server.py), then play a match in step. Checks:
                the clear, X-Firebase: no
     typo       a code with a typo is refused at once, saying so
     no-room    a good code nobody hosts: the guest gives up saying no room has that code
+    relaunch   a host and a guest by code each hand the room's match to a new copy of the program (relaunch.h, as a
+               game whose room is in its own menus starts again into the match), which play it on the same ports
 
     python -I tools/netplay/test_room_code.py --emu build/netplay [--frames 300] [--keep]
     python -I tools/netplay/test_room_code.py --emu build/netplay --real      over https://ntfy.sh and the public STUN
@@ -142,17 +144,18 @@ def start_server(name, cmd, ready, log_dir):
     return p, line
 
 
-def play(emu, env, guests, frames, log_dir, seconds):
+def play(emu, env, guests, frames, log_dir, seconds, extra=(), tag=""):
     """A host by code and `guests` guests joining with the code it prints: their exit codes and result lines."""
-    host = Proc("host", [emu, "--host-code", "--room-players", str(guests + 1), "--name", "Host",
-                         "--room-seconds", str(seconds), "--frames", str(frames)], env, log_dir)
+    host = Proc(tag + "host", [emu, "--host-code", "--room-players", str(guests + 1), "--name", "Host",
+                               "--room-seconds", str(seconds), "--frames", str(frames), *extra], env, log_dir)
     line = host.wait_line("{\"code\"", 30)
     if not line:
         code, res = host.result(5)
         return None, [(code, res)]
     code = json.loads(line)["code"]
-    joined = [Proc(f"guest{i + 1}", [emu, "--join-code", code, "--name", f"Guest {i + 1}", "--room-seconds",
-                                     str(seconds), "--frames", str(frames)], env, log_dir) for i in range(guests)]
+    joined = [Proc(f"{tag}guest{i + 1}", [emu, "--join-code", code, "--name", f"Guest {i + 1}", "--room-seconds",
+                                          str(seconds), "--frames", str(frames), *extra], env, log_dir)
+              for i in range(guests)]
     out = [host.result(seconds + 60)] + [g.result(seconds + 60) for g in joined]
     return code, out
 
@@ -174,6 +177,19 @@ def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
     seats = sorted(res.get("seat", -1) for _, res in out)
     check(seats == list(range(guests + 1)), f"seats {seats}")
     return code
+
+
+def test_relaunch(emu, env, frames, log_dir):
+    print(f"relaunch: a host and a guest by room code, each match played by a new copy, {frames} frames", flush=True)
+    code, out = play(emu, env, 1, frames, log_dir, 60, extra=("--relaunch",), tag="relaunch-")
+    check(code is not None, "the host made a room code")
+    if code is None:
+        return
+    for i, (rc, res) in enumerate(out):
+        who = "host" if i == 0 else "guest"
+        check(res.get("relaunched") is True, f"{who}: the match was played by a new copy ({res})")
+        check(rc == 0 and res.get("played") == frames, f"{who} played {res.get('played')}/{frames} frames (exit {rc})")
+        check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
 
 
 def test_sealed(log_path, code):
@@ -242,6 +258,7 @@ def main():
                 # A good code nobody hosts.
                 took = test_refused(emu, env, code_of(os.urandom(7)), "no room", log_dir, "no-room")
                 check(took < 30, "the guest gave up within the wait for the host's line")
+            test_relaunch(emu, env, frames, log_dir)
     finally:
         for s in servers:
             s.stop()
