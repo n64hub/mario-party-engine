@@ -5840,12 +5840,10 @@ namespace {
             return;
         }
         gpr end = (int32_t)MEM_W(0, gfx);
-        std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d
-", line, (uint32_t)start,
+        std::fprintf(stderr, "TRIPROBE line %d start %08X head %08X list %08X bytes %d frame %d\n", line, (uint32_t)start,
             (uint32_t)end, (uint32_t)frame_list, frame_list_bytes, frame_list_frame);
         for (gpr at = start; (at < end) && (at < start + 8 * 80); at += 8) {
-            std::fprintf(stderr, "TRIPROBE  %08X %08X
-", (uint32_t)MEM_W(0, at), (uint32_t)MEM_W(4, at));
+            std::fprintf(stderr, "TRIPROBE  %08X %08X\n", (uint32_t)MEM_W(0, at), (uint32_t)MEM_W(4, at));
         }
     }
 
