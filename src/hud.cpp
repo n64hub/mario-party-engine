@@ -5760,10 +5760,11 @@ namespace {
             (z[tl] != z[tr]) || (z[tl] != z[bl]) || (z[tl] != z[br])) {
             return false;
         }
-        // Each side's two vertices alike but for their y and t (their flag, colour or normal).
+        // Each side's two vertices alike but for their y and t (their colour or normal; F3DEX2 reads no flag, which
+        // games leave as whatever was there, as Log Jam's do).
         for (int pair = 0; pair < 2; pair++) {
             gpr a = vertices + (pair == 0 ? tl : tr) * VERTEX_BYTES, b = vertices + (pair == 0 ? bl : br) * VERTEX_BYTES;
-            if ((MEM_H(6, a) != MEM_H(6, b)) || (MEM_W(12, a) != MEM_W(12, b))) {
+            if (MEM_W(12, a) != MEM_W(12, b)) {
                 return false;
             }
         }
@@ -5815,8 +5816,7 @@ namespace {
         for (int c = 0; c < 2; c++) {
             if ((next.x[c] != strip.x[c + 2]) || (next.y[c] != strip.y[c + 2]) || (next.z[c] != strip.z[c + 2]) ||
                 (next.s[c] != strip.s[c + 2]) || (next.t[c] != strip.t[c + 2]) ||
-                (MEM_W(12, next.corner[c]) != MEM_W(12, strip.corner[c])) ||
-                (MEM_H(6, next.corner[c]) != MEM_H(6, strip.corner[c]))) {
+                (MEM_W(12, next.corner[c]) != MEM_W(12, strip.corner[c]))) {
                 return false;
             }
         }
