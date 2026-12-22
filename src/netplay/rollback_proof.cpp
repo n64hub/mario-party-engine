@@ -61,6 +61,7 @@ struct Call {
     uint32_t message = 0;
     gpr r2 = 0, r3 = 0;
     size_t words = 0;  // the outside words after the call, in Frame::words
+    size_t filled = 0, filled_end = 0;  // what came with the message, in Frame::filled
 };
 
 struct Stack {
@@ -84,6 +85,9 @@ struct Frame {
     uint32_t inputs[WORDS] = {};
     std::vector<Call> calls;
     std::vector<uint32_t> words;
+    std::vector<Range> filled;
+    std::vector<uint8_t> filled_bytes;  // of each in turn, at Frame::filled_at
+    std::vector<size_t> filled_at;
 };
 
 struct Times {
@@ -377,8 +381,10 @@ bool run_again(uint32_t from, bool guessing, bool wrong = false) {
                 scenes[f.scene].differed++;
                 lost_why[lost]++;
                 if (reports++ < MAX_REPORTS) {
-                    std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x: left at %s (queue %08x, call %zu of %zu)\n",
-                                 k, f.scene, lost, lost_queue, next_call, f.calls.size());
+                    std::fprintf(stderr, "[rollback] frame %u, scene 0x%02x: left at %s (queue %08x, call %zu of %zu, which was %s, "
+                                 "queue %08x)\n", k, f.scene, lost, lost_queue, next_call, f.calls.size(),
+                                 next_call > 0 ? kind_names[int(f.calls[next_call - 1].kind)] : "none",
+                                 next_call > 0 ? f.calls[next_call - 1].queue : 0);
                 }
             }
             return false;
@@ -487,6 +493,9 @@ void take_snapshot(Frame& f) {
     f.number = now_frame;
     f.calls.clear();
     f.words.clear();
+    f.filled.clear();
+    f.filled_bytes.clear();
+    f.filled_at.clear();
     Clock::time_point t = Clock::now();
     save(f);
     t_save.add(since(t));
@@ -613,11 +622,33 @@ const Call& answer(Kind kind, uint32_t queue, recomp_context* ctx) {
     if (next_call >= running->calls.size()) leave_run("more calls than the first run", queue);
     const Call& c = running->calls[next_call++];
     if (c.kind != kind || c.queue != queue) leave_run(kind_names[int(kind)], queue);
-    size_t i = c.words;
-    for (uint32_t at : rules().outside_words) put_word(at, running->words[i++]);
     ctx->r2 = c.r2;
     if (kind == Kind::Time) ctx->r3 = c.r3;
     return c;
+}
+
+// Last of a call answered: what other threads had written by then.
+void outside_again(const Call& c) {
+    size_t i = c.words;
+    for (uint32_t at : rules().outside_words) put_word(at, running->words[i++]);
+    for (size_t k = c.filled; k < c.filled_end; k++) {
+        const Range& r = running->filled[k];
+        std::memcpy(ram + r.start, running->filled_bytes.data() + running->filled_at[k], r.end - r.start);
+    }
+}
+
+// What came with the message the call just written down received.
+void write_down_filled(uint32_t queue, uint32_t message) {
+    if (!rules().filled) return;
+    Call& c = running->calls.back();
+    c.filled = running->filled.size();
+    rules().filled(ram, queue, message, running->filled);
+    c.filled_end = running->filled.size();
+    for (size_t k = c.filled; k < c.filled_end; k++) {
+        const Range& r = running->filled[k];
+        running->filled_at.push_back(running->filled_bytes.size());
+        running->filled_bytes.insert(running->filled_bytes.end(), ram + r.start, ram + r.end);
+    }
 }
 
 // OSMesgQueue: validCount 0x8, first 0xC, msgCount 0x10, msg 0x14.
@@ -700,7 +731,11 @@ using namespace mp_rollback;
 CAUGHT(osRecvMesg_recomp) {
     uint32_t queue = uint32_t(ctx->r4), into = uint32_t(ctx->r5);
     if (!caught()) return __real_osRecvMesg_recomp(rdram, ctx);
-    if (run != Run::First) return received_again(answer(Kind::Recv, queue, ctx), into);
+    if (run != Run::First) {
+        const Call& c = answer(Kind::Recv, queue, ctx);
+        received_again(c, into);
+        return outside_again(c);
+    }
     __real_osRecvMesg_recomp(rdram, ctx);
     uint32_t message = 0;
     if (int32_t(ctx->r2) == 0) {
@@ -715,12 +750,17 @@ CAUGHT(osRecvMesg_recomp) {
         }
     }
     write_down(Kind::Recv, queue, message, ctx);
+    if (int32_t(ctx->r2) == 0) write_down_filled(queue, message);
 }
 
 CAUGHT(osSendMesg_recomp) {
     uint32_t queue = uint32_t(ctx->r4), message = uint32_t(ctx->r5);
     if (!caught()) return __real_osSendMesg_recomp(rdram, ctx);
-    if (run != Run::First) return sent_again(answer(Kind::Send, queue, ctx), message, false);
+    if (run != Run::First) {
+        const Call& c = answer(Kind::Send, queue, ctx);
+        sent_again(c, message, false);
+        return outside_again(c);
+    }
     __real_osSendMesg_recomp(rdram, ctx);
     write_down(Kind::Send, queue, message, ctx);
 }
@@ -728,7 +768,11 @@ CAUGHT(osSendMesg_recomp) {
 CAUGHT(osJamMesg_recomp) {
     uint32_t queue = uint32_t(ctx->r4), message = uint32_t(ctx->r5);
     if (!caught()) return __real_osJamMesg_recomp(rdram, ctx);
-    if (run != Run::First) return sent_again(answer(Kind::Jam, queue, ctx), message, true);
+    if (run != Run::First) {
+        const Call& c = answer(Kind::Jam, queue, ctx);
+        sent_again(c, message, true);
+        return outside_again(c);
+    }
     __real_osJamMesg_recomp(rdram, ctx);
     write_down(Kind::Jam, queue, message, ctx);
 }
@@ -738,7 +782,7 @@ CAUGHT(osEPiStartDma_recomp) {
     if (!caught()) return __real_osEPiStartDma_recomp(rdram, ctx);
     uint32_t block = uint32_t(ctx->r5), direction = uint32_t(ctx->r6), queue = word(rdram, block + 0x4);
     if (run != Run::First) {
-        answer(Kind::Dma, queue, ctx);
+        outside_again(answer(Kind::Dma, queue, ctx));
         return read_again(word(rdram, block + 0x8), word(rdram, block + 0xC), word(rdram, block + 0x10), direction);
     }
     __real_osEPiStartDma_recomp(rdram, ctx);
@@ -750,7 +794,7 @@ CAUGHT(osPiStartDma_recomp) {
     uint32_t sp = uint32_t(ctx->r29), direction = uint32_t(ctx->r6), device = uint32_t(ctx->r7);
     uint32_t queue = word(rdram, sp + 0x18);
     if (run != Run::First) {
-        answer(Kind::Dma, queue, ctx);
+        outside_again(answer(Kind::Dma, queue, ctx));
         return read_again(word(rdram, sp + 0x10), device, word(rdram, sp + 0x14), direction);
     }
     __real_osPiStartDma_recomp(rdram, ctx);
@@ -761,7 +805,7 @@ CAUGHT(osPiStartDma_recomp) {
     CAUGHT(name) {                                        \
         if (!caught()) return __real_##name(rdram, ctx);  \
         if (run != Run::First) {                          \
-            answer(kind, 0, ctx);                         \
+            outside_again(answer(kind, 0, ctx));          \
             return;                                       \
         }                                                 \
         __real_##name(rdram, ctx);                        \
