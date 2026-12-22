@@ -681,9 +681,9 @@ CAUGHT(osSpTaskStartGo_recomp) {
 
 // ultramodern::extensions::on_displaylist_completed(int32_t), the graphics thread's last word on a list, and
 // ultramodern::rsp::run_task(uint8_t*, const OSTask*), which runs a sound task to its end.
-extern "C" void __real__ZN11ultramodern10extensions23on_displaylist_completedEi(int32_t list);
-extern "C" void __wrap__ZN11ultramodern10extensions23on_displaylist_completedEi(int32_t list) {
-    __real__ZN11ultramodern10extensions23on_displaylist_completedEi(list);
+extern "C" void __real__ZN11ultramodern10extensions24on_displaylist_completedEi(int32_t list);
+extern "C" void __wrap__ZN11ultramodern10extensions24on_displaylist_completedEi(int32_t list) {
+    __real__ZN11ultramodern10extensions24on_displaylist_completedEi(list);
     graphics_done++;
 }
 extern "C" bool __real__ZN11ultramodern3rsp8run_taskEPhPK6OSTask(uint8_t* rdram, const void* task);

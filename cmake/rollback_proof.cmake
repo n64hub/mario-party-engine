@@ -26,7 +26,7 @@ function(mp_rollback_proof target)
             osSetThreadPri_recomp osSetEventMesg_recomp osViSetEvent_recomp osSetTimer_recomp osStopTimer_recomp
             recomp_load_overlays osSpTaskStartGo_recomp
             # ultramodern::extensions::on_displaylist_completed and ultramodern::rsp::run_task
-            _ZN11ultramodern10extensions23on_displaylist_completedEi _ZN11ultramodern3rsp8run_taskEPhPK6OSTask)
+            _ZN11ultramodern10extensions24on_displaylist_completedEi _ZN11ultramodern3rsp8run_taskEPhPK6OSTask)
         target_link_options(${target} PRIVATE "LINKER:--wrap=${name}")
     endforeach()
 endfunction()
