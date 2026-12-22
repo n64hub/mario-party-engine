@@ -1679,8 +1679,9 @@ namespace {
     // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
     // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
     // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet. Where its own ID was
-    // drawn in this frame already and none such is, a number of its copies neither frame drew.
-    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame) {
+    // drawn in this frame already and none such is, a number of its copies neither frame drew. near_on says whether it
+    // lies within a fiftieth of where the ID it is given was drawn the frame before.
+    uint32_t went_on_id(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& near_on) {
         uint32_t chosen = id;
         auto own = seen.find(id);
         const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
@@ -1688,6 +1689,7 @@ namespace {
         const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         const float near = COPY_NEAR * reach + 0.01f;
         const float own_off = own_before ? off_from(own->second, origin) : -1.0f;
+        near_on = own_before && (own_off <= near);
         if (own_taken || (own_off > near)) {
             const PartsDrawn& d = parts_drawn_of(id, frame);
             uint32_t best = 0;
@@ -1711,6 +1713,7 @@ namespace {
             }
             if (best != 0) {
                 chosen = best;
+                near_on = true;
             }
             else if (own_taken) {
                 for (uint32_t c = COPIES - 1; c > 0; c--) {
@@ -2907,11 +2910,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         id |= (uint32_t)copy << COPY_SHIFT;
         if (!is_loose(id)) {
-            uint32_t drawn_as = id;
-            id = went_on_id(id, now, origin, frame);
-            // One that goes on from another part of its model lies within a fiftieth of where that part was: its copy's
-            // number was told where its own part was, so it didn't blink.
-            seemed_blink = seemed_blink && ((id == drawn_as) || ((id & COPY_BITS) != (drawn_as & COPY_BITS)));
+            bool near_on = false;
+            id = went_on_id(id, now, origin, frame, near_on);
+            // One within a fiftieth of where its ID was drawn the frame before didn't blink: its copy's number was told
+            // against where the game drew its part number, which another part of its model may have gone on as.
+            seemed_blink = seemed_blink && !near_on;
         }
     }
     uint32_t camera = camera_of(id);
