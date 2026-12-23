@@ -90,6 +90,9 @@ GameSet identity(const std::string& rom) {
     return s;
 }
 
+// The match's copies whose own frames aren't over (the tests play one match at a time).
+std::atomic<int> playing{0};
+
 struct Copy {
     int seat = 0;
     Config cfg;
@@ -156,6 +159,7 @@ struct Copy {
         if (!connected) {
             return;
         }
+        playing++;  // before its first report: no other copy gets through its frames without that
         for (uint32_t k = 0; k < frames; k++) {
             Inputs local;
             local.pads[0][0] = pad_of(seat, s.frame_number());
@@ -178,9 +182,10 @@ struct Copy {
         }
         stats = s.stats();
         ram_at_end = ram;
-        // a copy that stops first must not leave the other waiting a minute: play on a few frames' worth
-        auto until = now_ms() + 300;
-        while (now_ms() < until) {
+        // a copy that stops first must not end the others' last frames, however slow they are: play on until they
+        // have them
+        playing--;
+        while (playing > 0) {
             Inputs a, local;
             if (s.frame(ram.data(), local, a) != Result::Playing) {
                 break;
