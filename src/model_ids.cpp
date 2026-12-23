@@ -1805,8 +1805,8 @@ namespace {
 
     // How many part numbers on a model's (and copy's) parts were dealt along it since the frame before (the header says
     // why): the turn of its part numbers that brings the parts queued for this draw, at their matrices, nearest where
-    // the frame before drew them, under half as far in all as no turn does and each within a blink (a tenth of its
-    // distance from the eye). 0 where no turn does, or where its parts in either frame aren't the one run of numbers
+    // the frame before drew them, each within a blink (a tenth of its distance from the eye), and under half as far in all
+    // as no turn does, or nearer in all where no turn leaves one a blink away. 0 where no turn does, or where its parts in either frame aren't the one run of numbers
     // from 0, one copy each. Found once a frame for each model and slot queued, at the first of its parts that needs it.
     int32_t dealt_on(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
         PartsDrawn& d = parts_drawn_of(id, frame);
@@ -1861,6 +1861,7 @@ namespace {
             return 0;
         }
         float none = 0.0f;
+        bool none_near = false;
         float best_cost = 0.0f;
         int32_t best = 0;
         for (int32_t turn = 0; turn < n; turn++) {
@@ -1880,13 +1881,14 @@ namespace {
             }
             if (turn == 0) {
                 none = cost;
+                none_near = near;
             }
             else if (near && ((best == 0) || (cost < best_cost))) {
                 best = turn;
                 best_cost = cost;
             }
         }
-        if ((best != 0) && ((best_cost * 2.0f) < none)) {
+        if ((best != 0) && ((best_cost * (none_near ? 2.0f : 1.0f)) < none)) {
             d.dealt = best;
         }
         return d.dealt;
