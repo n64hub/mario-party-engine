@@ -155,14 +155,14 @@
 //   laid otherwise in two game frames of three, and unpaired in those the cloud's body stepped at the game's rate while
 //   its puffs slid (n64hub/mario-party-3-recomp#488).
 //   One at the same scale whose strips only scrolled is left paired though they lie otherwise (scrolled): each strip
-//   drawn both times near where it was kept its size, but at the edge of them all, where the game cuts a picture
-//   scrolling on or off the screen, and RT64 pairs each with the frame before's by itself. A strip cut at the screen's
-//   left or top edge is counted by the texel it meets the next at, which stays as the cut moves (strip_layout). Mario
-//   Party 3's Ridiculous Relay draws its scenery zoomed (recomp_hud_scene_zoom) as two sprites in columns 40 pixels
-//   wide, its layers scrolling each at its own speed, the first column cut at the left edge by more texels each game
-//   frame and a column gone off there drawn again at the right: every game frame laid them otherwise, so the scenery
-//   was unpaired and stepped at the game's rate while the course in front of it slid on every frame
-//   (n64hub/mario-party-3-recomp#467).
+//   drawn both times near where it was kept its size, within the quarter pixel its sides are rounded to, but at the
+//   edge of them all, where the game cuts a picture scrolling on or off the screen, and RT64 pairs each with the frame
+//   before's by itself. A strip cut at the screen's left or top edge is counted by the texel it meets the next at,
+//   which stays as the cut moves (strip_layout). Mario Party 3's Ridiculous Relay draws its scenery zoomed
+//   (recomp_hud_scene_zoom) as two sprites in columns 40 pixels wide, its layers scrolling each at its own speed, the
+//   first column cut at the left edge by more texels each game frame and a column gone off there drawn again at the
+//   right: every game frame laid them otherwise, so the scenery was unpaired and stepped at the game's rate while the
+//   course in front of it slid on every frame (n64hub/mario-party-3-recomp#467).
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
@@ -2009,8 +2009,12 @@ namespace {
     };
 
     // The most commands a sprite is drawn with that join_strips looks at: a frame of 320 by 240 a few rows at a time
-    // is a few hundred.
-    constexpr int SPRITE_COMMANDS = 2048;
+    // is a few hundred, and Mario Party 3's Ridiculous Relay draws a scenery sprite in 160 to 175 strips of 12, around
+    // 2048. It was 2048: as a column scrolled in the sprite went past it, was left as the game drew it, its tiles not
+    // turned (unpair_rescaled) as they had been since they last were, and RT64 paired none of its strips with the frame
+    // before's; as one scrolled off it came back under it, and again none, so the scenery stood still in the frame
+    // between each time (n64hub/mario-party-trinity-recomp#334).
+    constexpr int SPRITE_COMMANDS = 8192;
     // One texel in s10.5, a texture rectangle's coordinates' format.
     constexpr int32_t TEXEL = 32;
     // One texel a pixel in s5.10, a texture rectangle's steps' format.
@@ -2450,11 +2454,14 @@ namespace {
 
     // Whether a sprite's strips, drawn at the same scale as the last time (was), only scrolled since (now): each strip
     // drawn both times near where it was (the same picture, tile, corner texel and join, no more than SCROLL_REACH
-    // away) kept its size there, but for a side at the edge of all its strips drew either time (where the game cuts a
-    // picture scrolling on or off the screen), and one did. Each strip may move its own way (a picture's layers
-    // scroll at their own speeds), and strips that came or went are left out, as is one drawn the same only far off
-    // (a scene that wraps around draws a column gone off at one side again at the other): RT64 pairs each with the
-    // frame before's by itself. So Ridiculous Relay's scenery stays paired (strip_layout).
+    // away) kept its size there, within the quarter pixel its sides are rounded to, but for a side at the edge of all
+    // its strips drew either time (where the game cuts a picture scrolling on or off the screen), and one did. Each
+    // strip may move its own way (a picture's layers scroll at their own speeds), and strips that came or went are left
+    // out, as is one drawn the same only far off (a scene that wraps around draws a column gone off at one side again
+    // at the other): RT64 pairs each with the frame before's by itself. So Ridiculous Relay's scenery stays paired
+    // (strip_layout), its 40-pixel columns drawn 1.15 times as wide in a wide window, 46 pixels or 46.25 as their sides
+    // are rounded: held to exactly the same size, it was unpaired in game frames its layout changed in, and stood still
+    // in the frames between (n64hub/mario-party-trinity-recomp#334).
     bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
         if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
             return false;
@@ -2468,6 +2475,7 @@ namespace {
                 bottom = std::max(bottom, l.yh);
             }
         }
+        auto alike = [](int32_t a, int32_t b) { return std::abs(a - b) <= 1; };
         bool any = false;
         for (const Laid& n : now) {
             bool near = false, kept = false;
@@ -2480,7 +2488,7 @@ namespace {
                 near = true;
                 bool edge_x = (n.xl == left) || (w.xl == left) || (n.xh == right) || (w.xh == right);
                 bool edge_y = (n.yl == top) || (w.yl == top) || (n.yh == bottom) || (w.yh == bottom);
-                if (((n.xh - n.xl == w.xh - w.xl) || edge_x) && ((n.yh - n.yl == w.yh - w.yl) || edge_y)) {
+                if ((alike(n.xh - n.xl, w.xh - w.xl) || edge_x) && (alike(n.yh - n.yl, w.yh - w.yl) || edge_y)) {
                     kept = true;
                     break;
                 }
