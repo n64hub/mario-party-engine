@@ -70,6 +70,11 @@ add_executable(netplay_room_pages test/room_pages.cpp)
 target_link_libraries(netplay_room_pages PRIVATE netplay_core)
 add_test(NAME netplay_room_pages COMMAND netplay_room_pages)
 
+# The same pages drawn in a game's look, by presses alone; --pictures <dir> writes what it draws.
+add_executable(netplay_room_screen test/room_screen.cpp)
+target_link_libraries(netplay_room_screen PRIVATE netplay_core)
+add_test(NAME netplay_room_screen COMMAND netplay_room_screen)
+
 # UPnP against a stand-in router on 127.0.0.1 (upnp.h).
 add_executable(netplay_upnp test/upnp.cpp)
 target_link_libraries(netplay_upnp PRIVATE netplay_core)

@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <thread>
 
 #include "recompui/recompui.h"
 #include "base/ui_launcher.h"
@@ -33,6 +32,7 @@
 #include "room_open.h"
 #include "room_pages.h"
 #include "udp.h"
+#include "ui_ticker.h"
 
 namespace mp_netplay_menu {
 
@@ -42,26 +42,6 @@ using namespace recompui;
 
 constexpr uint16_t DEFAULT_PORT = 7100;
 constexpr int64_t NOTE_MS = 4000;
-
-// Shows or hides contexts off the UI's frame: an Update tick runs inside recompui's walk over the shown contexts, which
-// showing or hiding one would change under it.
-void later(std::function<void()> fn) { std::thread(std::move(fn)).detach(); }
-
-// An element that runs `tick` once a UI frame while its context is shown.
-class Ticker : public Element {
-public:
-    std::function<void()> tick;
-    Ticker(ResourceId rid, Element* parent) : Element(rid, parent, Events(EventType::Update)) {}
-
-protected:
-    void process_event(const Event& e) override {
-        if (e.type == EventType::Update) {
-            if (tick) tick();
-            queue_update();
-        }
-    }
-    std::string_view get_type_name() override { return "MpNetplayTicker"; }
-};
 
 // What the page remembers between runs: the name, the port, the last address joined.
 struct Saved {
