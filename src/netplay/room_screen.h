@@ -80,6 +80,7 @@ private:
     std::map<char, Letter> letters;
     std::vector<Piece> cursors;
 
+    bool is_open = false;
     RoomButtons buttons;
     uint32_t screen = 0;  // the page's, that `at` and `rows` are of
     int at = 0;           // the id of the choice the cursor is on

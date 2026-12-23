@@ -144,6 +144,7 @@ void RoomScreen::open(const std::string& why) {
     drawn_page = 0;
     rows = 0;
     pages.open(why);
+    is_open = true;
     sound(RoomSound::Open);
 }
 
@@ -159,7 +160,7 @@ RoomPages::State RoomScreen::update(uint32_t held, int64_t now_ms) {
     RoomPages::State state = pages.update();
     if (state == RoomPages::State::Open) {
         draw(now_ms);
-    } else if (state == RoomPages::State::Closed) {
+    } else if (state == RoomPages::State::Closed && std::exchange(is_open, false)) {
         sound(RoomSound::Close);
     }
     return state;

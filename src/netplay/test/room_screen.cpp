@@ -153,17 +153,25 @@ struct Copy {
         state = screen.update(held, now);
         if (state != RoomPages::State::Open || screen.version() == pictured) return;
         pictured = screen.version();
-        const RoomQuad& corner = screen.quads().front();
-        const RoomQuad& last = screen.quads()[8];
-        const float x1 = last.x + last.w, y1 = last.y + last.h;
-        CHECK(corner.x >= 0 && corner.y >= 0 && x1 <= RoomScreen::WIDTH && y1 <= RoomScreen::HEIGHT,
-              "%s's \"%s\" is a window of %g,%g to %g,%g", name.c_str(), pages.page().title.c_str(), corner.x, corner.y,
-              x1, y1);
+        const RoomQuad box = window();
+        const float x1 = box.x + box.w, y1 = box.y + box.h;
+        CHECK(box.x >= 0 && box.y >= 0 && x1 <= RoomScreen::WIDTH && y1 <= RoomScreen::HEIGHT,
+              "%s's \"%s\" is a window of %g,%g to %g,%g", name.c_str(), pages.page().title.c_str(), box.x, box.y, x1, y1);
+        int outside = 0;
         for (const RoomQuad& q : screen.quads()) {
-            CHECK(q.x >= corner.x && q.y >= corner.y && q.x + q.w <= x1 && q.y + q.h <= y1,
-                  "%s's \"%s\" has something outside its window at %g,%g", name.c_str(), pages.page().title.c_str(), q.x,
-                  q.y);
+            outside += q.x < box.x || q.y < box.y || q.x + q.w > x1 || q.y + q.h > y1;
         }
+        CHECK(!outside, "%s's \"%s\" has %d things outside its window", name.c_str(), pages.page().title.c_str(), outside);
+    }
+    // The frame's place: what is drawn before the first letter.
+    RoomQuad window() const {
+        RoomQuad box = screen.quads().front();
+        for (const RoomQuad& q : screen.quads()) {
+            if (q.w == 6 && q.h == 9) break;
+            box.w = std::max(box.w, q.x + q.w - box.x);
+            box.h = std::max(box.h, q.y + q.h - box.y);
+        }
+        return box;
     }
     void press(uint32_t button) {
         frame(button);
@@ -341,9 +349,9 @@ void test_layout() {
         letters++;
     }
     CHECK(right - left <= 120, "%g wide", right - left);
-    CHECK(letters > 200, "%d letters", int(letters));
+    CHECK(letters > 100 && c.window().h == 14 * 14 + 16, "%d letters in a window %g high, not all of the 14 lines that fit",
+          int(letters), c.window().h);
     CHECK(c.cursor() == 0, "the cursor is on %d", c.cursor());
-    CHECK(c.screen.quads()[8].y + c.screen.quads()[8].h <= RoomScreen::HEIGHT, "past the screen");
     c.picture("7-narrow");
 
     // "Host" without an 'h' in the font is still four letters: 'H' both times.
@@ -385,10 +393,8 @@ void test_atlas() {
             }
             CHECK(!wrong, "%s: %d dots differ%s", what, wrong, tiled ? " (tiled)" : "");
         };
-        const RoomQuad& first = c.screen.quads().front();
-        const int x0 = int(first.x), y0 = int(first.y), w = 232 + 20;
-        int h = 0;
-        for (const RoomQuad& q : c.screen.quads()) h = std::max(h, int(q.y + q.h) - y0);
+        const RoomQuad box = c.window();
+        const int x0 = int(box.x), y0 = int(box.y), w = int(box.w), h = int(box.h);
         same(look.frame, x0, y0, 8, 8, 0, 0, "the top left corner");
         same(look.frame, x0 + w - 8, y0, 8, 8, 16, 0, "the top right corner");
         same(look.frame, x0, y0 + h - 8, 8, 8, 0, 16, "the bottom left corner");
