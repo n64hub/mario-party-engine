@@ -2229,7 +2229,7 @@ namespace {
     constexpr uint32_t MASK_T = 0xFu << 14;
 
     // A tile setting's pair key (RT64's LoadTile::pairKey): the top five bits of a SetTile's second word, which the
-    // console reads nothing from. RT64 (N64Recomp-browser v0.348.0 on) pairs a texture rectangle with none of another
+    // console reads nothing from. RT64 (N64Recomp-browser v0.350.0 on) pairs a texture rectangle with none of another
     // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws.
     // Each kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's,
     // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), and a split screen's lower
