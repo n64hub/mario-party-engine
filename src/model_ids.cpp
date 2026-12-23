@@ -252,9 +252,10 @@
 // turns with it: his shadow, which held him again, and the leg, whose turn past 75 degrees was partly his body's, about
 // an axis that no longer went on from the frame before's. So a limb's turn is what it turned against its body too (its
 // model's first part, where that was drawn before it, in the frame before as well, and turned 75 degrees at most): it
-// turned far only where it turned that far against its body as well, it goes on with its turn where it does against its
-// body, and the other model's part turned only where it turned 10 degrees or more against that body. A die and the
-// setup's stars are models of one part, with no body.
+// goes on with its turn where it does against its body, and the other model's part turned only where it turned 10
+// degrees or more against that body. A die and the setup's stars are models of one part, with no body. How far it turned
+// is told by the camera's view still: told against his body too, a body that turned 73 degrees was moved partway with
+// his arms, his legs drawn at the new pose.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -2486,8 +2487,8 @@ namespace {
             bool going_on = (trace > FLIP_TRACE) && (length >= SPIN_AXIS) &&
                             ((axis[0] * spin[0] + axis[1] * spin[1] + axis[2] * spin[2]) >= (SPIN_SAME * length));
             bool turned_far = trace < TURN_TRACE;
-            // A limb's turn against its body, where that is the lesser: its body's turn in the frame isn't its own (the
-            // header says why).
+            // A limb goes on with its turn where it does against its body too: its body's turn in the frame isn't its own
+            // (the header says why).
             const Seen* body = body_of(id, frame);
             if (body != nullptr) {
                 float limb_axis[3];
@@ -2496,13 +2497,10 @@ namespace {
                 float limb_length = std::sqrt(limb_axis[0] * limb_axis[0] + limb_axis[1] * limb_axis[1] +
                                               limb_axis[2] * limb_axis[2]);
                 const float* limb_spin = it->second.limb_spin;
-                if (trace > FLIP_TRACE) {
-                    turned_far = turned_far && (limb_trace < TURN_TRACE);
-                    going_on = going_on ||
-                               ((limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
-                                ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
-                                  limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
-                }
+                going_on = going_on ||
+                           ((trace > FLIP_TRACE) && (limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
+                            ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
+                              limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
                 if ((!turned_far || going_on) && (limb_length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
                     for (int c = 0; c < 3; c++) {
                         next.limb_spin[c] = limb_axis[c] / limb_length;
