@@ -138,7 +138,9 @@ uint32_t held_buttons() {
     };
     uint32_t held = 0;
     const bool single = players::is_single_player_mode();
-    const int count = single ? 1 : std::min(PLAYERS, int(players::get_max_number_of_players()));
+    // Every port in single-player mode too: N64Recomp-browser's RECOMPINPUT_PADS_IN_ORDER is in it until players are
+    // assigned, with each pad a port of its own.
+    const int count = std::min(PLAYERS, int(players::get_max_number_of_players()));
     for (int player = 0; player < count; player++) {
         const int of_player[2] = {
             single ? profiles::get_sp_controller_profile_index()
