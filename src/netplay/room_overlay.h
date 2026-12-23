@@ -24,7 +24,7 @@ void set_room_skin(netplay::RoomSkin skin);
 bool show_room();
 
 // From show_room until the room is gone and the pads are the game's again (any thread). It stays true while this copy
-// closes for the match.
+// closes for the match; where the game starts again in place, the room goes as it does.
 bool room_showing();
 
 }  // namespace mp_netplay_menu

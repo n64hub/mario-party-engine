@@ -23,6 +23,8 @@
 #include "ui_ticker.h"
 #include "udp.h"
 
+extern std::atomic_bool exited;  // the runtime's: the program is quitting
+
 namespace mp_netplay_menu {
 
 namespace {
@@ -40,7 +42,7 @@ enum class Step {
     Hidden,
     Opening,   // the context is on its way up
     Shown,
-    Starting,  // the match is handed to a new copy: the last page stays
+    Starting,  // the match is handed on, to this game's boot or a new copy: the last page stays
     Failed,    // that didn't work: `why`, and the room's first page again
     Leaving,   // nothing drawn, and the pads still taken until they are let go
     Hiding,    // the context is on its way down
@@ -53,7 +55,7 @@ struct Room {
     std::unique_ptr<netplay::RoomScreen> screen;
     ContextId ctx = ContextId::null();
     std::string why;  // written before Failed
-    int64_t left_at = 0;
+    int64_t left_at = 0;  // written before Leaving
 };
 
 Room& room() {
@@ -173,7 +175,14 @@ void start_match(Room& r) {
     r.step = Step::Starting;
     later([match = game_pages().take_match()]() mutable {
         std::string why;
-        if (mp_netplay::restart_into_match(std::move(match), why)) return;  // this copy is closing
+        if (mp_netplay::restart_into_match(std::move(match), why)) {
+            // This copy is closing, or its game starts again in place, and the room makes way for the match.
+            if (!exited) {
+                room().left_at = netplay::now_ms();
+                room().step = Step::Leaving;
+            }
+            return;
+        }
         room().why = why;
         room().step = Step::Failed;
     });
