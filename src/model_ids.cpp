@@ -275,6 +275,22 @@
 // degrees or more against that body. A die and the setup's stars are models of one part, with no body. How far it turned
 // is told by the camera's view still: told against his body too, a body that turned 73 degrees was moved partway with
 // his arms, his legs drawn at the new pose.
+// A limb that starts a swing that far, or turns one back, doesn't go on with anything, and held for the frame between it
+// left the figure in two poses: as the four players of Mario Party 3's board set off at Fast, 2 to 9 of a player's 13 to
+// 16 parts turned 75 to 134 degrees, arms and legs, and were drawn at the new pose on a body drawn partway. So a limb
+// of a figure is drawn partway with its body, wherever its swing came from, under 135 degrees as the camera sees it; its
+// swing then counts as its turn, for the next frame to go on with. A figure is a model that moved a part against its
+// body since it came: the part's direction from the body's origin, as the body sees it, came to be about 3 degrees or
+// more from where it first stood. From there, not from the frame before: a player at rest breathes, a tenth of that a
+// frame, and has to be known for a figure by the step that ends the rest, at its first limb. A propeller or a wheel,
+// whose parts turn where they are, is none, and keeps to the rule above.
+// Where one of a figure's limbs turned 135 degrees or more, which has no one way to go, or its body turned more than 75,
+// the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
+// the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
+// too spins, and holds only what is at its place.
+// Nor does a figure's limb that goes on with its turn make one thing with another model's part at its place, put
+// somewhere else: that is what its hand holds, and turns with it. In Mario Party 3's Swing 'n' Swipe the hand and the
+// club in it turn 77 to 101 degrees in 3 frames of a swing, and were drawn at the new pose off an arm drawn partway.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -938,6 +954,11 @@ namespace {
         bool hopped;
         // The axis it turned about against its body (body_of) since the frame before, as spin, or 0.
         float limb_spin[3];
+        // Whether it turned too far since the frame before to be interpolated.
+        bool turned_over;
+        // The way to it from its body's origin as the body sees it, a unit long, where it was first drawn after its body
+        // in two frames in a row, or 0.
+        float stood[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -962,11 +983,15 @@ namespace {
     constexpr float FLAT_SPAN = 1e-6f;
     std::unordered_map<uint32_t, Seen> seen;
     int32_t seen_frame = 0;
-    // Each model's last frame drawn in (its ID's bits from MODEL_SHIFT up), and whether it was drawn in the frame before
-    // that one.
+    // How far a part's direction from its body's origin comes to be from where it first stood, as the body sees it, at
+    // least, for its model to be a figure (the header says why): about 3 degrees.
+    constexpr float JOINTED = 0.05f;
+    // Each model's last frame drawn in (its ID's bits from MODEL_SHIFT up), whether it was drawn in the frame before
+    // that one, and whether it is a figure: a part of it moved against its body since it came.
     struct ModelSeen {
         int32_t frame;
         bool before;
+        bool figure;
     };
     std::unordered_map<uint32_t, ModelSeen> models_seen;
 
@@ -977,12 +1002,19 @@ namespace {
                 it = ((frame - it->second.frame) > 60) ? models_seen.erase(it) : std::next(it);
             }
         }
-        auto [it, added] = models_seen.try_emplace(id >> MODEL_SHIFT, ModelSeen{ frame, false });
+        auto [it, added] = models_seen.try_emplace(id >> MODEL_SHIFT, ModelSeen{ frame, false, false });
         if (!added && (it->second.frame != frame)) {
             it->second.before = (it->second.frame == frame - 1);
+            it->second.figure = it->second.figure && it->second.before;
             it->second.frame = frame;
         }
         return it->second.before;
+    }
+
+    // Whether the part's model is a figure.
+    bool is_figure(uint32_t id) {
+        auto it = models_seen.find(id >> MODEL_SHIFT);
+        return (it != models_seen.end()) && it->second.figure;
     }
 
     // A part's copies (its ID less the copy): how many its model's last walk queued, and those drawn in a frame, each
@@ -1044,6 +1076,8 @@ namespace {
         bool course;
         // Whether its being drawn at its own matrix draws the parts at its place at theirs too (the header says why).
         bool spreads;
+        // Whether it does so to every part of its model's copy, a figure's.
+        bool whole;
         // Whether it is a part of a model not drawn in the frame before, whose place is a nearer one (the header says
         // why).
         bool fresh;
@@ -2552,6 +2586,28 @@ namespace {
         return (turn_between(it->second.before_pose, it->second.pose, axis) >= TURN_TRACE) ? &it->second : nullptr;
     }
 
+    // The way to a part from its body's origin as the body sees it, a unit long. None within a unit of it, where the way
+    // is the matrix's rounding.
+    bool way_from_body(const float origin[3], const float body_origin[3], const Pose& body, float way[3]) {
+        float length = 0.0f;
+        for (int r = 0; r < 3; r++) {
+            way[r] = 0.0f;
+            for (int c = 0; c < 3; c++) {
+                way[r] += (origin[c] - body_origin[c]) * body.axes[r][c];
+            }
+            length += way[r] * way[r];
+        }
+        length = std::sqrt(length);
+        if (!(length >= 1.0f)) {
+            way[0] = way[1] = way[2] = 0.0f;
+            return false;
+        }
+        for (int r = 0; r < 3; r++) {
+            way[r] /= length;
+        }
+        return true;
+    }
+
     // Whether another model's part, drawn in the frame, turned 10 degrees or more against a part's body, where the part
     // has one (the header says why).
     bool turned_against(uint32_t other, uint32_t id, int32_t frame) {
@@ -2568,12 +2624,12 @@ namespace {
 
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
-    // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
-    // eye or more since the frame before, back to its place of the frame before that, or it passed the eye (the header
-    // says how). Whether it turned at all since the frame before goes in turned, whether it turned more than 75
-    // degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before in moved,
-    // whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its way, which
-    // is interpolated with its turn at its own (the header says how), in spun.
+    // with its turn of the frame before or swings a figure's limb (the header says how), or it blinked: it moved a tenth of
+    // its distance from the eye or more since the frame before, back to its place of the frame before that, or it passed
+    // the eye (the header says how). Whether it turned at all since the frame before goes in turned, whether it turned
+    // more than 75 degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before
+    // in moved, whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its
+    // way, which is interpolated with its turn at its own (the header says how), in spun.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
                       bool& went_on, bool& moved, uint8_t& jumped, bool& spun) {
@@ -2606,6 +2662,7 @@ namespace {
             }
         }
         if (paired) {
+            std::memcpy(next.stood, it->second.stood, sizeof(next.stood));
             float d = 0.0f;
             for (int c = 0; c < 3; c++) {
                 d += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
@@ -2708,24 +2765,37 @@ namespace {
             // A limb goes on with its turn where it does against its body too: its body's turn in the frame isn't its own
             // (the header says why).
             const Seen* body = body_of(id, frame);
+            float limb_axis[3] = {};
+            float limb_length = 0.0f;
             if (body != nullptr) {
-                float limb_axis[3];
                 float limb_trace = turn_between(against(it->second.pose, body->before_pose), against(now, body->pose),
                                                 limb_axis);
-                float limb_length = std::sqrt(limb_axis[0] * limb_axis[0] + limb_axis[1] * limb_axis[1] +
-                                              limb_axis[2] * limb_axis[2]);
+                limb_length = std::sqrt(limb_axis[0] * limb_axis[0] + limb_axis[1] * limb_axis[1] +
+                                        limb_axis[2] * limb_axis[2]);
                 const float* limb_spin = it->second.limb_spin;
                 going_on = going_on ||
                            ((trace > FLIP_TRACE) && (limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
                             ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
                               limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
-                if ((!turned_far || going_on) && (limb_length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
+                // Where it first stood, and how far from there it is now.
+                float way[3];
+                const float* stood = next.stood;
+                if (((stood[0] != 0.0f) || (stood[1] != 0.0f) || (stood[2] != 0.0f) ||
+                     way_from_body(it->second.origin, body->before, body->before_pose, next.stood)) &&
+                    way_from_body(origin, body->origin, body->pose, way)) {
+                    float off = 0.0f;
                     for (int c = 0; c < 3; c++) {
-                        next.limb_spin[c] = limb_axis[c] / limb_length;
+                        off += (way[c] - stood[c]) * (way[c] - stood[c]);
+                    }
+                    auto model = models_seen.find(id >> MODEL_SHIFT);
+                    if ((off >= (JOINTED * JOINTED)) && (model != models_seen.end())) {
+                        model->second.figure = true;
                     }
                 }
             }
-            far = turned_far && !going_on;
+            // A figure's limb that starts or turns back a swing is drawn partway with its body (the header says why).
+            const bool swung = (body != nullptr) && (trace > FLIP_TRACE) && is_figure(id);
+            far = turned_far && !going_on && !swung;
             went_on = turned_far && going_on;
             // A far turn on its way: it moved 5 units or more, to within a quarter of its step of where its step of
             // the frame before goes on to (the header says why).
@@ -2738,6 +2808,12 @@ namespace {
                     step += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
                 }
                 spun = std::isfinite(off) && (off <= (ALONG * ALONG * step));
+            }
+            next.turned_over = far && !spun && (it->second.pose.sign == now.sign);
+            if (!far && (limb_length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
+                for (int c = 0; c < 3; c++) {
+                    next.limb_spin[c] = limb_axis[c] / limb_length;
+                }
             }
             if (!far && (length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
                 for (int c = 0; c < 3; c++) {
@@ -3565,6 +3641,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     auto last_seen = seen.find(id);
     here.stepped = (last_seen != seen.end()) && (last_seen->second.frame == frame - 1);
+    const bool turned_over_before = here.stepped && last_seen->second.turned_over;
     // Whether it comes back from 0: its matrix collapsed what it drew in the frame before and doesn't now.
     const bool came_back = here.stepped && (last_seen->second.pose.sign == 0) && (now.sign != 0);
     if (here.stepped) {
@@ -3648,6 +3725,10 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     const bool model_before = model_drawn_before(id, frame);
     here.spreads = here.own && !(keep && !paired && model_before) && !came_back;
     here.fresh = here.own && keep && !paired && !model_before;
+    // A figure's body turned too far holds all of the figure, and so does a limb that didn't in the frame before too
+    // (the header says why).
+    const bool body = ((id >> COPY_SHIFT) << COPY_SHIFT) == id;
+    here.whole = here.own && paired && seen[id].turned_over && (body || !turned_over_before) && is_figure(id);
     here.went_on = went_on && keep;
     here.spun = spun && keep;
     const float* spin = seen[id].spin;
@@ -3684,11 +3765,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part that turned 10
     // degrees or more too, is drawn at its own matrix after all (the header says why), and so are the parts at its
-    // place, below.
+    // place, below. A figure's part and what it holds go on together.
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
         if (other.course || (camera_of(other.id) != camera) || ((other.id >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
-            !same_place(other.origin, here.origin)) {
+            !same_place(other.origin, here.origin) || is_figure(id) || is_figure(other.id)) {
             continue;
         }
         if (here.went_on && other.turns && !here.own && turned_against(other.id, id, frame)) {
@@ -3709,7 +3790,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             continue;
         }
         const Placed& by = here.own ? here : other;
-        if (!by.spreads || !same_place(other.origin, here.origin, by.fresh ? NEW_PLACE : 0.01f)) {
+        const bool one_figure = by.whole && ((other.id >> COPY_SHIFT) == (id >> COPY_SHIFT));
+        if (!by.spreads || (!one_figure && !same_place(other.origin, here.origin, by.fresh ? NEW_PLACE : 0.01f))) {
             continue;
         }
         if (here.own) {
