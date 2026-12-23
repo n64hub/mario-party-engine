@@ -1728,6 +1728,18 @@ namespace {
         return false;
     }
 
+    // How a camera's parts, or a model's, moved in its view since the frame before, where they moved as one: the one turn
+    // and step more of the parts queued for the draw made by their own numbers than stood still in it (camera_move,
+    // model_move).
+    struct SharedMove {
+        int32_t frame = -1;
+        uint32_t queueing = 0;
+        bool known = false;
+        float turn[3][3];
+        float from[3];
+        float to[3];
+    };
+
     // Each model's (and copy's) parts drawn in a frame and in the frame before it, by their IDs (keyed by the bits from
     // COPY_SHIFT up), for went_on_id.
     struct PartsDrawn {
@@ -1737,6 +1749,8 @@ namespace {
         // The frame dealt_on last looked at the model in, and what it found.
         int32_t dealt_frame = -1;
         int32_t dealt = 0;
+        // The model's own move (model_move).
+        SharedMove move;
     };
     std::unordered_map<uint32_t, PartsDrawn> parts_drawn;
 
@@ -1761,23 +1775,25 @@ namespace {
         return d;
     }
 
-    // How a camera's parts moved in its view since the frame before, where its camera moved: the one turn and step more
-    // of the parts queued for the draw made by their own numbers than stood still in it (camera_move).
-    struct CameraMove {
-        int32_t frame = -1;
-        uint32_t queueing = 0;
-        bool known = false;
-        float turn[3][3];
-        float from[3];
+    SharedMove camera_moves[CAMERAS];
+    void carried(const SharedMove& move, const float was[3], float to[3]);
+    const SharedMove* camera_move(uint8_t* rdram, uint32_t camera, int32_t frame);
+    const SharedMove* model_move(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame);
+
+    // How far origin lies from where a move puts a part drawn in the frame before.
+    float off_move(const Seen& s, const float origin[3], const SharedMove& move) {
         float to[3];
-    };
-    CameraMove camera_moves[CAMERAS];
-    void carried(const CameraMove& move, const float was[3], float to[3]);
-    const CameraMove* camera_move(uint8_t* rdram, uint32_t camera, int32_t frame);
+        carried(move, s.origin, to);
+        float d = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            d += (origin[c] - to[c]) * (origin[c] - to[c]);
+        }
+        return std::sqrt(d);
+    }
 
     // How far origin lies from where a part drawn in the frame before was, or from where its step into that frame goes
     // on to, or from where the camera's move, where there is one, puts it, whichever is nearest.
-    float off_from(const Seen& s, const float origin[3], const CameraMove* move) {
+    float off_from(const Seen& s, const float origin[3], const SharedMove* move) {
         const bool stepped = s.before_frame == s.frame - 1;
         float was = 0.0f;
         float on = 0.0f;
@@ -1786,16 +1802,8 @@ namespace {
             was += (origin[c] - s.origin[c]) * (origin[c] - s.origin[c]);
             on += (origin[c] - to) * (origin[c] - to);
         }
-        if (move != nullptr) {
-            float to[3];
-            carried(*move, s.origin, to);
-            float went = 0.0f;
-            for (int c = 0; c < 3; c++) {
-                went += (origin[c] - to[c]) * (origin[c] - to[c]);
-            }
-            on = std::fmin(on, went);
-        }
-        return std::sqrt(std::fmin(was, on));
+        const float off = std::sqrt(std::fmin(was, on));
+        return (move != nullptr) ? std::fmin(off, off_move(s, origin, *move)) : off;
     }
 
     // The IDs drawn in the frame that lay more than a fiftieth of their distance from the eye off their own way and went
@@ -1930,7 +1938,7 @@ namespace {
         const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         const float near = COPY_NEAR * reach + 0.01f;
         float own_off = own_before ? off_from(own->second, origin, nullptr) : -1.0f;
-        const CameraMove* move = (own_taken || (own_off > near)) ? camera_move(rdram, camera_of(id), frame) : nullptr;
+        const SharedMove* move = (own_taken || (own_off > near)) ? camera_move(rdram, camera_of(id), frame) : nullptr;
         if (own_before && (move != nullptr)) {
             own_off = off_from(own->second, origin, move);
         }
@@ -1947,6 +1955,16 @@ namespace {
                     return from;
                 }
             }
+            // A model that went as one, by its own parts' numbers, wasn't drawn in another order, however far it went.
+            const SharedMove* as_one = model_move(rdram, id, place, frame);
+            if (own_before && !own_taken && (as_one != nullptr)) {
+                own_off = std::fmin(own_off, off_move(own->second, origin, *as_one));
+                near_on = near_on || (own_off <= (BLINK * reach));
+                if (own_off <= near) {
+                    parts_drawn_of(id, frame).now.push_back(id);
+                    return id;
+                }
+            }
             const PartsDrawn& d = parts_drawn_of(id, frame);
             uint32_t best = 0;
             float best_off = 0.0f;
@@ -1961,7 +1979,7 @@ namespace {
                     continue;
                 }
                 const Seen& s = (it->second.frame == frame) ? stray->second : it->second;
-                float off = off_from(s, origin, move);
+                float off = (as_one != nullptr) ? off_move(s, origin, *as_one) : off_from(s, origin, move);
                 float axis[3];
                 if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
                     (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
@@ -2008,10 +2026,10 @@ namespace {
 
     // How far a part may lie from where a move puts it, at most, to have made it: a hundredth of its distance from the eye.
     constexpr float MOVED_SO = 0.01f;
-    // The most parts whose move is weighed as the camera's.
+    // The most parts whose move is weighed as the one all made.
     constexpr size_t MOVES = 32;
 
-    void carried(const CameraMove& move, const float was[3], float to[3]) {
+    void carried(const SharedMove& move, const float was[3], float to[3]) {
         for (int c = 0; c < 3; c++) {
             to[c] = move.to[c];
             for (int r = 0; r < 3; r++) {
@@ -2020,15 +2038,11 @@ namespace {
         }
     }
 
-    // The camera's move, or null where no more parts made one than stood still, or its game doesn't say its queued parts'
-    // matrices. A camera that slides moves every part at rest alike in its view, often as far as another part of its
-    // model lay: only what a part moved besides tells that the game drew it in another order (the header says how).
-    // Found once a draw for each camera, at the first of its parts that needs it.
-    const CameraMove* camera_move(uint8_t* rdram, uint32_t camera, int32_t frame) {
-        if (camera >= (uint32_t)CAMERAS) {
-            return nullptr;
-        }
-        CameraMove& move = camera_moves[camera];
+    // Finds the one turn and step most of a camera's queued parts made by their own numbers since the frame before, or
+    // most of one model's (model: its parts' IDs but for their part numbers, 0 for all the camera's): more than stood
+    // still in the view, and of a model's more than half. Not where the game doesn't say its queued parts' matrices.
+    // Found once a draw, at the first of the parts that needs it.
+    const SharedMove* shared_move(SharedMove& move, uint8_t* rdram, uint32_t camera, uint32_t model, int32_t frame) {
         if ((move.frame == frame) && (move.queueing == queueing)) {
             return move.known ? &move : nullptr;
         }
@@ -2049,7 +2063,8 @@ namespace {
             const QueuedAt& at = queued_at[place];
             uint32_t id = queued[place];
             if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
-                (camera_of(id) != camera) || (queued_rank[place] != 0)) {
+                (camera_of(id) != camera) || (queued_rank[place] != 0) ||
+                ((model != 0) && ((id & ~(uint32_t)(PARTS - 1)) != model))) {
                 continue;
             }
             const uint32_t slot = (id >> MODEL_SHIFT) & (SLOTS - 1);
@@ -2098,11 +2113,11 @@ namespace {
             still += (std::sqrt(apart) <= (MOVED_SO * m.reach)) ? 1 : 0;
             parts.push_back(m);
         }
-        size_t most = std::max<size_t>(still, 1);
+        size_t most = std::max<size_t>(still, (model != 0) ? (parts.size() / 2) : 1);
         const size_t stride = (parts.size() + MOVES - 1) / MOVES;
-        for (size_t i = 0; (i < parts.size()) && ((most * 2) <= parts.size()); i += stride) {
+        for (size_t i = 0; (i < parts.size()) && ((model != 0) || ((most * 2) <= parts.size())); i += stride) {
             const Moved& by = parts[i];
-            CameraMove tried;
+            SharedMove tried;
             for (int r = 0; r < 3; r++) {
                 tried.from[r] = by.was[r];
                 tried.to[r] = by.now[r];
@@ -2133,6 +2148,20 @@ namespace {
         return move.known ? &move : nullptr;
     }
 
+    // The camera's move, or null where it stood still. A camera that slides moves every part at rest alike in its view,
+    // often as far as another part of its model lay: only what a part moved besides tells that the game drew it in
+    // another order (the header says how).
+    const SharedMove* camera_move(uint8_t* rdram, uint32_t camera, int32_t frame) {
+        return (camera < (uint32_t)CAMERAS) ? shared_move(camera_moves[camera], rdram, camera, 0, frame) : nullptr;
+    }
+
+    // The move of the model queued at a place, whose part goes on as id, or null where its parts didn't move as one: a
+    // character that jumps takes each part as far as another of its parts lay.
+    const SharedMove* model_move(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
+        return shared_move(parts_drawn_of(id, frame).move, rdram, camera_of(id),
+                           queued[place] & ~(uint32_t)(PARTS - 1), frame);
+    }
+
     // How far a part lies from where the nearest copy of it (part_id, with no copy's number) drawn in the frame before
     // goes on to by its step, or from where that copy was, whichever is nearer (as copy_number weighs a copy), a share of
     // its distance from the eye, or -1 where it wasn't drawn then; and, where asked, that copy's step as a share of the
@@ -2155,7 +2184,7 @@ namespace {
         const Copies& c = found->second;
         float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         float nearest = -1.0f;
-        const CameraMove* move = camera_move(rdram, camera_of(part_id), frame);
+        const SharedMove* move = camera_move(rdram, camera_of(part_id), frame);
         for (int i = 0; i < COPIES; i++) {
             if (!(c.taken & (1u << i))) {
                 continue;
