@@ -283,7 +283,10 @@
 // body since it came: the part's direction from the body's origin, as the body sees it, came to be about 3 degrees or
 // more from where it first stood. From there, not from the frame before: a player at rest breathes, a tenth of that a
 // frame, and has to be known for a figure by the step that ends the rest, at its first limb. A propeller or a wheel,
-// whose parts turn where they are, is none, and keeps to the rule above.
+// whose parts turn where they are, is none, and keeps to the rule above. Mario Party 1's characters, and some of Mario
+// Party 2's, draw their first part last, so what their limbs do against it is known from the frame before, and a limb of
+// theirs goes partway before the body comes; a body that then turned too far holds them all, as below. In Mario Party
+// 1's Hot Bob-omb a thrower's arm turned 94 degrees in a frame, and was drawn at the new pose off a body partway there.
 // Where one of a figure's limbs turned 135 degrees or more, which has no one way to go, or its body turned more than 75,
 // the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
 // the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
@@ -956,7 +959,7 @@ namespace {
         float limb_spin[3];
         // Whether it turned too far since the frame before to be interpolated.
         bool turned_over;
-        // The way to it from its body's origin as the body sees it, a unit long, where it was first drawn after its body
+        // The way to it from its body's origin as the body sees it, a unit long, where it was first drawn with its body
         // in two frames in a row, or 0.
         float stood[3];
     };
@@ -2586,6 +2589,15 @@ namespace {
         return (turn_between(it->second.before_pose, it->second.pose, axis) >= TURN_TRACE) ? &it->second : nullptr;
     }
 
+    // A part's body where its model draws it after the part (the header says how): its first part as the frame before
+    // drew it, not drawn in this one yet. None for the first part itself.
+    const Seen* body_to_come(uint32_t id, int32_t frame) {
+        uint32_t first = (id >> COPY_SHIFT) << COPY_SHIFT;
+        auto it = (first != id) ? seen.find(first) : seen.end();
+        return ((it != seen.end()) && (it->second.frame == frame - 1) && (it->second.pose.sign != 0)) ? &it->second :
+                                                                                                         nullptr;
+    }
+
     // The way to a part from its body's origin as the body sees it, a unit long. None within a unit of it, where the way
     // is the matrix's rounding.
     bool way_from_body(const float origin[3], const float body_origin[3], const Pose& body, float way[3]) {
@@ -2767,6 +2779,7 @@ namespace {
             const Seen* body = body_of(id, frame);
             float limb_axis[3] = {};
             float limb_length = 0.0f;
+            const Seen* late = (body == nullptr) ? body_to_come(id, frame) : nullptr;
             if (body != nullptr) {
                 float limb_trace = turn_between(against(it->second.pose, body->before_pose), against(now, body->pose),
                                                 limb_axis);
@@ -2777,24 +2790,28 @@ namespace {
                            ((trace > FLIP_TRACE) && (limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
                             ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
                               limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
-                // Where it first stood, and how far from there it is now.
-                float way[3];
-                const float* stood = next.stood;
-                if (((stood[0] != 0.0f) || (stood[1] != 0.0f) || (stood[2] != 0.0f) ||
-                     way_from_body(it->second.origin, body->before, body->before_pose, next.stood)) &&
-                    way_from_body(origin, body->origin, body->pose, way)) {
-                    float off = 0.0f;
-                    for (int c = 0; c < 3; c++) {
-                        off += (way[c] - stood[c]) * (way[c] - stood[c]);
-                    }
-                    auto model = models_seen.find(id >> MODEL_SHIFT);
-                    if ((off >= (JOINTED * JOINTED)) && (model != models_seen.end())) {
-                        model->second.figure = true;
-                    }
+            }
+            // Where it first stood, and how far from there it is now, or was in the frame before where its body is still
+            // to come.
+            float way[3];
+            const float* stood = next.stood;
+            if (((body != nullptr) || (late != nullptr)) &&
+                ((stood[0] != 0.0f) || (stood[1] != 0.0f) || (stood[2] != 0.0f) ||
+                 ((body != nullptr) ? way_from_body(it->second.origin, body->before, body->before_pose, next.stood) :
+                                      way_from_body(it->second.origin, late->origin, late->pose, next.stood))) &&
+                ((body != nullptr) ? way_from_body(origin, body->origin, body->pose, way) :
+                                     way_from_body(it->second.origin, late->origin, late->pose, way))) {
+                float off = 0.0f;
+                for (int c = 0; c < 3; c++) {
+                    off += (way[c] - stood[c]) * (way[c] - stood[c]);
+                }
+                auto model = models_seen.find(id >> MODEL_SHIFT);
+                if ((off >= (JOINTED * JOINTED)) && (model != models_seen.end())) {
+                    model->second.figure = true;
                 }
             }
             // A figure's limb that starts or turns back a swing is drawn partway with its body (the header says why).
-            const bool swung = (body != nullptr) && (trace > FLIP_TRACE) && is_figure(id);
+            const bool swung = ((body != nullptr) || (late != nullptr)) && (trace > FLIP_TRACE) && is_figure(id);
             far = turned_far && !going_on && !swung;
             went_on = turned_far && going_on;
             // A far turn on its way: it moved 5 units or more, to within a quarter of its step of where its step of
