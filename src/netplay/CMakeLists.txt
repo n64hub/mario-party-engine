@@ -8,22 +8,8 @@ project(netplay_core CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_library(netplay_core STATIC
-    digest.cpp
-    game_set.cpp
-    lobby.cpp
-    mailbox.cpp
-    pads.cpp
-    punch.cpp
-    relaunch.cpp
-    room_code.cpp
-    session.cpp
-    sha256.cpp
-    stun.cpp
-    udp.cpp
-    upnp.cpp
-    webrtc.cpp
-)
+include(${CMAKE_CURRENT_LIST_DIR}/sources.cmake)
+add_library(netplay_core STATIC ${MP_NETPLAY_CORE_SOURCES})
 target_include_directories(netplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if (EMSCRIPTEN)
     # A page (webrtc.h): the room's socket is WebRTC, the mailbox XMLHttpRequest, nothing to link. Its one test is a
@@ -78,6 +64,11 @@ add_test(NAME netplay_lobby COMMAND netplay_lobby)
 add_executable(netplay_room_code test/room_code.cpp)
 target_link_libraries(netplay_room_code PRIVATE netplay_core)
 add_test(NAME netplay_room_code COMMAND netplay_room_code)
+
+# Online's pages in a game's own menus: two players' presses, over real rooms on this machine.
+add_executable(netplay_room_pages test/room_pages.cpp)
+target_link_libraries(netplay_room_pages PRIVATE netplay_core)
+add_test(NAME netplay_room_pages COMMAND netplay_room_pages)
 
 # UPnP against a stand-in router on 127.0.0.1 (upnp.h).
 add_executable(netplay_upnp test/upnp.cpp)

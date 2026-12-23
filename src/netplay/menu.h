@@ -26,6 +26,10 @@ namespace recompui {
 class GameOptionsMenu;
 }
 
+namespace netplay {
+class RoomPages;
+}
+
 namespace mp_netplay_menu {
 
 // Adds "Online" to the start menu: nothing when the game hasn't registered for online play, nor unless a tester
@@ -43,6 +47,13 @@ struct RoomCodes {
         join;
 };
 void set_room_codes(RoomCodes codes);
+
+// Online inside the running game, in its own menus: the pages of a room (room_pages.h) with this game's identity, the
+// room codes and the name the start menu's Online uses. A game shows its Online only when game_pages_on(): where the
+// start menu shows one and there are room codes (not in a page, which can't start the game again into a match). When
+// the pages say Started, the game calls mp_netplay::restart_into_match(game_pages().take_match(), why).
+bool game_pages_on();
+netplay::RoomPages& game_pages();
 
 // The match's boxes over the game (engine_native.cpp calls these; any thread).
 void hold(bool waiting);                                       // waiting for a player: a box until it ends
