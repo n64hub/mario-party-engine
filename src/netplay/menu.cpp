@@ -6,6 +6,7 @@
 // drwienerful, GPL-3.0-or-later.
 #include "menu.h"
 
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +34,8 @@
 #include "room_open.h"
 #include "room_pages.h"
 #include "udp.h"
+
+extern std::atomic_bool exited;  // the runtime's: the program is quitting
 
 namespace mp_netplay_menu {
 
@@ -605,6 +608,8 @@ void overlay_tick() {
 }
 
 void overlay_show() {
+    // A program that quits takes its menus down while the game's thread still plays (and waits for the others).
+    if (exited) return;
     Overlay& o = overlay();
     std::lock_guard<std::mutex> v(o.vis);
     if (o.ctx == ContextId::null()) {
@@ -713,7 +718,7 @@ void hold(bool waiting) {
 }
 
 void message(const std::string& title, const std::string& text) {
-    open_info_prompt(title, text, "OK", [] {});
+    if (!exited) open_info_prompt(title, text, "OK", [] {});
 }
 
 void note(const std::string& text) {
