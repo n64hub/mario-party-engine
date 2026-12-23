@@ -61,6 +61,20 @@
 //   (n64hub/mario-party-recomp#380). At 1280x720 with 120 frames a second shown, the frames shown in that game frame
 //   changed the picture by 47.1 and 3.1 on the mean, and since, with the suit's and its head's parts drawn partway too
 //   (below), by 36.9, 25.9 and 26.0.
+//   And slots of other data can look alike and trade places too: Mario Party 3's Ridiculous Relay loads each kind of
+//   enemy of its upper screen as a few models of one part, each at data of its own, and draws the first enemy on the
+//   screen through the first of them, the second through the second. So as the enemy furthest left goes out, each one
+//   after it is drawn through the slot before its own: paired by the slot, a Bullet Bill whose slot had last drawn the
+//   one gone, 0.42 of its distance from the eye away, was put at its new place, so it stood still in the frame between
+//   while all else went halfway, 6 or 7 times a race (n64hub/mario-party-3-recomp#467). So where no slot of its data
+//   had the model its first part goes on from, a slot's parts are drawn as that of one that looks alike, its last walk
+//   having queued as many parts of the same numbers, where that slot left it: it queued nothing for this draw, or, by
+//   the matrix its game says (mp_model_queued_at or mp_model_queued_matrix), its same part elsewhere. A slot leaves its
+//   own so to one that looks alike and goes on from it, and doesn't take it back from one that still goes on with it.
+//   A slot that drew nothing in the frame before may draw a new model beside one just gone (Mario Party 1's puffs of
+//   dust, each some 20 units from the last), so it takes one over only where it lies off that one's way by less than
+//   its step was long: a model of other data in a moving one's place (Mario Party 1's bomb as it changes) does.
+//   Only their matrices are paired, not their vertices, so two that look alike to the walk and not to the eye can't mix.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -68,7 +82,8 @@
 //   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
 //   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
 //   (above), and how a model's part numbers were dealt on along it (below); or mp_model_queued_matrix, which tells only
-//   the deal, for a game whose slots it hasn't been measured to tell (Mario Party 3).
+//   the deal, and which slots that look alike traded places (above), for a game whose slots going with their camera it
+//   hasn't been measured to tell (Mario Party 3).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -844,6 +859,16 @@ namespace {
     bool queueing_drawn = false;
     // The places the queueing going on filled, up to the last one's.
     int32_t queued_end = 0;
+    // The queueing each slot's walk last queued a part in, a camera each.
+    uint32_t slot_queued[CAMERAS][SLOTS];
+    // A part goes into a queue: the first since a part was drawn starts the next queueing.
+    void queueing_on() {
+        if (queueing_drawn) {
+            queueing_drawn = false;
+            queueing++;
+            queued_end = 0;
+        }
+    }
     bool pushed = false;
     bool again_pushed = false;
     // Where the part being drawn starts in the list (mp_model_push's `at`), for boo_writes_depth.
@@ -1913,12 +1938,14 @@ namespace {
     }
 
     // Each walked model a slot's parts were drawn as (the bits of their IDs from MODEL_SHIFT up: its camera, a slot and
-    // a generation): the last frame a slot's parts were, and its data. And each camera's slots: the model the slot's
-    // parts were last drawn as, in which frame, and the slot's data then (the header says how a slot's parts are drawn
-    // as another slot's model).
+    // a generation): the last frame a slot's parts were, its data and the parts its walk
+    // queued. And each camera's slots: the model the slot's parts were last drawn as, in which frame, and the slot's
+    // data then (the header says how a slot's parts are drawn as another slot's model).
     struct Followed {
         int32_t frame;
         gpr data;
+        uint32_t parts;
+        uint32_t parts_sum;
     };
     std::unordered_map<uint32_t, Followed> followed;
     struct Held {
@@ -1972,6 +1999,43 @@ namespace {
             }
         }
         return nearest;
+    }
+
+    // Whether two slots look alike to the walk: their last walks queued as many parts, of the same numbers.
+    bool looks_alike(uint32_t a, uint32_t b) {
+        return (slot_parts[a] != 0) && (slot_parts[a] == slot_parts[b]) && (slot_parts_sum[a] == slot_parts_sum[b]);
+    }
+
+    // Whether a slot's part of the draw going on, not drawn yet, goes on from the model (part_id, with no copy's
+    // number): where its walk queued it, its matrix within COPY_NEAR of the model's way. NOT_QUEUED where its walk
+    // queued nothing for the draw, UNKNOWN where the game doesn't say the matrix.
+    enum GoesOn { NOT_QUEUED, UNKNOWN, ELSEWHERE, GOES_ON };
+    GoesOn queued_goes_on(uint8_t* rdram, uint32_t slot, uint32_t part_id, int32_t frame) {
+        const uint32_t camera = camera_of(part_id);
+        if (slot_queued[camera][slot] != queueing) {
+            return NOT_QUEUED;
+        }
+        constexpr uint32_t PART_BITS = PARTS - 1;
+        GoesOn result = UNKNOWN;
+        for (int32_t place = 0; place < queued_end; place++) {
+            const QueuedAt& at = queued_at[place];
+            const uint32_t id = queued[place];
+            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+                (camera_of(id) != camera) || (((id >> MODEL_SHIFT) & (SLOTS - 1)) != slot) ||
+                (((id ^ part_id) & PART_BITS) != 0)) {
+                continue;
+            }
+            float origin[3];
+            for (int k = 0; k < 3; k++) {
+                origin[k] = element(rdram, at.mtx, 12 + k);
+            }
+            float off = off_its_way(part_id, origin, frame);
+            if ((off >= 0.0f) && (off <= COPY_NEAR)) {
+                return GOES_ON;
+            }
+            result = ELSEWHERE;
+        }
+        return result;
     }
 
     // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
@@ -2073,8 +2137,9 @@ namespace {
     // A walked part's ID as the model its slot's parts are drawn as in this frame, chosen at the slot's first part drawn
     // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
     // copy there and no other slot took that model yet; or else that of another slot of its camera with its data drawn
-    // in the frame before, not taken yet, whose same part it goes on from; or else, where it leapt off its way or its
-    // model was taken, a model neither frame drew; or else the one it had.
+    // in the frame before, not taken yet, whose same part it goes on from; or else that of one that looks alike, whose
+    // slot left it (the header says why); or else, where it leapt off its way or its model was taken, or is another
+    // slot's that goes on with it, a model neither frame drew; or else the one it had.
     uint32_t followed_id(uint8_t* rdram, uint32_t id, const float origin[3], int32_t frame) {
         constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
         constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
@@ -2093,6 +2158,25 @@ namespace {
             auto part_of = [&](uint32_t model) { return (id & ~MODEL_BITS) | (model << MODEL_SHIFT); };
             auto mine = followed.find(own);
             bool own_free = (mine == followed.end()) || (mine->second.frame != frame);
+            // The slot whose parts were drawn as a model in the frame before and aren't drawn yet in this one, or -1.
+            auto holder = [&](uint32_t of) {
+                for (int32_t s = 0; s < SLOTS; s++) {
+                    if ((held[camera][s].frame == frame - 1) && (held[camera][s].model == of)) {
+                        return s;
+                    }
+                }
+                return -1;
+            };
+            if (own_free && (h.frame != frame - 1) && (mine != followed.end()) && (mine->second.frame == frame - 1) &&
+                (mine->second.data != data)) {
+                // Another slot, of other data, was drawn as this one's in the frame before, this one not: it keeps it
+                // where it goes on with it.
+                int32_t s = holder(own);
+                if (s >= 0) {
+                    GoesOn on = queued_goes_on(rdram, (uint32_t)s, part_of(own), frame);
+                    own_free = (on == NOT_QUEUED) || (on == ELSEWHERE);
+                }
+            }
             float own_stride = -1.0f;
             float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
@@ -2103,6 +2187,7 @@ namespace {
                 uint32_t best = 0;
                 float best_off = 0.0f;
                 bool shared = false;
+                bool alike = false;
                 for (const auto& [other, f] : followed) {
                     if ((other == own) || (f.data != data) || (f.frame < frame - 1) ||
                         (camera_of(other << MODEL_SHIFT) != camera)) {
@@ -2115,6 +2200,43 @@ namespace {
                         best = other;
                         best_off = off;
                     }
+                }
+                // Or else the nearest that looks alike, of other data, that its slot left: it isn't drawn in this frame,
+                // or elsewhere. One drawn through no slot in the frame before may be new, and goes on from it only where
+                // it lies off its way by less than its step was long.
+                const bool scrolls_own = scroll_of(id) != nullptr;
+                for (auto it = followed.begin(); (best == 0 || alike) && !scrolls_own && (it != followed.end()); ++it) {
+                    const auto& [other, f] = *it;
+                    if ((other == own) || (f.data == data) || (f.frame != frame - 1) ||
+                        (camera_of(other << MODEL_SHIFT) != camera) || (f.parts != slot_parts[slot]) ||
+                        (f.parts_sum != slot_parts_sum[slot]) || (scroll_of(part_of(other)) != nullptr)) {
+                        continue;
+                    }
+                    float stride = -1.0f;
+                    float off = off_its_way(part_of(other), origin, frame, &stride);
+                    if ((off < 0.0f) || (off > COPY_NEAR) ||
+                        ((h.frame != frame - 1) && (off > std::fmax(stride, 0.0f))) ||
+                        ((best != 0) && ((off > best_off) || ((off == best_off) && (other > best))))) {
+                        continue;
+                    }
+                    int32_t s = holder(other);
+                    GoesOn on = (s < 0) ? NOT_QUEUED : queued_goes_on(rdram, (uint32_t)s, part_of(other), frame);
+                    if ((on == NOT_QUEUED) || (on == ELSEWHERE)) {
+                        best = other;
+                        best_off = off;
+                        alike = true;
+                    }
+                }
+                // And its own is left to a slot that looks alike and goes on from it, off its own way, too.
+                for (int32_t s = 0; (best == 0) && own_free && (own_off > COPY_NEAR) && (s < SLOTS); s++) {
+                    const Held& o = held[camera][s];
+                    if ((s == (int32_t)slot) || (o.frame == frame) || (slot_data[s] == data) ||
+                        !looks_alike((uint32_t)s, slot) ||
+                        (queued_goes_on(rdram, (uint32_t)s, part_of(own), frame) != GOES_ON)) {
+                        continue;
+                    }
+                    const bool drawn = (o.frame == frame - 1) && (o.data == slot_data[s]);
+                    own_free = drawn && (queued_goes_on(rdram, (uint32_t)s, part_of(o.model), frame) == GOES_ON);
                 }
                 if (best != 0) {
                     model = best;
@@ -2136,7 +2258,7 @@ namespace {
                 }
             }
             h = Held{ frame, model, data };
-            followed[model] = Followed{ frame, data };
+            followed[model] = Followed{ frame, data, slot_parts[slot], slot_parts_sum[slot] };
             if (model != natural) {
                 // Its copies counted as its walk queued them (mp_model_queued), under the ID it had.
                 auto walked = copies.find(id);
@@ -2494,11 +2616,7 @@ static void queued_matrix(int32_t place, gpr mtx, bool witness) {
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
-    if (queueing_drawn) {
-        queueing_drawn = false;
-        queueing++;
-        queued_end = 0;
-    }
+    queueing_on();
     queued_at[place] = QueuedAt{ mtx, queueing, witness };
     queued_end = std::max(queued_end, place + 1);
 }
@@ -2508,8 +2626,9 @@ extern "C" void mp_model_queued_at(uint8_t*, int32_t place, gpr mtx) {
     queued_matrix(place, mtx, true);
 }
 
-// The same, for a game whose slots aren't told by it (went_with_queue): only a model's dealt part numbers are
-// (dealt_on). Mario Party 3 says it so.
+// The same, for a game whose slots aren't told to have gone with their camera by it (went_with_queue): only a model's
+// dealt part numbers are (dealt_on), and slots that look alike and traded places (queued_goes_on). Mario Party 3 says
+// it so.
 extern "C" void mp_model_queued_matrix(uint8_t*, int32_t place, gpr mtx) {
     queued_matrix(place, mtx, false);
 }
@@ -2518,6 +2637,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
     if ((place < 0) || (place >= QUEUE)) {
         return;
     }
+    queueing_on();
     queued_model[place] = model;
     queued_rank[place] = NO_RANK;
     if ((walking < 0) && (course_camera >= 0) && (part >= 0) && (part < PARTS)) {
@@ -2556,6 +2676,7 @@ extern "C" void mp_model_queued(uint8_t*, int32_t place, int32_t part, gpr model
         queued[place] = 0;
         return;
     }
+    slot_queued[walking_camera][walking] = queueing;
     queued_rank[place] = part_copies[part];
     part_copies[part]++;
     walk_parts_sum[walking] += ((uint32_t)part + 1u) * 2654435761u;
