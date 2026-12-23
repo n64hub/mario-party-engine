@@ -155,14 +155,15 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   through the first of a few models loaded apart, so as one went out at the left, the next stood still for a frame.
   A model whose parts the game drew in another order is paired by where its parts lie, and one whose part numbers it
   deals on along it (a rope's) by that deal: at each pull, Mario Party 3's Thwomp Pull drew its ropes dashed in the
-  frame between, or with a piece broken off by the outer Thwomps. The deal needs the queued parts' matrices too
-  (`mp_model_queued_at`, or `mp_model_queued_matrix` for a game whose slots don't tell its camera's way), as do the
-  look-alike models trading places. Where a camera slides, or a model jumps, its parts by their own numbers all move
-  alike, often as far as they lie apart, and those keep their numbers, by the same matrices: paired by where they
-  lay, Mario Party 3's hub castle stood still and leapt by turns as the menu slid along it, and Mario Party 2's Toad
-  came apart as he jumped. Nor does a part that moved onto where another still stands take that one's
-  place: the pull's middle Thwomp, lurched onto such a part, was put at its new place while the two beside it went
-  halfway.
+  frame between, or with a piece broken off by the outer Thwomps. A slot whose model was dealt on keeps that model:
+  the ropes start at one knot, and told by its first part alone, a rope went on as its neighbour. The deal needs the
+  queued parts' matrices too (`mp_model_queued_at`, or `mp_model_queued_matrix` for a game whose slots don't tell its
+  camera's way), as do the look-alike models trading places. Where a camera slides, or a model jumps, its parts by
+  their own numbers all move alike, often as far as they lie apart, and those keep their numbers, by the same
+  matrices: paired by where they lay, Mario Party 3's hub castle stood still and leapt by turns as the menu slid along
+  it, and Mario Party 2's Toad came apart as he jumped. Nor does a part that moved onto where another still stands
+  take that one's place: the pull's middle Thwomp, lurched onto such a part, was put at its new place while the two
+  beside it went halfway.
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
