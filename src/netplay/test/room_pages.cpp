@@ -143,7 +143,15 @@ bool meet(Copy& host, Copy& guest) {
     CHECK(guest.pages.page().typing && guest.pages.page().entry == CODE, "pasted: \"%s\"",
           guest.pages.page().entry.c_str());
     guest.pages.entry_done();
-    if (!play(host, &guest, [&] { return host.says("Bob: not ready") && guest.choice("Ready"); })) return false;
+    // The room is another page than the wait for it, so its cursor starts on Ready, not on the Leave Room that was Cancel.
+    uint32_t waiting = 0;
+    if (!play(host, &guest, [&] {
+            if (guest.says("Waiting for the host to answer")) waiting = guest.pages.page().screen;
+            return host.says("Bob: not ready") && guest.choice("Ready");
+        }))
+        return false;
+    CHECK(guest.pages.page().screen != waiting, "the room is the same page as the wait for it");
+    CHECK(guest.pages.page().at == guest.choice("Ready")->id, "the room's cursor isn't on Ready");
     CHECK(guest.joined_with == CODE, "joined with \"%s\"", guest.joined_with.c_str());
     return true;
 }

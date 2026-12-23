@@ -636,7 +636,8 @@ tests it alone: the game starts over n flushes after its boot, k times.
 - closes the room's socket and leaves its router forward up (`PortForward::keep`: it stops renewing it, and nothing
   removes it);
 - starts the program again with `--game <this game>` (the runtime's own switch: the game starts straight away, with no
-  start menu), with the match in its environment as `MPNET_MATCH` (a line of text: the role, the port, the seats, the
+  start menu; the game's `main` must give the runtime its arguments, `cfg.argc` and `cfg.argv`, or the new copy stops at
+  the start menu), with the match in its environment as `MPNET_MATCH` (a line of text: the role, the port, the seats, the
   delay, the room's key, the save, the host's address for a guest, and every player's addresses for the host); on
   Windows it is handed the console's handles and no other;
 - and quits this copy (`ultramodern::quit`).
