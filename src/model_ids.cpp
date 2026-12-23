@@ -4478,12 +4478,25 @@ namespace {
 // and a multiple of three, each triangle three of them in a row from a multiple of three, at least SPARKLE_FEWEST
 // triangles, and else only commands that set modes, colours and lights (the Star's own list loads up to 47 vertices
 // at a time with shared corners, and is left alone).
+//
+// Snowball Summit's falling snow is drawn the same way, 256 flakes in one list, and moved at 30 fps too. That many
+// groups a frame, each with a matrix of its own, would cost more than it needs: the list loads every flake's vertices
+// each frame in the same order, so past SPARKLE_TRIANGLES triangles the whole list is one group with its vertices
+// interpolated by their index, and only the flakes that jumped are left out of it and drawn after it in a second group,
+// at their new corners (their vertices are still loaded in the first, which keeps the others' indices). A flake falls 7
+// to 8 units a frame and turns as it falls (its size grows at most 1.19 times a frame); one that lands shrinks to
+// nothing, and starts again at the top from no size, two or three a frame, which is one that grew.
 namespace {
     constexpr uint32_t SPARKLE_ID_BASE = 0x02000000;
     constexpr int SPARKLE_TRIANGLE_BITS = 6;
     constexpr int32_t SPARKLE_TRIANGLES = 1 << SPARKLE_TRIANGLE_BITS;
     constexpr int32_t SPARKLE_BATCHES = 32;
     constexpr int32_t SPARKLE_FEWEST = 8;
+    // The most triangles a list drawn as one group has (snow), and its groups' IDs, past the sparkles' own: its batch's
+    // place, and whether it is the group of those that jumped.
+    constexpr int32_t SNOW_TRIANGLES = 256;
+    constexpr uint32_t SNOW_ID_BASE = SPARKLE_ID_BASE + 0x1000;
+    static_assert((SPARKLE_BATCHES << SPARKLE_TRIANGLE_BITS) <= 0x1000);
     // How far into the list its end is looked for, in commands.
     constexpr uint32_t SPARKLE_COMMANDS = 1024;
     constexpr float SPARKLE_GROWN = 1.25f;
@@ -4497,6 +4510,7 @@ namespace {
 
     struct Sparkle {
         bool drawn = false;
+        bool jumped = false;
         int32_t frame = 0;
         float corners[9] = {};
     };
@@ -4505,7 +4519,7 @@ namespace {
         bool used = false;
         uint32_t id = 0;
         int32_t frame = 0;
-        Sparkle sparkles[SPARKLE_TRIANGLES];
+        Sparkle sparkles[SNOW_TRIANGLES];
     };
     SparkleBatch sparkle_batches[SPARKLE_BATCHES];
 
@@ -4593,7 +4607,7 @@ namespace {
         }
         uint32_t base = 0x80000000u | segment;
         // The list told and the room it takes: its commands, the sparkles' and the matrix loaded again after them.
-        uint32_t bytes = 8;
+        uint32_t settings = 0, loads = 0;
         int32_t triangles = 0;
         uint32_t count = 0;
         bool ended = false;
@@ -4614,6 +4628,7 @@ namespace {
                     !kseg0(base + (word1 & 0xFFFFFF), count * 16)) {
                     return;
                 }
+                loads++;
                 continue;
             }
             if ((op == 0x05) || (op == 0x06)) {
@@ -4622,16 +4637,20 @@ namespace {
                         return;
                     }
                     triangles++;
-                    bytes += SPARKLE_BYTES;
                 }
                 continue;
             }
             if (!sparkle_setting(word0)) {
                 return;
             }
-            bytes += 8;
+            settings++;
         }
-        if (!ended || (triangles < SPARKLE_FEWEST) || (triangles > SPARKLE_TRIANGLES) ||
+        // Snow's at most: a group (two), its matrix and its pop twice, the settings twice, the loads, and each triangle
+        // or, of one that jumped, its load and triangle.
+        const bool snow = triangles > SPARKLE_TRIANGLES;
+        const uint32_t bytes = 8 + (snow ? 2 * 4 * 8 + 2 * 8 * settings + 8 * loads + 16 * (uint32_t)triangles
+                                         : 8 * settings + SPARKLE_BYTES * (uint32_t)triangles);
+        if (!ended || (triangles < SPARKLE_FEWEST) || (triangles > SNOW_TRIANGLES) ||
             (((int64_t)list + part_list_bytes - ((int64_t)(uint32_t)call + bytes) - TAG_BYTES) < (part_list_bytes / 4))) {
             return;
         }
@@ -4671,51 +4690,89 @@ namespace {
         };
         GfxCommand pop;
         gEXPopMatrixGroup(&pop, MODELVIEW);
-        part.sparkle_first = (uint16_t)sparkle_group_count;
-        int32_t t = 0;
-        uint32_t vertices = 0;
-        count = 0;
-        for (uint32_t c = mesh;; c += 8) {
-            uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
-            uint32_t op = word0 >> 24;
-            if (op == 0xDF) {
-                break;
-            }
-            if (op == 0x01) {
-                count = (word0 >> 12) & 0xFF;
-                vertices = word1;
-                continue;
-            }
-            if ((op != 0x05) && (op != 0x06)) {
-                put(word0, word1);
-                continue;
-            }
-            for (int w = 0; w < ((op == 0x06) ? 2 : 1); w++, t++) {
-                uint32_t first = (uint32_t)sparkle_of(w ? word1 : word0, count) * 3;
-                gpr corner = (gpr)(int32_t)(base + (vertices & 0xFFFFFF) + first * 16);
-                float now[9];
-                for (int k = 0; k < 9; k++) {
-                    now[k] = (float)(int16_t)MEM_H((k / 3) * 16 + (k % 3) * 2, corner);
+        auto open = [&](uint32_t id, bool jumped) {
+            sparkle_group(rdram, part.group, at, id, jumped);
+            sparkle_groups[sparkle_group_count++] = SparkleGroup{ at, id, jumped };
+            at += 16;
+            put(G_MTX_MODELVIEW_LOAD, modelview);
+        };
+        // The list's commands in order: `setting` with each that isn't a load or a triangle, `load` with each load and
+        // `triangle` with each triangle's number, its first vertex's place in segment 1 and its indices.
+        auto walk = [&](auto setting, auto load, auto triangle) {
+            int32_t t = 0;
+            uint32_t vertices = 0, loaded = 0;
+            for (uint32_t c = mesh;; c += 8) {
+                uint32_t word0 = (uint32_t)MEM_W(0, (gpr)(int32_t)c), word1 = (uint32_t)MEM_W(4, (gpr)(int32_t)c);
+                uint32_t op = word0 >> 24;
+                if (op == 0xDF) {
+                    break;
                 }
-                Sparkle& sparkle = batch->sparkles[t];
-                const bool jumped = !sparkle.drawn || (sparkle.frame != push_frame - 1) ||
-                                    sparkle_jumped(sparkle.corners, now);
-                sparkle.drawn = true;
-                sparkle.frame = push_frame;
-                std::memcpy(sparkle.corners, now, sizeof(now));
-                uint32_t id = SPARKLE_ID_BASE | (number << SPARKLE_TRIANGLE_BITS) | (uint32_t)t;
-                sparkle_group(rdram, part.group, at, id, jumped);
-                sparkle_groups[sparkle_group_count++] = SparkleGroup{ at, id, jumped };
-                at += 16;
-                put(G_MTX_MODELVIEW_LOAD, modelview);
-                put(VERTICES_THREE, vertices + first * 16);
-                put(TRIANGLE_FIRST, 0);
+                if (op == 0x01) {
+                    loaded = (word0 >> 12) & 0xFF;
+                    vertices = word1;
+                    load(word0, word1);
+                }
+                else if ((op == 0x05) || (op == 0x06)) {
+                    for (int w = 0; w < ((op == 0x06) ? 2 : 1); w++, t++) {
+                        uint32_t indices = w ? word1 : word0;
+                        triangle(t, vertices + (uint32_t)sparkle_of(indices, loaded) * 3 * 16, indices & 0xFFFFFF);
+                    }
+                }
+                else {
+                    setting(word0, word1);
+                }
+            }
+        };
+        auto nothing = [](uint32_t, uint32_t) {};
+        int32_t jumps = 0;
+        walk(nothing, nothing, [&](int32_t t, uint32_t vertex, uint32_t) {
+            gpr corner = (gpr)(int32_t)(base + (vertex & 0xFFFFFF));
+            float now[9];
+            for (int k = 0; k < 9; k++) {
+                now[k] = (float)(int16_t)MEM_H((k / 3) * 16 + (k % 3) * 2, corner);
+            }
+            Sparkle& sparkle = batch->sparkles[t];
+            sparkle.jumped = !sparkle.drawn || (sparkle.frame != push_frame - 1) || sparkle_jumped(sparkle.corners, now);
+            jumps += sparkle.jumped;
+            sparkle.drawn = true;
+            sparkle.frame = push_frame;
+            std::memcpy(sparkle.corners, now, sizeof(now));
+        });
+        const size_t first_group = sparkle_group_count;
+        part.sparkle_first = (uint16_t)first_group;
+        if (snow) {
+            // All of it where all jumped (its first frame), in the group the next frame's is paired with.
+            const bool all = jumps == triangles;
+            const uint32_t id = SNOW_ID_BASE | (number << 1);
+            open(id, all);
+            walk(put, put, [&](int32_t t, uint32_t, uint32_t indices) {
+                if (all || !batch->sparkles[t].jumped) {
+                    put(0x05000000 | indices, 0);
+                }
+            });
+            put(pop.values.word0, pop.values.word1);
+            if (!all && (jumps > 0)) {
+                open(id | 1, true);
+                walk(put, nothing, [&](int32_t t, uint32_t vertex, uint32_t) {
+                    if (batch->sparkles[t].jumped) {
+                        put(VERTICES_THREE, vertex);
+                        put(TRIANGLE_FIRST, 0);
+                    }
+                });
                 put(pop.values.word0, pop.values.word1);
             }
         }
+        else {
+            walk(put, nothing, [&](int32_t t, uint32_t vertex, uint32_t) {
+                open(SPARKLE_ID_BASE | (number << SPARKLE_TRIANGLE_BITS) | (uint32_t)t, batch->sparkles[t].jumped);
+                put(VERTICES_THREE, vertex);
+                put(TRIANGLE_FIRST, 0);
+                put(pop.values.word0, pop.values.word1);
+            });
+        }
         // Loaded again in the part's own group, for what is drawn after the part before another matrix is loaded.
         put(G_MTX_MODELVIEW_LOAD, modelview);
-        part.sparkles = (uint16_t)t;
+        part.sparkles = (uint16_t)(sparkle_group_count - first_group);
         MEM_W(0, gfx) = (int32_t)(uint32_t)at;
     }
 }
