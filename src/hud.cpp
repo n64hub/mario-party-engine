@@ -701,7 +701,9 @@
 //   Party 3 v0.2.99), and so paired the sprites with their look-alikes again: Mario's Puzzle Party's Lakitus, each
 //   over its own board, were drawn in the frames between partway over the next board, two over one board and none over
 //   the one beside it, and a sky cloud put back in at the left, past the window's edge, slid there from the middle of
-//   the sky where its sprite was a small cloud the game frame before (n64hub/mario-party-3-recomp#414).
+//   the sky where its sprite was a small cloud the game frame before (n64hub/mario-party-3-recomp#414). It goes into
+//   the tiles' mark too (own_mark, as unpair_tile's): since N64Recomp-browser v0.341.0 RT64 pairs rectangles at two
+//   scales whatever texel their tiles start at, and that cloud slid in from the small one's place again.
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor on another row than the last time leapt, and every sprite drawn in that game frame (from the call until
@@ -2243,6 +2245,13 @@ namespace {
         w1 ^= G_EX_TILE_PAIRING((uint32_t)by);
     }
 
+    // The same mark for a sprite paired only with itself (own_sprite), from its pairing (1 to PAIRINGS - 1): the mark's
+    // 5 bits hold 31 besides 0, so two pairings 31 apart are marked alike.
+    constexpr uint32_t OWN_MARKS = (1u << G_EX_TILE_PAIRING_BITS) - 1;
+    uint32_t own_mark(uint32_t pairing) {
+        return (pairing == 0) ? 0 : 1 + ((pairing - 1) % OWN_MARKS);
+    }
+
     // Where a texture image (gDPSetTextureImage's address: a KSEG0 or physical one, or in a segment the same commands
     // set, segments, each 0 where they didn't) lies in RDRAM, as an address MEM_BU reads; 0 for one in a segment not
     // known or past 8 MB.
@@ -3305,11 +3314,14 @@ namespace {
         return (drawn | ((drawn << 1) & 0x7Fu)) & 0xFFu;
     }
 
+    // Below.
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, uint32_t marks);
+
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
-    // rectangles are drawn with has its size moved on by the sprite's pairing (shift_tile_sizes), so RT64 pairs its
-    // rectangles only with its own of the frame before. It keeps its pairing while the box around its rectangles moves
-    // less than its longer side each way between game frames, and takes the next when it moves farther or is drawn for
-    // the first time. See the header.
+    // rectangles are drawn with has its size moved on by the sprite's pairing (shift_tile_sizes) and its mark
+    // (own_mark), so RT64 pairs its rectangles only with its own of the frame before. It keeps its pairing while the box
+    // around its rectangles moves less than its longer side each way between game frames, and takes the next when it
+    // moves farther or is drawn for the first time. See the header.
     void own_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
@@ -3375,20 +3387,22 @@ namespace {
         own.step[0] = step[0];
         own.step[1] = step[1];
         if (jumped) {
-            // The next pairing other than its last one: other sprites jumping meanwhile move own_next on by any number.
-            uint32_t last = own.pairing;
+            // The next pairing not marked as its last one: other sprites jumping meanwhile move own_next on by any
+            // number.
+            uint32_t last = own_mark(own.pairing);
             do {
                 own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
-            } while (own.pairing == last);
+            } while (own_mark(own.pairing) == last);
         }
+        flip_drawn_tiles(rdram, start, end, own_mark(own.pairing));
         shift_tile_sizes(rdram, gfx, start, sampled_tiles(drawn), own.pairing);
     }
 }
 
 namespace {
-    // Turns over a mark (unpair_tile's by) of every tile the texture rectangles (gSPTextureRectangle and its flipped
-    // kin) from start to end are drawn with, in their gDPSetTiles there.
-    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, Unpaired by) {
+    // Turns over marks (bits of the mark unpair_tile sets) of every tile the texture rectangles (gSPTextureRectangle and
+    // its flipped kin) from start to end are drawn with, in their gDPSetTiles there.
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, uint32_t marks) {
         int count = (int)((end - start) / 8);
         uint32_t drawn = 0;
         for (int i = 0; i < count; i++) {
@@ -3405,9 +3419,13 @@ namespace {
             if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
                 continue;
             }
-            unpair_tile(w1, by);
+            w1 ^= G_EX_TILE_PAIRING(marks);
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
         }
+    }
+
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, Unpaired by) {
+        flip_drawn_tiles(rdram, start, end, (uint32_t)by);
     }
 
     // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with is marked
