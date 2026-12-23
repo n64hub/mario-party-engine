@@ -1,0 +1,341 @@
+// Online's pages in a game's own menus (room_pages.h), with no game: a host's and a guest's pages, pressed as players
+// press them, over real rooms (lobby.h) on this machine. The room code's mailbox and punch are stood in for: the code
+// is a made-up one, and joining by it joins the host's port. Checks:
+//   match     host, join by the code from the clipboard, ready, start: both take the match up; the host's code went to
+//             its clipboard; Start does nothing before the guest is ready
+//   entry     a code by controller: every letter turned to, a typo said, erased past the first letter goes back
+//   name      a name by controller is saved and is the one the room shows
+//   settings  ports, delay and save turn both ways round, and the room has them
+//   leave     the guest's Leave asks first; the host closing the room sends the guest home with why
+//   cancel    a room dropped while opening is closed when it comes, and the pages can open another
+//   redraw    a page's version stays while nothing it shows changes
+//
+// Run with no arguments for all of them, or name some. Exit code 0 when all pass.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+
+#include "../room_code.h"
+#include "../room_pages.h"
+
+using namespace netplay;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(cond, ...)                                    \
+    do {                                                    \
+        if (!(cond)) {                                      \
+            std::printf("  FAILED: %s: ", #cond);           \
+            std::printf(__VA_ARGS__);                       \
+            std::printf("\n");                              \
+            failures++;                                     \
+        }                                                   \
+    } while (0)
+
+const std::string CODE = room_code_text(RoomSecret{1, 2, 3, 4, 5, 6, 7});
+
+// The room a code stands for here: the last host's port.
+std::atomic<uint16_t> room_port{0};
+
+struct Copy {
+    std::string name, clipboard;
+    std::string joined_with;
+    std::atomic<int> open_ms{0};  // how long the room takes to open
+    RoomPages pages{setup()};
+
+    explicit Copy(std::string n) : name(std::move(n)) {}
+
+    RoomPagesSetup setup() {
+        RoomPagesSetup s;
+        s.options = [] {
+            LobbyOptions o;
+            GameItem program;
+            program.kind = ItemKind::Program;
+            program.version = "1.0.0";
+            o.set.push_back(program);  // no ROM, as in a real room (identity_before_start)
+            o.key = 42;
+            return o;
+        };
+        s.host = [this](LobbyOptions o) {
+            OpenedRoom r;
+            std::this_thread::sleep_for(std::chrono::milliseconds(open_ms.load()));
+            r.lobby = Lobby::host(0, std::move(o), r.why);
+            if (r.lobby) room_port = r.lobby->view().port;
+            r.code = CODE;
+            return r;
+        };
+        s.join = [this](const std::string& code, LobbyOptions o) {
+            joined_with = code;
+            return join_address("127.0.0.1:" + std::to_string(room_port.load()), std::move(o));
+        };
+        s.name = [this] { return name; };
+        s.save_name = [this](const std::string& n) { name = n; };
+        s.pasted = [this] { return clipboard; };
+        s.copied = [this](const std::string& c) { clipboard = c; };
+        return s;
+    }
+
+    const PageChoice* choice(const std::string& text) const {
+        for (auto& c : pages.page().choices) {
+            if (c.text.rfind(text, 0) == 0) return &c;
+        }
+        return nullptr;
+    }
+    // Presses the choice that starts with `text`.
+    bool press(const std::string& text) {
+        const PageChoice* c = choice(text);
+        if (!c) {
+            std::printf("  FAILED: %s: no \"%s\" on \"%s\"\n", name.c_str(), text.c_str(), pages.page().title.c_str());
+            failures++;
+            return false;
+        }
+        pages.choose(c->id);
+        pages.update();
+        return true;
+    }
+    bool says(const std::string& text) const {
+        for (auto& l : pages.page().lines) {
+            if (l.find(text) != std::string::npos) return true;
+        }
+        return false;
+    }
+    bool titled(const std::string& text) const { return pages.page().title.rfind(text, 0) == 0; }
+};
+
+// Runs both copies' frames until `done`, for up to 5 s.
+bool play(Copy& a, Copy* b, const std::function<bool()>& done) {
+    for (int i = 0; i < 500; i++) {
+        a.pages.update();
+        if (b) b->pages.update();
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::printf("  FAILED: still on:\n");
+    for (Copy* c : {&a, b}) {
+        if (!c) continue;
+        std::printf("    %s: \"%s\"", c->name.c_str(), c->pages.page().title.c_str());
+        for (auto& l : c->pages.page().lines) std::printf(" | %s", l.c_str());
+        for (auto& x : c->pages.page().choices) std::printf(" [%s]", x.text.c_str());
+        std::printf("\n");
+    }
+    failures++;
+    return false;
+}
+
+// A room with both in it, the guest's code pasted.
+bool meet(Copy& host, Copy& guest) {
+    host.pages.open();
+    guest.pages.open();
+    if (!host.press("Host") || !play(host, nullptr, [&] { return host.titled("Room Code"); })) return false;
+    guest.clipboard = "join me: " + CODE;  // not a code alone: not taken
+    guest.press("Join");
+    CHECK(guest.pages.page().entry.size() == 1, "\"%s\" from a chat line", guest.pages.page().entry.c_str());
+    guest.pages.back();
+    guest.pages.update();
+    guest.clipboard = " " + CODE + "\n";
+    guest.press("Join");
+    CHECK(guest.pages.page().typing && guest.pages.page().entry == CODE, "pasted: \"%s\"",
+          guest.pages.page().entry.c_str());
+    guest.pages.entry_done();
+    // The room is another page than the wait for it, so its cursor starts on Ready, not on the Leave Room that was Cancel.
+    uint32_t waiting = 0;
+    if (!play(host, &guest, [&] {
+            if (guest.says("Waiting for the host to answer")) waiting = guest.pages.page().screen;
+            return host.says("Bob: not ready") && guest.choice("Ready");
+        }))
+        return false;
+    CHECK(guest.pages.page().screen != waiting, "the room is the same page as the wait for it");
+    CHECK(guest.pages.page().at == guest.choice("Ready")->id, "the room's cursor isn't on Ready");
+    CHECK(guest.joined_with == CODE, "joined with \"%s\"", guest.joined_with.c_str());
+    return true;
+}
+
+void test_match() {
+    Copy host("Ann"), guest("Bob");
+    if (!meet(host, guest)) return;
+    CHECK(host.titled("Room Code: " + CODE), "\"%s\"", host.pages.page().title.c_str());
+    CHECK(host.clipboard == CODE, "\"%s\"", host.clipboard.c_str());
+    CHECK(!host.choice("Start")->can, "before the guest is ready");
+    host.press("Start");
+    guest.press("Ready");
+    if (!play(host, &guest, [&] { return host.choice("Start")->can && guest.says("Bob (you): ready"); })) return;
+    host.press("Start");
+    if (!play(host, &guest, [&] {
+            return host.pages.update() == RoomPages::State::Started && guest.pages.update() == RoomPages::State::Started;
+        }))
+        return;
+    Lobby::Match a = host.pages.take_match(), b = guest.pages.take_match();
+    CHECK(a.config.role == Role::Host && b.config.role == Role::Join, "roles %d and %d", int(a.config.role),
+          int(b.config.role));
+    CHECK(host.pages.update() == RoomPages::State::Closed, "after take_match");
+}
+
+void test_entry() {
+    Copy host("Ann"), guest("Bob");
+    host.pages.open();
+    host.press("Host");
+    if (!play(host, nullptr, [&] { return host.titled("Room Code"); })) return;
+    guest.pages.open();
+    guest.press("Join");
+    auto enter = [&](const std::string& code) {
+        std::string letters;
+        for (char c : code) {
+            if (c != '-') letters += c;
+        }
+        for (size_t i = 0; i < letters.size(); i++) {
+            for (int n = 0; n < 40 && guest.pages.page().entry.back() != letters[i]; n++) {
+                guest.pages.entry_turn(i % 2 ? 1 : -1);
+                guest.pages.update();
+            }
+            if (i + 1 < letters.size()) guest.pages.entry_next();
+            guest.pages.update();
+        }
+    };
+    std::string typo = CODE;
+    typo.back() = typo.back() == 'A' ? 'B' : 'A';
+    enter(typo);
+    CHECK(guest.pages.page().entry == typo, "\"%s\"", guest.pages.page().entry.c_str());
+    guest.pages.entry_next();  // past the last letter: done
+    guest.pages.update();
+    CHECK(guest.pages.page().typing && guest.says("mistake"), "a typo joined");
+    for (int i = 0; i < 11; i++) guest.pages.entry_erase();
+    guest.pages.update();
+    CHECK(guest.pages.page().entry.size() == 1, "\"%s\"", guest.pages.page().entry.c_str());
+    guest.pages.entry_done();
+    guest.pages.update();
+    CHECK(guest.says("12 letters"), "a short code joined");
+    enter(CODE);
+    guest.pages.entry_next();
+    play(host, &guest, [&] { return host.says("Bob") && guest.choice("Ready"); });
+    guest.pages.back();
+    guest.pages.update();
+    guest.press("Leave Room");
+    guest.press("Join");
+    guest.pages.entry_erase();
+    guest.pages.update();
+    CHECK(guest.choice("Host"), "erasing the only letter isn't back");
+}
+
+void test_name() {
+    Copy host("");
+    host.pages.open();
+    CHECK(host.choice("Name: Player"), "no name yet");
+    host.press("Name");
+    host.pages.entry_turn(1);  // B
+    host.pages.entry_next();   // a
+    host.pages.entry_turn(-1);  // Z
+    host.pages.entry_turn(1);
+    host.pages.entry_next();
+    host.pages.entry_turn(1);
+    host.pages.update();
+    CHECK(host.pages.page().entry == "Bab", "\"%s\"", host.pages.page().entry.c_str());
+    host.pages.entry_done();
+    host.pages.update();
+    CHECK(host.name == "Bab" && host.choice("Name: Bab"), "\"%s\"", host.name.c_str());
+    host.press("Host");
+    play(host, nullptr, [&] { return host.says("Bab (you): host"); });
+}
+
+void test_settings() {
+    Copy host("Ann"), guest("Bob");
+    if (!meet(host, guest)) return;
+    host.press("Settings");
+    auto turn = [&](const std::string& text, int by) {
+        if (const PageChoice* c = host.choice(text)) host.pages.turn(c->id, by);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        host.pages.update();
+    };
+    CHECK(host.choice("Player 1: Ann") && host.choice("Player 2: Bob"), "the ports at first");
+    turn("Player 3", 1);
+    CHECK(host.choice("Player 3: Ann"), "one on from nobody");
+    turn("Player 3", -1);
+    CHECK(host.choice("Player 3: Nobody"), "and back");
+    turn("Player 3", -1);
+    CHECK(host.choice("Player 3: Bob, pad 2"), "the last");
+    turn("Input Delay", -1);
+    CHECK(host.choice("Input Delay: 10"), "below Auto");
+    turn("Input Delay", 1);
+    turn("Input Delay", 1);
+    CHECK(host.choice("Input Delay: 1") && !host.choice("Input Delay: 10"), "past Auto");
+    host.press("Save: Yours");
+    play(host, &guest, [&] { return host.choice("Save: New") != nullptr; });
+    host.press("Remove");
+    host.press("Bob");
+    play(host, &guest, [&] { return guest.choice("Host") && !host.choice("Remove"); });
+    CHECK(!guest.says("Play with friends"), "removed without why");
+}
+
+void test_leave() {
+    Copy host("Ann"), guest("Bob");
+    if (!meet(host, guest)) return;
+    guest.press("Leave Room");
+    CHECK(guest.titled("Leave the room?"), "\"%s\"", guest.pages.page().title.c_str());
+    guest.press("Stay");
+    CHECK(guest.choice("Ready"), "stayed");
+    host.pages.back();
+    host.pages.update();
+    CHECK(host.titled("Close the room?"), "\"%s\"", host.pages.page().title.c_str());
+    host.press("Close Room");
+    CHECK(host.choice("Host"), "closed");
+    play(guest, nullptr, [&] { return guest.choice("Host") != nullptr; });
+    CHECK(!guest.says("Play with friends"), "closed without why");
+    guest.press("Back");
+    CHECK(guest.pages.update() == RoomPages::State::Closed, "Back on the first page");
+}
+
+void test_cancel() {
+    Copy host("Ann");
+    host.open_ms = 300;
+    host.pages.open();
+    room_port = 0;
+    host.press("Host");
+    CHECK(host.says("Opening"), "opening");
+    host.press("Cancel");
+    CHECK(host.choice("Host"), "cancelled");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    host.pages.update();
+    CHECK(host.choice("Host"), "the dropped room came");
+    uint16_t dropped = room_port;
+    CHECK(dropped != 0, "it never opened");
+    UdpSocket s;
+    CHECK(s.open(dropped), "the dropped room holds port %u", unsigned(dropped));
+    host.press("Host");
+    play(host, nullptr, [&] { return host.titled("Room Code"); });
+}
+
+void test_redraw() {
+    Copy host("Ann");
+    host.pages.open();
+    host.press("Host");
+    if (!play(host, nullptr, [&] { return host.titled("Room Code"); })) return;
+    uint32_t v = host.pages.page().version, screen = host.pages.page().screen;
+    for (int i = 0; i < 50; i++) {
+        host.pages.update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(host.pages.page().version == v && host.pages.page().screen == screen, "redrawn with nothing changed");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::pair<const char*, void (*)()> tests[] = {
+        {"match", test_match},   {"entry", test_entry},   {"name", test_name},     {"settings", test_settings},
+        {"leave", test_leave},   {"cancel", test_cancel}, {"redraw", test_redraw},
+    };
+    for (auto& [name, run] : tests) {
+        bool wanted = argc < 2;
+        for (int i = 1; i < argc; i++) wanted = wanted || !std::strcmp(argv[i], name);
+        if (!wanted) continue;
+        int before = failures;
+        run();
+        std::printf("%s: %s\n", name, failures == before ? "passed" : "FAILED");
+    }
+    return failures ? 1 : 0;
+}
