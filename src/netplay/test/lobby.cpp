@@ -222,6 +222,7 @@ void test_match() {
     bool ok[2] = {};
     int frames[2] = {};
     std::vector<uint8_t> snap[2];
+    std::atomic<int> playing{2};  // copies whose own frames aren't over
     auto play = [&](int i, Lobby::Match m) {
         Game g;
         g.id = "lobbytest";
@@ -232,6 +233,7 @@ void test_match() {
         ok[i] = s.connect();
         if (!ok[i]) {
             std::printf("  seat %d: %s\n", i, s.error().c_str());
+            playing--;
             return;
         }
         Inputs local, agreed;
@@ -242,9 +244,9 @@ void test_match() {
             frames[i]++;
         }
         snap[i] = rdram[i];
-        // a copy that stops first must not end the other's last frames: play on a moment
-        auto until = now_ms() + 300;
-        while (now_ms() < until && s.frame(rdram[i].data(), Inputs{}, agreed) == Result::Playing) {
+        // a copy that stops first must not end the other's last frames: play on until it has them
+        playing--;
+        while (playing > 0 && s.frame(rdram[i].data(), Inputs{}, agreed) == Result::Playing) {
         }
         s.leave();
     };
@@ -410,7 +412,8 @@ void test_links() {
     auto c = Lobby::join(std::move(cs), local(fw.local_addr().port), options("Cat"));
     CHECK(wait_for([&] { return host->view().players.size() == 4; }), "Cat in");
     auto seat = [&](const char* name) {
-        const LobbyPlayer* p = player(host->view(), name);
+        auto v = host->view();  // p points into it
+        const LobbyPlayer* p = player(v, name);
         return p ? p->seat : -1;
     };
     int sa = seat("Ann"), sb = seat("Bob"), sc = seat("Cat");
