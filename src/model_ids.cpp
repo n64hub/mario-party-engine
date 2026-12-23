@@ -287,6 +287,8 @@
 // Party 2's, draw their first part last, so what their limbs do against it is known from the frame before, and a limb of
 // theirs goes partway before the body comes; a body that then turned too far holds them all, as below. In Mario Party
 // 1's Hot Bob-omb a thrower's arm turned 94 degrees in a frame, and was drawn at the new pose off a body partway there.
+// Where that swing is the very step that ends their rest, they are known for a figure only as the body comes, the limb
+// already held, and all of the figure is held with it for that one frame.
 // Where one of a figure's limbs turned 135 degrees or more, which has no one way to go, or its body turned more than 75,
 // the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
 // the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
@@ -2620,6 +2622,39 @@ namespace {
         return true;
     }
 
+    // A body drawn after its copy's other parts, its model not known for a figure yet: known for one now where a part
+    // drawn before it moved against it since it came. Whether it is, and one of those is held for turning too far (the
+    // header says why).
+    bool far_limb_drawn(uint32_t id, const float origin[3], const Pose& now, int32_t frame) {
+        auto model = models_seen.find(id >> MODEL_SHIFT);
+        if ((placed_frame != frame) || (model == models_seen.end()) || (now.sign == 0)) {
+            return false;
+        }
+        bool figure = false;
+        bool held = false;
+        for (size_t i = 0; i < placed_count; i++) {
+            const Placed& part = placed[i];
+            auto it = ((part.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) ? seen.find(part.id) : seen.end();
+            if ((part.id == id) || part.course || (it == seen.end()) || (it->second.frame != frame)) {
+                continue;
+            }
+            held = held || (part.own && it->second.turned_over);
+            const float* stood = it->second.stood;
+            float way[3];
+            if (((stood[0] == 0.0f) && (stood[1] == 0.0f) && (stood[2] == 0.0f)) ||
+                !way_from_body(it->second.origin, origin, now, way)) {
+                continue;
+            }
+            float off = 0.0f;
+            for (int c = 0; c < 3; c++) {
+                off += (way[c] - stood[c]) * (way[c] - stood[c]);
+            }
+            figure = figure || (off >= (JOINTED * JOINTED));
+        }
+        model->second.figure = model->second.figure || figure;
+        return figure && held;
+    }
+
     // Whether another model's part, drawn in the frame, turned 10 degrees or more against a part's body, where the part
     // has one (the header says why).
     bool turned_against(uint32_t other, uint32_t id, int32_t frame) {
@@ -3745,7 +3780,16 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // A figure's body turned too far holds all of the figure, and so does a limb that didn't in the frame before too
     // (the header says why).
     const bool body = ((id >> COPY_SHIFT) << COPY_SHIFT) == id;
+    const bool far_limb = body && paired && !is_course(id) && !is_figure(id) && far_limb_drawn(id, origin, now, frame);
     here.whole = here.own && paired && seen[id].turned_over && (body || !turned_over_before) && is_figure(id);
+    // A body drawn after a limb that turned too far, its model known for a figure only now, holds all of it (the header
+    // says why).
+    if (far_limb && !here.own) {
+        here.own = true;
+        here.spreads = true;
+        here.whole = true;
+        keep = false;
+    }
     here.went_on = went_on && keep;
     here.spun = spun && keep;
     const float* spin = seen[id].spin;
