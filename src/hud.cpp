@@ -410,7 +410,10 @@
 //   one player in a game frame was paired with one dying at another player across the arena, so in the frames between
 //   it was drawn sliding over the bare rock between them, a brown streak there and gone again. A sprite drawn at least
 //   16 pixels from where it was drawn last (a pool's sprite put at another player) takes a new ID, and is drawn where
-//   the game puts it. Each one adds 4 commands to the game's display list, and a hidden one none.
+//   the game puts it. One that moved less is always drawn partway in the frames between: left to RT64's own rule
+//   (G_EX_COMPONENT_AUTO), a sprite setting off from rest by 5 pixels or more is drawn at its new place at once, and
+//   Mario Party 3's Copy and Erase stars on Select a File were ahead of their panel, whose rectangles went partway, for
+//   a frame as it slid out. Each one adds 4 commands to the game's display list, and a hidden one none.
 // - recomp_hud_widest, from the engine's patches/board_back.c, the widest the picture is drawn. In a 4:3 picture (a
 //   board's opening scene's map is no wider than 4:3, with black at the window's sides) the panels stay where the game
 //   puts them, inside 4:3 with the scene, rather than out over the black. In a picture drawn no wider than an aspect
@@ -4291,10 +4294,12 @@ static void turned_start(uint8_t* rdram, gpr gfx, float x, float y, int32_t rect
     uint32_t id = TURNED_ID_BASE | (last.generation << TURNED_ADDRESS_BITS) | address;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
-    gEXMatrixGroup(&commands[1], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, TURNED_MODELVIEW, G_EX_COMPONENT_AUTO,
-                   G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO,
-                   G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_AUTO, G_EX_EDIT_NONE, G_EX_ASPECT_AUTO,
-                   G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
+    // Its position always interpolated: a jump has a new ID already, and RT64's own rule for one takes setting off from
+    // rest for a jump.
+    gEXMatrixGroup(&commands[1], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, TURNED_MODELVIEW,
+                   G_EX_COMPONENT_INTERPOLATE, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO, G_EX_COMPONENT_AUTO,
+                   G_EX_COMPONENT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_AUTO, G_EX_EDIT_NONE,
+                   G_EX_ASPECT_AUTO, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO);
     open_emit(rdram, gfx, commands, 3);
 }
 
