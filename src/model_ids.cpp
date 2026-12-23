@@ -267,8 +267,10 @@
 // 16 parts turned 75 to 134 degrees, arms and legs, and were drawn at the new pose on a body drawn partway. So a limb
 // of a figure is drawn partway with its body, wherever its swing came from, under 135 degrees as the camera sees it; its
 // swing then counts as its turn, for the next frame to go on with. A figure is a model that moved a part against its
-// body since it came: the part's direction from the body's origin, as the body sees it, changed by about 3 degrees or
-// more in a frame. A propeller or a wheel, whose parts turn where they are, is none, and keeps to the rule above.
+// body since it came: the part's direction from the body's origin, as the body sees it, came to be about 3 degrees or
+// more from where it first stood. From there, not from the frame before: a player at rest breathes, a tenth of that a
+// frame, and has to be known for a figure by the step that ends the rest, at its first limb. A propeller or a wheel,
+// whose parts turn where they are, is none, and keeps to the rule above.
 // Where one of a figure's limbs turned 135 degrees or more, which has no one way to go, or its body turned more than 75,
 // the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
 // the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
@@ -941,6 +943,9 @@ namespace {
         float limb_spin[3];
         // Whether it turned too far since the frame before to be interpolated.
         bool turned_over;
+        // The way to it from its body's origin as the body sees it, a unit long, where it was first drawn after its body
+        // in two frames in a row, or 0.
+        float stood[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -965,8 +970,8 @@ namespace {
     constexpr float FLAT_SPAN = 1e-6f;
     std::unordered_map<uint32_t, Seen> seen;
     int32_t seen_frame = 0;
-    // How far a part's direction from its body's origin changes in a frame, as the body sees it, at least, for its model
-    // to be a figure (the header says why): about 3 degrees.
+    // How far a part's direction from its body's origin comes to be from where it first stood, as the body sees it, at
+    // least, for its model to be a figure (the header says why): about 3 degrees.
     constexpr float JOINTED = 0.05f;
     // Each model's last frame drawn in (its ID's bits from MODEL_SHIFT up), whether it was drawn in the frame before
     // that one, and whether it is a figure: a part of it moved against its body since it came.
@@ -2374,35 +2379,26 @@ namespace {
         return (turn_between(it->second.before_pose, it->second.pose, axis) >= TURN_TRACE) ? &it->second : nullptr;
     }
 
-    // Whether a part moved against its body since the frame before: its direction from the body's origin changed, as the
-    // body sees it.
-    bool moved_against(const float before[3], const float now[3], const Seen& body) {
-        float was[3];
-        float is[3];
-        float was_length = 0.0f;
-        float is_length = 0.0f;
+    // The way to a part from its body's origin as the body sees it, a unit long. None within a unit of it, where the way
+    // is the matrix's rounding.
+    bool way_from_body(const float origin[3], const float body_origin[3], const Pose& body, float way[3]) {
+        float length = 0.0f;
         for (int r = 0; r < 3; r++) {
-            was[r] = 0.0f;
-            is[r] = 0.0f;
+            way[r] = 0.0f;
             for (int c = 0; c < 3; c++) {
-                was[r] += (before[c] - body.before[c]) * body.before_pose.axes[r][c];
-                is[r] += (now[c] - body.origin[c]) * body.pose.axes[r][c];
+                way[r] += (origin[c] - body_origin[c]) * body.axes[r][c];
             }
-            was_length += was[r] * was[r];
-            is_length += is[r] * is[r];
+            length += way[r] * way[r];
         }
-        was_length = std::sqrt(was_length);
-        is_length = std::sqrt(is_length);
-        // Within a unit of the body's origin, its direction from there is the matrix's rounding.
-        if (std::fmin(was_length, is_length) < 1.0f) {
+        length = std::sqrt(length);
+        if (!(length >= 1.0f)) {
+            way[0] = way[1] = way[2] = 0.0f;
             return false;
         }
-        float d = 0.0f;
-        for (int c = 0; c < 3; c++) {
-            float change = (is[c] / is_length) - (was[c] / was_length);
-            d += change * change;
+        for (int r = 0; r < 3; r++) {
+            way[r] /= length;
         }
-        return d >= (JOINTED * JOINTED);
+        return true;
     }
 
     // Whether another model's part, drawn in the frame, turned 10 degrees or more against a part's body, where the part
@@ -2459,6 +2455,7 @@ namespace {
             }
         }
         if (paired) {
+            std::memcpy(next.stood, it->second.stood, sizeof(next.stood));
             float d = 0.0f;
             for (int c = 0; c < 3; c++) {
                 d += (origin[c] - it->second.origin[c]) * (origin[c] - it->second.origin[c]);
@@ -2573,9 +2570,18 @@ namespace {
                            ((trace > FLIP_TRACE) && (limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
                             ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
                               limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
-                if (moved_against(it->second.origin, origin, *body)) {
+                // Where it first stood, and how far from there it is now.
+                float way[3];
+                const float* stood = next.stood;
+                if (((stood[0] != 0.0f) || (stood[1] != 0.0f) || (stood[2] != 0.0f) ||
+                     way_from_body(it->second.origin, body->before, body->before_pose, next.stood)) &&
+                    way_from_body(origin, body->origin, body->pose, way)) {
+                    float off = 0.0f;
+                    for (int c = 0; c < 3; c++) {
+                        off += (way[c] - stood[c]) * (way[c] - stood[c]);
+                    }
                     auto model = models_seen.find(id >> MODEL_SHIFT);
-                    if (model != models_seen.end()) {
+                    if ((off >= (JOINTED * JOINTED)) && (model != models_seen.end())) {
                         model->second.figure = true;
                     }
                 }
