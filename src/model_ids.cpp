@@ -380,6 +380,15 @@
 // the middle too, 62 units from the player's nearest part (17 for the nearest of the scenery's): drawn at its own matrix
 // with the player, the whole train stood still for a frame between and then stepped, twice a round at 120 frames a
 // second (n64hub/mario-party-2-recomp#206).
+// And a place is never more than a fiftieth of the height the camera sees there (PLACE_OF_VIEW), where the game tells
+// its lens (mp_model_lens, or mp_model_camera's projection): a hundredth of the distance is 1.9% of the height a 30
+// degree lens sees and 19% of what a board's sees, which looks from 9,300 units away through 3 degrees. A character
+// there is 20 units tall and four of them stand within 40, and a hundredth was 93. As the ? blocks paid coins, each
+// coin, turned 100 to 170 degrees from its first pose in its second frame, and the arms of the player under it, back
+// 139 degrees as their animation started again, drew all four players, their blocks and Baby Bowser at their own
+// matrices with them: 61 parts of 116, two frames of every six. The coin is 17.7 units from its block, 3.6% of the
+// height seen, so it is now held alone, and the player's own figure as a figure is. Mario Party 3's own boards draw
+// theirs through 15 degrees from 1,950 units and did the same. A lens of 28 degrees or more is as it was.
 //
 // Nor is any part where its camera cut to another shot. A part's matrix holds the camera's view (the engine multiplies
 // it in as it walks the model), so a part interpolated across a cut was drawn with the camera partway from one shot to
@@ -1306,6 +1315,18 @@ namespace {
     // The place of a model new in a frame, for the parts it draws at their own matrix with it: a thousandth of their
     // distance from the eye (the header says why).
     constexpr float NEW_PLACE = 0.001f;
+
+    // The half height of what each camera sees at a distance of 1 (the tangent of half its field of view's height), 0
+    // where the game hasn't told it (mp_model_lens, mp_model_camera).
+    float lens[CAMERAS];
+    // The most of what a camera sees, of its height, that is one place for the parts held together (the header says why).
+    constexpr float PLACE_OF_VIEW = 0.02f;
+
+    // The share of the distance from the eye that is one place for the parts a camera draws at their own matrix together.
+    float held_share(uint32_t camera) {
+        const float seen_height = (camera < (uint32_t)CAMERAS) ? 2.0f * lens[camera] : 0.0f;
+        return (seen_height > 0.0f) ? std::fmin(0.01f, seen_height * PLACE_OF_VIEW) : 0.01f;
+    }
 
     // Each camera's view when it was last set up (its eye in the world, the way it faces and how far the eye moved, in
     // its near plane's distances, and how far it moved in the world since the setup before, infinitely far where that
@@ -2907,6 +2928,10 @@ extern "C" void mp_model_camera(uint8_t* rdram, recomp_context* ctx) {
     }
     cut[camera] = camera_cut(rdram, ctx->r5, ctx->r6, views[camera]);
     read_world(rdram, ctx->r5, views[camera]);
+    // A perspective's m11 is one over the lens, and m23 what sets w from z.
+    const float m11 = element(rdram, ctx->r6, 5);
+    const float m23 = element(rdram, ctx->r6, 11);
+    lens[camera] = ((m11 != 0.0f) && std::isfinite(m23 / m11)) ? std::fabs(m23 / m11) : 0.0f;
     views[camera].setups++;
     drawing_camera = camera;
 }
@@ -2929,6 +2954,16 @@ extern "C" void mp_model_camera_backdrop(uint8_t* rdram, recomp_context* ctx) {
         views[camera].moved = INFINITY;
     }
     _return(ctx, (int32_t)cut[camera]);
+}
+
+// The field of view's height a camera's models are drawn with, in degrees, as the game keeps it (a float's word), from a
+// game that doesn't call mp_model_camera.
+extern "C" void mp_model_lens(int32_t camera, int32_t fovy) {
+    float degrees;
+    std::memcpy(&degrees, &fovy, sizeof(degrees));
+    if ((camera >= 0) && (camera < CAMERAS)) {
+        lens[camera] = ((degrees > 0.0f) && (degrees < 180.0f)) ? std::tan(degrees * 0.5f / 57.29578f) : 0.0f;
+    }
 }
 
 extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) {
@@ -3840,13 +3875,14 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.jumped = LEAPT;
         }
     }
+    const float held_place = held_share(camera);
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part that turned 10
     // degrees or more too, is drawn at its own matrix after all (the header says why), and so are the parts at its
     // place, below. A figure's part and what it holds go on together.
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
         if (other.course || (camera_of(other.id) != camera) || ((other.id >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
-            !same_place(other.origin, here.origin) || is_figure(id) || is_figure(other.id)) {
+            !same_place(other.origin, here.origin, held_place) || is_figure(id) || is_figure(other.id)) {
             continue;
         }
         if (here.went_on && other.turns && !here.own && turned_against(other.id, id, frame)) {
@@ -3868,7 +3904,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         }
         const Placed& by = here.own ? here : other;
         const bool one_figure = by.whole && ((other.id >> COPY_SHIFT) == (id >> COPY_SHIFT));
-        if (!by.spreads || (!one_figure && !same_place(other.origin, here.origin, by.fresh ? NEW_PLACE : 0.01f))) {
+        if (!by.spreads || (!one_figure && !same_place(other.origin, here.origin, by.fresh ? std::fmin(NEW_PLACE, held_place) : held_place))) {
             continue;
         }
         if (here.own) {
