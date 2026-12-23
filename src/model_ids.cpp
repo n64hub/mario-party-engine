@@ -267,6 +267,9 @@
 // the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
 // the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
 // too spins, and holds only what is at its place.
+// Nor does a figure's limb that goes on with its turn make one thing with another model's part at its place, put
+// somewhere else: that is what its hand holds, and turns with it. In Mario Party 3's Swing 'n' Swipe the hand and the
+// club in it turn 77 to 101 degrees in 3 frames of a swing, and were drawn at the new pose off an arm drawn partway.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -3526,11 +3529,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     }
     // A part turned more than 75 degrees, going on with its turn, at the place of another model's part that turned 10
     // degrees or more too, is drawn at its own matrix after all (the header says why), and so are the parts at its
-    // place, below.
+    // place, below. A figure's part and what it holds go on together.
     for (size_t i = 0; i < others; i++) {
         Placed& other = placed[i];
         if (other.course || (camera_of(other.id) != camera) || ((other.id >> MODEL_SHIFT) == (id >> MODEL_SHIFT)) ||
-            !same_place(other.origin, here.origin)) {
+            !same_place(other.origin, here.origin) || is_figure(id) || is_figure(other.id)) {
             continue;
         }
         if (here.went_on && other.turns && !here.own && turned_against(other.id, id, frame)) {
