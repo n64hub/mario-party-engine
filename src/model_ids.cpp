@@ -256,6 +256,17 @@
 // degrees or more against that body. A die and the setup's stars are models of one part, with no body. How far it turned
 // is told by the camera's view still: told against his body too, a body that turned 73 degrees was moved partway with
 // his arms, his legs drawn at the new pose.
+// A limb that starts a swing that far, or turns one back, doesn't go on with anything, and held for the frame between it
+// left the figure in two poses: as the four players of Mario Party 3's board set off at Fast, 2 to 9 of a player's 13 to
+// 16 parts turned 75 to 134 degrees, arms and legs, and were drawn at the new pose on a body drawn partway. So a limb
+// of a figure is drawn partway with its body, wherever its swing came from, under 135 degrees as the camera sees it; its
+// swing then counts as its turn, for the next frame to go on with. A figure is a model that moved a part against its
+// body since it came: the part's direction from the body's origin, as the body sees it, changed by about 3 degrees or
+// more in a frame. A propeller or a wheel, whose parts turn where they are, is none, and keeps to the rule above.
+// Where one of a figure's limbs turned 135 degrees or more, which has no one way to go, or its body turned more than 75,
+// the whole figure is drawn at the new pose, every part of it, wherever it stands: near the eye its far limbs are past
+// the hundredth of their distance that draws one with another (below). But a limb that turned so in the frame before
+// too spins, and holds only what is at its place.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -2396,12 +2407,12 @@ namespace {
 
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
-    // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
-    // eye or more since the frame before, back to its place of the frame before that, or it passed the eye (the header
-    // says how). Whether it turned at all since the frame before goes in turned, whether it turned more than 75
-    // degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before in moved,
-    // whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its way, which
-    // is interpolated with its turn at its own (the header says how), in spun.
+    // with its turn of the frame before or swings a figure's limb (the header says how), or it blinked: it moved a tenth of
+    // its distance from the eye or more since the frame before, back to its place of the frame before that, or it passed
+    // the eye (the header says how). Whether it turned at all since the frame before goes in turned, whether it turned
+    // more than 75 degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before
+    // in moved, whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its
+    // way, which is interpolated with its turn at its own (the header says how), in spun.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
                       bool& went_on, bool& moved, uint8_t& jumped, bool& spun) {
@@ -2571,7 +2582,7 @@ namespace {
                 }
                 spun = std::isfinite(off) && (off <= (ALONG * ALONG * step));
             }
-            next.turned_over = far && !spun;
+            next.turned_over = far && !spun && (it->second.pose.sign == now.sign);
             if (!far && (limb_length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
                 for (int c = 0; c < 3; c++) {
                     next.limb_spin[c] = limb_axis[c] / limb_length;

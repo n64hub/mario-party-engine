@@ -115,7 +115,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   not a turn, and with it every part at its place, so what the game draws as one thing in two models stays in one
   piece (Mario Party 3's party setup: its spinning star, and the BONUS dial it swaps in for the star's back). A limb's
   turn is told against its body too, so a player who sets off round a bend is still moved partway: the bend turns his
-  body, his swinging leg and his shadow in one frame (Wario on Mario Party 1's Wario's Battle Canyon). Where
+  body, his swinging leg and his shadow in one frame (Wario on Mario Party 1's Wario's Battle Canyon). A figure's arm
+  or leg that starts a swing that far, or turns one back, is moved partway with its body, and where it can't be (a half
+  turn), the whole figure is drawn at its new pose, so no frame shows it in two poses (the players setting off on Mario
+  Party 3's board at Fast). Where
   most of a camera's parts turned in a frame, the camera turned, and every part of it is moved partway in the frames
   between, not put at its new place where it moved far after resting, as RT64 otherwise does: the camera's view is in
   each part's matrix, so as a camera turned from rest the far parts jumped and the near ones didn't (Mario Party 1's
