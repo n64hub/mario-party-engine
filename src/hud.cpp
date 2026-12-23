@@ -2009,8 +2009,12 @@ namespace {
     };
 
     // The most commands a sprite is drawn with that join_strips looks at: a frame of 320 by 240 a few rows at a time
-    // is a few hundred.
-    constexpr int SPRITE_COMMANDS = 2048;
+    // is a few hundred, and Mario Party 3's Ridiculous Relay draws a scenery sprite in 160 to 175 strips of 12, around
+    // 2048. It was 2048: as a column scrolled in the sprite went past it, was left as the game drew it, its tiles not
+    // turned (unpair_rescaled) as they had been since they last were, and RT64 paired none of its strips with the frame
+    // before's; as one scrolled off it came back under it, and again none, so the scenery stood still in the frame
+    // between each time (n64hub/mario-party-trinity-recomp#334).
+    constexpr int SPRITE_COMMANDS = 8192;
     // One texel in s10.5, a texture rectangle's coordinates' format.
     constexpr int32_t TEXEL = 32;
     // One texel a pixel in s5.10, a texture rectangle's steps' format.
