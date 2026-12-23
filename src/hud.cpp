@@ -716,8 +716,8 @@
 //   both halfway between the rows (at the wrap, halfway up the list over the middle name), the name's text sliding
 //   over the row beside it or gone from its green bar. Unpaired at each step, the hand and the highlight move a row at
 //   a time as on the console, and the names stay put. A step of a row glided before (Mario Party Trinity's v0.1.41 at
-//   120 Hz showed the text slid and gone); the first call with a key only records its row. mp_hud_reset forgets every
-//   list's.
+//   120 Hz showed the text slid and gone); the first call with a key only records its row. Its Bowser Event's list is
+//   a copy of the roulette with code of its own, so it needs a hook of its own. mp_hud_reset forgets every list's.
 // - mp_hud_loaded_start and mp_hud_loaded_end, from a game's hooks at the start and the return of a function that
 //   draws a picture in strips in its own code, with the address of the display list's pointer it draws through (at
 //   the start): every tile in the span sized (SetTileSize) past the texels the LoadTile before it loaded, in the same
