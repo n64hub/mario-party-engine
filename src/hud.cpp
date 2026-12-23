@@ -140,12 +140,11 @@
 //   with the next step's laid whole as these are. Where a join's rows are blended rather than opaque they are drawn
 //   twice in that game frame, a line each side of the join.
 //   A sprite whose strips lie otherwise than the last time it was drawn (as many that draw, each from the same texel,
-//   the same joins) is unpaired from the frame before: its tiles take a mask of 10 and the clamp bit on an axis they
-//   have no mask for (unpair_tile, which samples the same) until they lie otherwise again, as a scene's do
-//   (mp_hud_rescaled_start below), so RT64 pairs none of its strips with that frame's and it is drawn where the game
-//   puts it. They took the other palette (a mirror bit they don't read for 4-bit colour indices) until
-//   N64Recomp-browser v0.333.0, whose RT64 pairs by neither, and Honeycomb Havoc's lines (below) came back
-//   (n64hub/mario-party-2-recomp#352). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
+//   the same joins) is unpaired from the frame before: its tiles take a mark RT64 pairs by and samples nothing by
+//   (unpair_tile) until they lie otherwise again, as a scene's do (mp_hud_rescaled_start below), so RT64 pairs none of
+//   its strips with that frame's and it is drawn where the game puts it. They took the other palette (a mirror bit they
+//   don't read for 4-bit colour indices) until N64Recomp-browser v0.333.0, whose RT64 pairs by neither, and Honeycomb
+//   Havoc's lines (below) came back (n64hub/mario-party-2-recomp#352). Before RT64 paired a rect at another scale, every sprite in strips was unpaired at a
 //   new scale, and so stepped at the game's rate as it grew or shrank: some of its strips had paired and others not,
 //   and Mario Party 3's speech bubble as it grows open in Chance Time (4-bit colour indices in 5 strips), its title
 //   logo as it bounces after it lands, and a board's title card as it grows in (Chilly Waters' picture in its frame,
@@ -271,13 +270,13 @@
 //   the screen right of the one shown (the game draws a picture parked at x 320 from there on, and drops one wholly past
 //   the left edge), and the page paged to slides in from the left: their sprites reached into the window's sides over
 //   the other page's tint, the board names of Standings at the window's right over Item List, and the coin and the end
-//   of an item's name ("ot" of Talking Parrot) at its left over Standings. A tint's tiles have their addressing for s
-//   turned (turn_axis) every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame
+//   of an item's name ("ot" of Talking Parrot) at its left over Standings. A tint's tiles are
+//   marked (unpair_tile) every other game frame, all tints in step, so RT64 pairs none of its rectangles with the frame
 //   before's:
 //   all of one colour, every strip of every tint has the same texels, and RT64 paired strips of the sliding pages'
 //   tints with others and drew them, between the game's frames, from moved texture coordinates past what they load,
 //   strips missing as wide as a page slides in a frame. So the window's other sprites step with its tints in a game
-//   frame any of them moved in (unpair_stepped, their tiles turned as a leapt sprite's are, in every other such
+//   frame any of them moved in (unpair_stepped, their tiles marked as a leapt sprite's are, in every other such
 //   frame), and pair as before while they hold still. The page's text, drawn on the rows of its tints, stepped with
 //   them already (RT64 takes a rect moved along its row onto most of the place of one at its scale left unpaired for
 //   another picture come there), and so did a glove level with one of those rows, while the gloves between rows glided:
@@ -617,10 +616,8 @@
 //   With Me, its vines, leaves and the checkered band between its halves, zooming in on the winner) has some of its
 //   rectangles paired and some not as it grows, so in the frames between the game's some were drawn between the two
 //   sizes and the rest at the new one: the band broke into pieces with a step between them, and a dark line ran down
-//   from the goal ledge. Every tile a rectangle in the span is drawn with that has no mask (wrap 0) for s (or t) is
-//   given a mask of 10 and the clamp bit for it, game frame by game frame of a new scale (unpair_tile): the console
-//   clamps such a tile to its size either way, so the picture is the same, and RT64 pairs a rectangle only with one of
-//   the same masks. A tile with masks on both its axes is left as it is. The scene steps at the game's frame rate
+//   from the goal ledge. Every tile a rectangle in the span is drawn with is marked or not, the other at each game frame of a
+//   new scale (unpair_tile), and RT64 pairs a rectangle only with one marked alike. The scene steps at the game's frame rate
 //   while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since drawn its zoom
 //   uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it. This flipped the tile's mirror bit
 //   until N64Recomp-browser v0.333.0, whose RT64 pairs rectangles whatever a mirror bit without a mask says: Mario
@@ -628,7 +625,7 @@
 //   a step across its walls and a dark band along the screen's bottom in the frames between
 //   (n64hub/mario-party-3-recomp#412). A zoomed picture drawn from the same start (mp_hud_zoomed_picture_end, from the
 //   same hook after this) has its strips' own unpairing (unpair_rescaled) leave its tiles as they are in a frame this
-//   turned them in: turned again there, they were turned back, and Toadstool Titan zoomed to a wide window's sides had
+//   unpaired them in. When both turned the same bits, one turned them back, and Toadstool Titan zoomed to a wide window's sides had
 //   a black line down the left and along the top in the frames between, where its edge strips were drawn at the new
 //   size and the rest between the two.
 // - mp_hud_uncut_start and mp_hud_uncut_end, from a game's hooks at the start and the return of a function that draws
@@ -660,7 +657,7 @@
 //   tile has the texel size the texels were loaded in. The start sends a gEXEnable before the scene.
 // - mp_hud_uncut_split, from the same hook as mp_hud_uncut_start, with its key and the first row of a split screen's
 //   lower piece, for a scene that draws both pieces: each rectangle whose top is on that row or under it is drawn with
-//   its tile unpaired (unpair_tile, which draws the same; until N64Recomp-browser v0.333.0 its mirror bit), so RT64
+//   its tile unpaired (unpair_tile, which draws the same; until N64Recomp-browser v0.333.0 its mirror bit was turned), so RT64
 //   pairs the rectangles of each piece only with that piece's. The game's last setting of the tile, unpaired, goes before
 //   the first of them, and its own is put back before the next rectangle of the upper piece and at the scene's end; to
 //   make room the scene's syncs are dropped, and one that would still not fit is left as it was. RT64 pairs look-alikes
@@ -707,11 +704,11 @@
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor on another row than the last time leapt, and every sprite drawn in that game frame (from the call until
-//   a sprite is drawn a second time) is unpaired from the frame before, its tiles turned on both axes (turn_axis, so a
-//   tint's turn of s never cancels it), so RT64 draws each where the game put it. In the game frames after, while the
-//   calls go on, they stay as they are, turned or not, and the next leap turns them back: a cursor that steps in
-//   back-to-back game frames, each of them turned, would have the two paired again. A game frame with no call draws
-//   them unturned, and calls with no sprite drawn between are one game frame's. Mario Party 3's minigame roulette
+//   a sprite is drawn a second time) is unpaired from the frame before, its tiles marked (unpair_tile, with a bit
+//   of its own, so a tint's never cancels it), so RT64 draws each where the game put it. In the game frames after, while the
+//   calls go on, they stay as they are, marked or not, and the next leap turns them back: a cursor that steps in
+//   back-to-back game frames, each of them marked, would have the two paired again. A game frame with no call draws
+//   them unmarked, and calls with no sprite drawn between are one game frame's. Mario Party 3's minigame roulette
 //   steps its hand and green highlight down its list of names a row (20 lines) at a time and wraps from the last name
 //   to the first, the highlighted name's window drawn unlike the others (green, in front): RT64 paired the hand with
 //   itself and the highlighted window with the one highlighted the frame before, so in the frames between it drew
@@ -1094,9 +1091,9 @@ namespace {
     int32_t own_lead[2] = {};
     bool own_led = false;
     // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether the sprites
-    // drawn now have their tiles turned, those drawn since (the first drawn a second time ends the game frame), and
+    // drawn now have their tiles marked, those drawn since (the first drawn a second time ends the game frame), and
     // whether the sprite being drawn is one, for mp_hud_sprite_end. And whether this game frame's leapt sprites are
-    // turned, whether the frame before's were, whether a cursor leapt in this one, and whether a sprite was drawn since
+    // marked, whether the frame before's were, and whether a sprite was drawn since
     // the last call (the next call is the next game frame's).
     std::unordered_map<gpr, int32_t> cursor_rows;
     bool leap_unpairing = false;
@@ -1104,7 +1101,6 @@ namespace {
     bool sprite_leapt = false;
     bool leap_flipped = false;
     bool leap_was = false;
-    bool leap_turned = false;
     bool leap_drawn = true;
     // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
     // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
@@ -1182,7 +1178,7 @@ namespace {
         bool moved = false;
     };
     // A window: the group that drew a tint (0 for none), and its tints. And whether its other sprites have their tiles
-    // turned (unpair_stepped), and the game frame (tints_frame) that was last turned in.
+    // marked (unpair_stepped), and the game frame (tints_frame) that was last turned over in.
     struct Window {
         gpr group = 0;
         Tint tints[TINTS];
@@ -1196,8 +1192,7 @@ namespace {
     gpr picture_tint = 0;
     bool sprite_clipped = false;
     bool sprite_stepped = false;
-    bool sprite_step_moved = false;
-    // The tints drawn this game frame, whether this frame's have their tiles turned (unpair_tint), and a count
+    // The tints drawn this game frame, whether this frame's have their tiles marked (unpair_tint), and a count
     // of game frames tints were drawn in, from the first.
     std::unordered_set<gpr> tints_seen;
     bool tints_flipped = false;
@@ -1884,10 +1879,8 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     sprite_leapt = false;
     leap_flipped = false;
     leap_was = false;
-    leap_turned = false;
     leap_drawn = true;
     sprite_stepped = false;
-    sprite_step_moved = false;
     tints_frame = 0;
     turned_sprites.clear();
     sprite_drawn_past.clear();
@@ -1969,7 +1962,7 @@ namespace {
     gpr strips_key = 0;
 
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
-    // picture), how they lay (strip_layout), the palette its tiles take, and whether it was an overlapped picture
+    // picture), how they lay (strip_layout), the mark its tiles take (0 or 1), and whether it was an overlapped picture
     // growing or shrinking (each strip a line under the next, with no joins).
     // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
     // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
@@ -1982,7 +1975,7 @@ namespace {
 
     struct Scaled {
         int32_t dsdx, dtdy;
-        uint32_t palette;
+        uint32_t mark;
         uint64_t placed, layout;
         bool grown = false;
         std::vector<Laid> lying;
@@ -2224,47 +2217,29 @@ namespace {
     constexpr uint32_t FMT_CI = 2;
     constexpr uint32_t SIZ_4B = 0;
 
-    // gbi.h's G_TX_MIRROR in a tile's cms (bits 8 and 9 of a SetTile's second word) and cmt (bits 18 and 19), and its
-    // masks (bits 4 to 7) and maskt (bits 14 to 17).
-    constexpr uint32_t MIRROR_S = 1u << 8;
-    constexpr uint32_t MIRROR_T = 1u << 18;
+    // gbi.h's masks (bits 4 to 7 of a SetTile's second word) and maskt (bits 14 to 17).
     constexpr uint32_t MASK_S = 0xFu << 4;
     constexpr uint32_t MASK_T = 0xFu << 14;
 
-    // gbi.h's G_TX_CLAMP in cms and cmt, and a mask of 10 (1024 texels) for s and for t.
-    constexpr uint32_t CLAMP_S = 1u << 9;
-    constexpr uint32_t CLAMP_T = 1u << 19;
-    constexpr uint32_t MASK_1024_S = 10u << 4;
-    constexpr uint32_t MASK_1024_T = 10u << 14;
+#ifndef G_EX_TILE_PAIRING
+#error "The engine's 2D needs an RT64 that reads G_EX_TILE_PAIRING (rt64_extended_gbi.h): bump lib/N64Recomp-browser"
+#endif
 
-    // A tile setting's second word (w1) with its addressing for s (for t, with t) turned the other of two ways that
-    // sample the same and RT64 tells apart: no mask, or a mask of 10 and the clamp bit (its mirror bit cleared). With no
-    // mask the RDP clamps to the tile whatever the clamp bit says; with the clamp bit it clamps first, to a tile at most
-    // 1023.75 texels wide, and then wraps at 1024, which nothing clamped reaches. RT64 pairs a rectangle only with one of
-    // the same masks (and reads the clamp and mirror bits only where a mask is set), so a tile turned once pairs with
-    // none as the game set it, and turned twice with them again, as a flipped bit would: two unpairings of one sprite
-    // in a game frame that turn the same axis cancel (a tint's and a leapt sprite's, which turns both axes so that its
-    // own never does). They flipped a mirror bit without a mask, or the palette, until N64Recomp-browser v0.333.0
-    // (Mario Party 3 v0.2.99), whose RT64 compares neither (but the palette of 4-bit colour indices through the TLUT,
-    // which the console reads): it paired as the game drew it everything they unpaired. False for another mask.
-    bool turn_axis(uint32_t& w1, bool t) {
-        const uint32_t mask = t ? MASK_T : MASK_S;
-        const uint32_t clamp = t ? CLAMP_T : CLAMP_S;
-        const uint32_t mask_1024 = t ? MASK_1024_T : MASK_1024_S;
-        if ((w1 & mask) == 0) {
-            w1 = (w1 & ~(t ? MIRROR_T : MIRROR_S)) | clamp | mask_1024;
-        } else if ((w1 & (mask | clamp)) == (mask_1024 | clamp)) {
-            w1 &= ~mask;
-        } else {
-            return false;
-        }
-        return true;
-    }
+    // What unpairs a tile (unpair_tile), each with a bit of its own of the mark RT64 reads in a tile setting, so two
+    // that unpair one sprite in a game frame never cancel: its strips laid otherwise or its jump (a nudged sprite's
+    // strips never unpair it), a scene at a new scale, a window's tint or a split scene's lower piece (never both), a
+    // window's tints moved, and a cursor's leap.
+    enum class Unpaired : uint32_t { Strips = 1, Scene = 2, Tint = 4, Lower = 4, Stepped = 8, Leapt = 16 };
 
-    // A tile setting's second word (w1) that draws the same and that RT64 pairs with no rectangle of w1's own: its
-    // addressing for s turned (turn_axis), else for t's. False for a tile with other masks on both its axes.
-    bool unpair_tile(uint32_t& w1) {
-        return turn_axis(w1, false) || turn_axis(w1, true);
+    // A tile setting's second word (w1) with one of its marks (by) turned over: RT64 pairs a rectangle only with one
+    // whose tiles have the same mark (G_EX_TILE_PAIRING), and samples it as it did. The RDP doesn't read the mark's
+    // bits and the games leave them 0. So a tile marked pairs with none as the game set it, and with those marked alike.
+    // It took turns until N64Recomp-browser v0.350.0 of settings that sample the same and RT64 told apart (the
+    // palette, a mirror bit without a mask, a mask of 1024 texels a clamped tile never reaches), and RT64 stopped
+    // telling each of them apart in time, as the games' own frames differ by them too: from v0.341.0 on nothing here
+    // unpaired anything, and Mario Party 3's roulette was drawn between its rows again (mp_hud_cursor_at).
+    void unpair_tile(uint32_t& w1, Unpaired by) {
+        w1 ^= G_EX_TILE_PAIRING((uint32_t)by);
     }
 
     // Where a texture image (gDPSetTextureImage's address: a KSEG0 or physical one, or in a segment the same commands
@@ -2508,12 +2483,9 @@ namespace {
     // drawn (layout, strip_layout's), or, for a picture behind the scene (laid), with its strips laid otherwise
     // against each other at the same scale or laid otherwise at another, or a strips picture (key its caller's,
     // placed) at another scale or place, has every tile setting of its commands (those at start, as commands holds
-    // them) drawn the other way of two that sample the same, as the game set it or with a mask it doesn't wrap at
-    // (unpair_tile), and keeps it while it stays: see the header. A nudged sprite (recomp_hud_sprite_nudge) is
-    // unpaired by its nudge alone. (last.palette says which of the two: the other palette was the other way until
-    // N64Recomp-browser v0.333.0, whose RT64 pairs by a palette only for 4-bit colour indices.) With turned, its tiles
-    // were turned the other way this frame already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), which
-    // unpairs it however its strips lie: it keeps the way it was, as turning it again would turn those tiles back.
+    // them) marked or not, the other than it was (unpair_tile), and keeps it while it stays: see the header. A nudged
+    // sprite (recomp_hud_sprite_nudge) is unpaired by its nudge alone. With turned, its tiles were unpaired this frame
+    // already (a scene mp_hud_rescaled_end unpairs whole, rescaled again), however its strips lie: it keeps what it had.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
     // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
     // strip_layout's). Nor is one kept, whose joins join_strips found to lie as the last time and draws over its strips
@@ -2547,9 +2519,9 @@ namespace {
             otherwise = !kept && (last.layout != layout) &&
                         (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
-        last = {dsdx, dtdy, last.palette ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
+        last = {dsdx, dtdy, last.mark ^ ((otherwise && !turned) ? 1u : 0u), place, layout,
                 laid && overlapped && rescaled, std::move(now)};
-        if (last.palette == 0) {
+        if (last.mark == 0) {
             return;
         }
         for (size_t i = 0; i < commands.size(); i++) {
@@ -2557,14 +2529,14 @@ namespace {
             if ((c.w0 >> 24) != 0xF5) {
                 continue;
             }
-            // A sprite mp_hud_sprite_unpair_moved marked, of 4-bit colour indices, has its pairing from own_sprite
-            // alone, which pairs it only with itself at any scale.
-            if (sprite_unpairing && (((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)) {
+            // A sprite mp_hud_sprite_unpair_moved marked, but for a picture behind the scene, has its pairing from
+            // own_sprite alone, which pairs it only with itself at any scale: Mario Party 3's setup clouds, laid
+            // otherwise in most game frames as they fly in and grow, glide with their puffs
+            // (n64hub/mario-party-3-recomp#488).
+            if (sprite_unpairing && (!laid || ((((c.w0 >> 21) & 7) == FMT_CI) && (((c.w0 >> 19) & 3) == SIZ_4B)))) {
                 continue;
             }
-            if (!unpair_tile(c.w1)) {
-                continue;
-            }
+            unpair_tile(c.w1, Unpaired::Strips);
             MEM_W(i * 8 + 4, start) = (int32_t)c.w1;
         }
     }
@@ -2662,7 +2634,7 @@ namespace {
     // lines' tops first. overlapped for one of those that is a game's backdrop, opaque, whose strips and joins each go
     // on under the next (mp_hud_view_picture_start). edged for a picture a game draws in its own code
     // (mp_hud_picture_end), whose edges are moved onto lines' tops as a lined one's are, its strips read as drawn.
-    // turned for one whose tiles were turned the other way this frame already (unpair_rescaled says how).
+    // turned for one whose tiles were unpaired this frame already (unpair_rescaled says how).
     void join_strips(uint8_t* rdram, gpr gfx, gpr start, gpr key, bool lined = false, bool laid = false,
                      bool overlapped = false, bool edged = false, bool turned = false) {
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -3103,8 +3075,8 @@ namespace {
 
     // The sprite's commands from start to *gfx moved as its nudge says: each texture rectangle's texels that many
     // quarter pixels right, its texcoord at its left edge back by as many as the quarter pixels cover, its edges where
-    // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles drawn
-    // the other way of two that sample the same from now on, as the game set them or unpaired (unpair_tile), so RT64
+    // the game put them, but for one the game cut at x 0, drawn uncut past it. A sprite that jumped has its tiles
+    // marked from now on, or not where they were (unpair_tile), so RT64
     // pairs none of its rectangles with the frame before's; and one with a trail (recomp_hud_sprite_trail) is drawn once
     // more after it, as far aside as the trail says, its tiles the way they were, which RT64 pairs with the frame before's.
     void nudge_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
@@ -3137,12 +3109,12 @@ namespace {
             uint32_t op = w0 >> 24;
             if (op == 0xF5) {
                 uint32_t unpaired = w1;
-                const bool unpairs = unpair_tile(unpaired);
-                if ((nudge.unpaired != 0) && unpairs) {
+                unpair_tile(unpaired, Unpaired::Strips);
+                if (nudge.unpaired != 0) {
                     MEM_W(i * 8 + 4, start) = (int32_t)unpaired;
                 }
                 if (trailing) {
-                    trail.push_back({w0, ((before != 0) && unpairs) ? unpaired : w1});
+                    trail.push_back({w0, (before != 0) ? unpaired : w1});
                 }
                 continue;
             }
@@ -3413,10 +3385,9 @@ namespace {
 }
 
 namespace {
-    // Turns the addressing (turn_axis) of every tile the texture rectangles (gSPTextureRectangle and its flipped kin)
-    // from start to end are drawn with, in their gDPSetTiles there: s's alone (a tint's: where s has another mask, its
-    // mirror bit, which RT64 compares there, flipped, its texels all of one colour), or (free) s's and t's.
-    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, bool free) {
+    // Turns over a mark (unpair_tile's by) of every tile the texture rectangles (gSPTextureRectangle and its flipped
+    // kin) from start to end are drawn with, in their gDPSetTiles there.
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, Unpaired by) {
         int count = (int)((end - start) / 8);
         uint32_t drawn = 0;
         for (int i = 0; i < count; i++) {
@@ -3433,17 +3404,12 @@ namespace {
             if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
                 continue;
             }
-            if (!turn_axis(w1, false) && !free) {
-                w1 ^= MIRROR_S;
-            }
-            if (free) {
-                turn_axis(w1, true);
-            }
+            unpair_tile(w1, by);
             MEM_W(i * 8 + 4, start) = (int32_t)w1;
         }
     }
 
-    // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with has its s turned
+    // A window's tint, its commands from start to end: every tile its texture rectangles are drawn with is marked
     // (flip_drawn_tiles) in every other game frame (a tint drawn again starts the next), all tints the same frame, so
     // RT64 pairs none of a tint's rectangles with one of the frame before. Its texels are all of one colour, so every
     // rectangle of every tint is drawn with the same texels, and that changes nothing it draws; but RT64 paired
@@ -3460,15 +3426,15 @@ namespace {
         if (!tints_flipped || (start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
-        flip_drawn_tiles(rdram, start, end, false);
+        flip_drawn_tiles(rdram, start, end, Unpaired::Tint);
     }
 
     // Whether a sprite of the window, drawn now, is unpaired from the frame before: in a game frame any of its tints
-    // moved in, so it steps with them (see the header). The window's sprites have their tiles turned in every
+    // moved in, so it steps with them (see the header). The window's sprites have their tiles marked in every
     // other such frame, in the first one too, and keep the last one's while its tints hold still, so the sprites of a
-    // window at rest pair as before. moved says whether its tints moved in this game frame.
-    bool window_stepped(Window& window, bool& moved) {
-        moved = false;
+    // window at rest pair as before.
+    bool window_stepped(Window& window) {
+        bool moved = false;
         for (const Tint& tint : window.tints) {
             moved = moved || ((tint.sprite != 0) && tint.moved);
         }
@@ -3479,13 +3445,13 @@ namespace {
         return window.stepped_flipped;
     }
 
-    // A window's sprite, its commands from start to end, in a game frame window_stepped flips: its tiles turned on
-    // both axes (flip_drawn_tiles), as a leapt sprite's are.
+    // A window's sprite, its commands from start to end, in a game frame window_stepped flips: its tiles marked
+    // (flip_drawn_tiles), as a leapt sprite's are.
     void unpair_stepped(uint8_t* rdram, gpr start, gpr end) {
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
-        flip_drawn_tiles(rdram, start, end, true);
+        flip_drawn_tiles(rdram, start, end, Unpaired::Stepped);
     }
 
     // A sprite drawn in a game frame a list's cursor leapt in (mp_hud_cursor_at), its commands from start to end:
@@ -3494,7 +3460,7 @@ namespace {
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
             return;
         }
-        flip_drawn_tiles(rdram, start, end, true);
+        flip_drawn_tiles(rdram, start, end, Unpaired::Leapt);
     }
 }
 
@@ -3505,19 +3471,17 @@ extern "C" void mp_hud_sprite_unpair_moved(uint8_t* rdram) {
 }
 
 // mp_hud_cursor_at(key, row), from a game's hook where a list's cursor is placed: a cursor on another row than the last
-// time leapt, and the sprites drawn in this game frame are unpaired from the frame before, their tiles turned if the
-// frame before's weren't and back if they were; in a game frame it stays, they are drawn as the frame before's (see the
+// time leapt, and the sprites drawn in this game frame are unpaired from the frame before, their tiles marked if the
+// frame before's weren't and not if they were; in a game frame it stays, they are drawn as the frame before's (see the
 // header). Calls with no sprite drawn between are one game frame's, which a cursor leaps in once however many say so.
 extern "C" void mp_hud_cursor_at(uint8_t* rdram, gpr key, int32_t row) {
     if (leap_drawn) {
         leap_drawn = false;
         leap_was = leap_flipped;
-        leap_turned = false;
     }
     auto [found, fresh] = cursor_rows.emplace(key, row);
     if (!fresh && (row != found->second)) {
         leap_flipped = !leap_was;
-        leap_turned = true;
     }
     found->second = row;
     if (leap_flipped) {
@@ -3908,7 +3872,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         if (leap_seen.insert(sprite).second) {
             sprite_leapt = true;
         } else {
-            // A game frame with no call: its sprites are drawn as they are, the next leap's turned.
+            // A game frame with no call: its sprites are drawn as they are, the next leap's marked.
             leap_unpairing = false;
             leap_seen.clear();
             leap_flipped = false;
@@ -3995,7 +3959,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         // another, as the whole screen's is from its left edge (0) to its right (G_EX_ORIGIN_RIGHT).
         sprite_picture = false;
         sprite_clipped = true;
-        sprite_stepped = window_stepped(*window, sprite_step_moved);
+        sprite_stepped = window_stepped(*window);
         uint16_t left = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_left / SCREEN_W);
         uint16_t right = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * tint_right / SCREEN_W);
         GfxCommand commands[5];
@@ -5369,9 +5333,9 @@ extern "C" void mp_hud_zoomed_picture_end(uint8_t* rdram, gpr gfx) {
     // what it loaded: Mario Party 2's Archer-ival draws its brick wall and the bushes before it over the 3D in strips,
     // zoomed to 1.5, and a line ran across them at every join, dark or in the colours of the targets drawn before
     // them, changing as each target was hit (#318 in that game; loaded_sizes says how its strips are joined).
-    // A picture a scene unpaired whole (mp_hud_rescaled_end, from the same hook just before) has its strips not turned
-    // again in a frame the scene was rescaled in: unpair_tile turns a tile one way and back the other, so where both
-    // turned it, it was drawn as in the frame before and RT64 paired it. Mario Party 3's Toadstool Titan, zoomed to the
+    // A picture a scene unpaired whole (mp_hud_rescaled_end, from the same hook just before) has its strips not unpaired
+    // again in a frame the scene was rescaled in: both turned the same bits of a tile, one back what the other had
+    // turned, so it was drawn as in the frame before and RT64 paired it. Mario Party 3's Toadstool Titan, zoomed to the
     // window's sides, zooming in on the winner: the strips its zoom turned back were drawn between the two sizes in the
     // frames between the game's and those it didn't at the new one, a black line between them down the left and along
     // the top (n64hub/mario-party-3-recomp#412). In the frames it was not rescaled in, its strips unpair it as any
@@ -6271,19 +6235,14 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         sprite_unpairing = false;
         own_sprite(rdram, gfx, sprite_start, sprite_drawn);
     }
-    // A sprite of a window whose tints moved, in the game frame a cursor leapt in, is unpaired by their flip alone: both
-    // flip the same bits.
     if (sprite_leapt) {
         sprite_leapt = false;
-        if (!(sprite_step_moved && leap_turned)) {
-            unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
-        }
+        unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
     }
     if (sprite_stepped) {
         sprite_stepped = false;
         unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
     }
-    sprite_step_moved = false;
     lift_end(rdram, gfx);
     if (sprite_enlarged) {
         sprite_enlarged = false;
@@ -6463,9 +6422,7 @@ extern "C" void mp_hud_rescaled_end(uint8_t* rdram, gpr gfx, uint32_t key, uint3
         if ((drawn & (1u << ((w1 >> 24) & 7))) == 0) {
             continue;
         }
-        if (!unpair_tile(w1)) {
-            continue;
-        }
+        unpair_tile(w1, Unpaired::Scene);
         MEM_W(i * 8 + 4, start) = (int32_t)w1;
     }
 }
@@ -6630,10 +6587,11 @@ namespace {
                 const SplitRect& rect = rects[next++];
                 if (known[rect.tile] && (rect.lower != flipped[rect.tile])) {
                     Command setting = set[rect.tile];
-                    if (!rect.lower || unpair_tile(setting.w1)) {
-                        out.push_back(setting);
-                        flipped[rect.tile] = rect.lower;
+                    if (rect.lower) {
+                        unpair_tile(setting.w1, Unpaired::Lower);
                     }
+                    out.push_back(setting);
+                    flipped[rect.tile] = rect.lower;
                 }
                 for (int c = 0; c < 3; c++) {
                     out.push_back({(uint32_t)MEM_W((i + c) * 8, start), (uint32_t)MEM_W((i + c) * 8 + 4, start)});
