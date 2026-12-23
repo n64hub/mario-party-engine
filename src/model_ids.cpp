@@ -167,14 +167,15 @@
 //   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
 //   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
 //   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
-//   Where none leaves a part more than that tenth away, a turn need only bring them nearer in all: a pull's first lurch
-//   moved the middle rope's parts 155.7 units in all by its deal and 273.7 by none, over half as far.
+//   Where none leaves a part more than that tenth away, a turn need only bring them under two thirds as far: a pull's
+//   first lurch moved the middle rope's parts 155.7 units in all by its deal and 273.7 by none. Just nearer won't do:
+//   two parts of a model in Dorrie Dip lay 188.0 units off by a deal and 188.1 by none, and were no deal at all.
 //   And a slot whose model was dealt on keeps that model, however far off its way its first part lies. Its first part
 //   alone says which model a slot goes on as (above), and the ropes of a side start at one knot: dealt on, a rope's
 //   first part lay where another rope's had, so the rope took that one's model, and that one a new model, its parts
 //   paired with another rope's or with nothing. At a pull the frame between drew the middle rope in crooked bits, or a
 //   gap in the left one. At 640x360, 60 frames a second shown, the left half's ropes were in more pieces in the frame
-//   between than in both game frames beside it at 27 lurches of a play, and at none since.
+//   between than in both game frames beside it at 24 lurches of a play, and at none since.
 //   Nor is a part off its own way where all move alike: a camera that slides, or a character that jumps, takes a part in
 //   a frame as far as another part of its model lay, and paired by where they lie, the parts went on as their
 //   neighbours. Mario Party 3's Party Mode hub slides along its castle, a model of many parts in a row: with 60 frames a
@@ -1892,8 +1893,8 @@ namespace {
     // How many part numbers on a model's (and copy's) parts were dealt along it since the frame before (the header says
     // why): the turn of its part numbers that brings the parts queued for this draw, at their matrices, nearest where
     // the frame before drew them, each within a blink (a tenth of its distance from the eye), and under half as far in
-    // all as no turn does, or just nearer in all where no turn leaves a part more than a blink away. 0 where none does,
-    // or where its parts in either frame aren't the one run of numbers from 0, one copy each. Found once a frame for each
+    // all as no turn does, or under two thirds where no turn leaves a part more than a blink away. 0 where none does, or
+    // where its parts in either frame aren't the one run of numbers from 0, one copy each. Found once a frame for each
     // model and slot queued, at the first of its parts that needs it.
     int32_t dealt_on(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
         PartsDrawn& d = parts_drawn_of(id, frame);
@@ -1975,7 +1976,7 @@ namespace {
                 best_cost = cost;
             }
         }
-        if ((best != 0) && ((best_cost * (none_near ? 2.0f : 1.0f)) < none)) {
+        if ((best != 0) && ((best_cost * (none_near ? 2.0f : 1.5f)) < none)) {
             d.dealt = best;
         }
         return d.dealt;
