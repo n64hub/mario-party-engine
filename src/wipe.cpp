@@ -66,9 +66,9 @@
 // showed a ring of the scene round its square as it opened, and its "!" larger than the game drew it for a frame.
 // mp_wipe_square_sides, which runs after every square the shape wipe draws, gives the shape's tile (tile 0, set before
 // the square) one of two pair keys in turn (the top five bits of a SetTile's second word, which the console reads
-// nothing from): RT64 pairs a rectangle only with one of its key, so it draws the shape where the game put it, as it does
-// the colour. It gave the tile palette 0 and 1, which a texture of intensities doesn't read, and which RT64 has paired
-// whatever they say since N64Recomp-browser v0.333.0.
+// nothing from): RT64 pairs a rectangle only with one of its key, so it draws the shape where the game put it, as it
+// does the colour. It gave the tile palette 0 and 1, which a texture of intensities doesn't read, and which RT64 has
+// paired whatever they say since N64Recomp-browser v0.333.0.
 //
 // Mario Party 3's star grid (its wipe type 2) is no shape in a square: it covers the screen in a grid of stars in two
 // passes, each six square rings of 32 pixels round the screen's centre, every ring more opaque than the one inside it,

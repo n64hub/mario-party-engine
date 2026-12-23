@@ -2230,9 +2230,10 @@ namespace {
 
     // A tile setting's pair key (RT64's LoadTile::pairKey): the top five bits of a SetTile's second word, which the
     // console reads nothing from. RT64 (N64Recomp-browser v0.348.0 on) pairs a texture rectangle with none of another
-    // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws. Each
-    // kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's, scene's or
-    // tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), and a split screen's lower piece's.
+    // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws.
+    // Each kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's,
+    // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), and a split screen's lower
+    // piece's.
     // They said it in fields the console reads nothing from as the tile stood: a mirror bit without a mask and the
     // palette until v0.333.0, then a mask of 10 (1024 texels) with the clamp bit. RT64 left each out of what it compares
     // in turn, as tiles that sample the same (v0.333.0, v0.341.0), and paired again everything they unpaired.
@@ -6570,9 +6571,10 @@ namespace {
     };
 
     // Draws the rectangles of a scene's commands (start, count) that lie in a split screen's lower piece with their
-    // tile unpaired (KEY_LOWER), a copy of the game's last tile setting of that tile, unpaired, before the first of them, and the game's own setting put back before the next of the upper piece and at the end. To make room,
-    // the scene's syncs are dropped (RT64 has no use for them); a scene that would still not fit in its own place is left
-    // as it was. rects are its rectangles in order.
+    // tile unpaired (KEY_LOWER): a copy of the game's last tile setting of that tile, unpaired, before the first of
+    // them, and the game's own setting put back before the next of the upper piece and at the end. To make room, the
+    // scene's syncs are dropped (RT64 has no use for them); a scene that would still not fit in its own place is left as
+    // it was. rects are its rectangles in order.
     void split_pieces(uint8_t* rdram, gpr gfx, gpr start, int count, const std::vector<SplitRect>& rects) {
         std::vector<Command> out;
         out.reserve(count);
