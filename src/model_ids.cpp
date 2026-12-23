@@ -75,6 +75,12 @@
 //   dust, each some 20 units from the last), so it takes one over only where it lies off that one's way by less than
 //   its step was long: a model of other data in a moving one's place (Mario Party 1's bomb as it changes) does.
 //   Only their matrices are paired, not their vertices, so two that look alike to the walk and not to the eye can't mix.
+//   A game or a patch that moves a model from one place to another with nothing between says so, with the model's slot,
+//   before the model is drawn at its new place: recomp_model_leapt, a native the patches call, or mp_model_leapt in a
+//   hook. Its parts are drawn as a model neither frame drew, however short the way. A cursor that hops between things
+//   that stand side by side goes no farther than a model that walks, so its place alone can't tell: Mario Party's
+//   Wario's Battle Canyon has its cannons' target hop over the spaces, and Mario Party Trinity's, drawn in the frames
+//   between halfway along each hop, stood over no space.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
@@ -1976,8 +1982,11 @@ namespace {
         int32_t frame;
         uint32_t model;
         gpr data;
+        uint32_t leaps;
     };
     Held held[CAMERAS][SLOTS];
+    // How many times recomp_model_leapt said each slot's model leapt; held keeps how many each camera has drawn.
+    uint32_t leaps[SLOTS];
 
     // How far a part lies from where the nearest copy of it (part_id, with no copy's number) drawn in the frame before
     // goes on to by its step, or from where that copy was, whichever is nearer (as copy_number weighs a copy), a share of
@@ -2204,16 +2213,17 @@ namespace {
             float own_stride = -1.0f;
             float own_off = own_free ? off_its_way(part_of(own), origin, frame, &own_stride) : -1.0f;
             uint32_t model = own;
-            const bool went = own_free && (own_off > COPY_NEAR) &&
+            const bool leapt = (h.frame == frame - 1) && (h.leaps != leaps[slot]);
+            const bool went = !leapt && own_free && (own_off > COPY_NEAR) &&
                               went_with_queue(rdram, part_of(own), origin, frame);
-            if (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR))) {
+            if (leapt || (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)))) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
                 float best_off = 0.0f;
                 bool shared = false;
                 bool alike = false;
                 for (const auto& [other, f] : followed) {
-                    if ((other == own) || (f.data != data) || (f.frame < frame - 1) ||
+                    if (leapt || (other == own) || (f.data != data) || (f.frame < frame - 1) ||
                         (camera_of(other << MODEL_SHIFT) != camera)) {
                         continue;
                     }
@@ -2228,8 +2238,8 @@ namespace {
                 // Or else the nearest that looks alike, of other data, that its slot left: it isn't drawn in this frame,
                 // or elsewhere. One drawn through no slot in the frame before may be new, and goes on from it only where
                 // it lies off its way by less than its step was long.
-                const bool scrolls_own = scroll_of(id) != nullptr;
-                for (auto it = followed.begin(); (best == 0 || alike) && !scrolls_own && (it != followed.end()); ++it) {
+                const bool others_off = leapt || (scroll_of(id) != nullptr);
+                for (auto it = followed.begin(); (best == 0 || alike) && !others_off && (it != followed.end()); ++it) {
                     const auto& [other, f] = *it;
                     if ((other == own) || (f.data == data) || (f.frame != frame - 1) ||
                         (camera_of(other << MODEL_SHIFT) != camera) || (f.parts != slot_parts[slot]) ||
@@ -2252,7 +2262,7 @@ namespace {
                     }
                 }
                 // And its own is left to a slot that looks alike and goes on from it, off its own way, too.
-                for (int32_t s = 0; (best == 0) && own_free && (own_off > COPY_NEAR) && (s < SLOTS); s++) {
+                for (int32_t s = 0; (best == 0) && !leapt && own_free && (own_off > COPY_NEAR) && (s < SLOTS); s++) {
                     const Held& o = held[camera][s];
                     if ((s == (int32_t)slot) || (o.frame == frame) || (slot_data[s] == data) ||
                         !looks_alike((uint32_t)s, slot) ||
@@ -2265,7 +2275,8 @@ namespace {
                 if (best != 0) {
                     model = best;
                 }
-                else if (!own_free || (shared && (own_stride >= 0.0f) && (own_off >= (own_stride + LEAPING)))) {
+                else if (leapt || !own_free ||
+                         (shared && (own_stride >= 0.0f) && (own_off >= (own_stride + LEAPING)))) {
                     // Its own slot's, of a generation neither frame drew; the one it had where all eight were. It leapt
                     // where it lies off its way by a twentieth of its distance from the eye more than its step of the
                     // frame before was long, and where its copy had a step (the header says why).
@@ -2281,7 +2292,7 @@ namespace {
                     }
                 }
             }
-            h = Held{ frame, model, data };
+            h = Held{ frame, model, data, leaps[slot] };
             followed[model] = Followed{ frame, data, slot_parts[slot], slot_parts_sum[slot] };
             if (model != natural) {
                 // Its copies counted as its walk queued them (mp_model_queued), under the ID it had.
@@ -2590,6 +2601,18 @@ extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) 
     walk_number++;
     walk_parts_sum[slot] = 0;
     walk_parts[slot] = 0;
+}
+
+// The model in the slot was put elsewhere, not moved there, since it was last drawn (the header says why).
+extern "C" void mp_model_leapt(int32_t slot) {
+    if ((slot >= 0) && (slot < SLOTS)) {
+        leaps[slot]++;
+    }
+}
+
+// recomp_model_leapt(slot), a native the patches call.
+extern "C" void recomp_model_leapt(uint8_t*, recomp_context* ctx) {
+    mp_model_leapt((int32_t)ctx->r4);
 }
 
 extern "C" void mp_model_slot_end(uint8_t*) {

@@ -703,7 +703,9 @@
 //   Party 3 v0.2.99), and so paired the sprites with their look-alikes again: Mario's Puzzle Party's Lakitus, each
 //   over its own board, were drawn in the frames between partway over the next board, two over one board and none over
 //   the one beside it, and a sky cloud put back in at the left, past the window's edge, slid there from the middle of
-//   the sky where its sprite was a small cloud the game frame before (n64hub/mario-party-3-recomp#414).
+//   the sky where its sprite was a small cloud the game frame before (n64hub/mario-party-3-recomp#414). It goes into
+//   the tiles' pair key too (own_key): since N64Recomp-browser v0.341.0 RT64 pairs rectangles at two scales whatever
+//   texel their tiles start at, and that cloud slid in from the small one's place again.
 // - mp_hud_cursor_at, from a game's hook where a list's cursor is placed in each game frame, with a key of the caller's
 //   (the list's address) and the row the cursor is on, and recomp_hud_cursor_at, a native the patches call, the same:
 //   a cursor on another row than the last time leapt, and every sprite drawn in that game frame (from the call until
@@ -719,7 +721,7 @@
 //   over the row beside it or gone from its green bar. Unpaired at each step, the hand and the highlight move a row at
 //   a time as on the console, and the names stay put. A step of a row glided before (Mario Party Trinity's v0.1.41 at
 //   120 Hz showed the text slid and gone); the first call with a key only records its row. mp_hud_reset forgets every
-//   list's.
+//   list's. Its Bowser Event's list of what Bowser may do steps the same way, in a scene of its own.
 // - mp_hud_loaded_start and mp_hud_loaded_end, from a game's hooks at the start and the return of a function that
 //   draws a picture in strips in its own code, with the address of the display list's pointer it draws through (at
 //   the start): every tile in the span sized (SetTileSize) past the texels the LoadTile before it loaded, in the same
@@ -2241,6 +2243,13 @@ namespace {
     constexpr uint32_t KEY_LEAPT = 1u << 28;
     constexpr uint32_t KEY_LOWER = 1u << 29;
 
+    // The pair key of a sprite paired only with itself (own_sprite), from its pairing (1 to PAIRINGS - 1), which the
+    // bits above are turned in like any other. The key's 5 bits hold 31 besides 0, so two pairings 31 apart have the
+    // same.
+    constexpr uint32_t own_key(uint32_t pairing) {
+        return (pairing == 0) ? 0 : ((1 + ((pairing - 1) % 31)) << 27);
+    }
+
     // Turns a tile setting's second word (w1) the other way of two that draw the same and that RT64 pairs with nothing
     // of each other's: turned twice, it pairs with those as the game set it again.
     void unpair_tile(uint32_t& w1) {
@@ -3309,11 +3318,14 @@ namespace {
         return (drawn | ((drawn << 1) & 0x7Fu)) & 0xFFu;
     }
 
+    // Below.
+    void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, uint32_t key);
+
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
-    // rectangles are drawn with has its size moved on by the sprite's pairing (shift_tile_sizes), so RT64 pairs its
-    // rectangles only with its own of the frame before. It keeps its pairing while the box around its rectangles moves
-    // less than its longer side each way between game frames, and takes the next when it moves farther or is drawn for
-    // the first time. See the header.
+    // rectangles are drawn with has its size moved on by the sprite's pairing (shift_tile_sizes) and the pairing's key
+    // (own_key), so RT64 pairs its rectangles only with its own of the frame before. It keeps its pairing while the box
+    // around its rectangles moves less than its longer side each way between game frames, and takes the next when it
+    // moves farther or is drawn for the first time. See the header.
     void own_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         gpr end = (int32_t)MEM_W(0, gfx);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > MOVED_COMMANDS)) {
@@ -3379,18 +3391,20 @@ namespace {
         own.step[0] = step[0];
         own.step[1] = step[1];
         if (jumped) {
-            // The next pairing other than its last one: other sprites jumping meanwhile move own_next on by any number.
-            uint32_t last = own.pairing;
+            // The next pairing of another key than its last one: other sprites jumping meanwhile move own_next on by
+            // any number.
+            uint32_t last = own_key(own.pairing);
             do {
                 own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
-            } while (own.pairing == last);
+            } while (own_key(own.pairing) == last);
         }
+        flip_drawn_tiles(rdram, start, end, own_key(own.pairing));
         shift_tile_sizes(rdram, gfx, start, sampled_tiles(drawn), own.pairing);
     }
 }
 
 namespace {
-    // Turns a bit of the pair key (key) of every tile the texture rectangles (gSPTextureRectangle and its flipped kin)
+    // Turns the bits key of the pair key of every tile the texture rectangles (gSPTextureRectangle and its flipped kin)
     // from start to end are drawn with, in their gDPSetTiles there.
     void flip_drawn_tiles(uint8_t* rdram, gpr start, gpr end, uint32_t key) {
         int count = (int)((end - start) / 8);
