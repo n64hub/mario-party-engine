@@ -87,6 +87,14 @@ void RoomPages::open(const std::string& reason) {
     update();
 }
 
+// Why a room didn't open often ends with trying it by address and port, which these pages don't have.
+static std::string address_where(std::string why) {
+    static const std::string by = "by address and port instead";
+    size_t at = why.find(by);
+    if (at != std::string::npos) why.insert(at + by.size(), ", in the start menu's Online");
+    return why;
+}
+
 void RoomPages::go(At where) {
     at = where;
     screens++;
@@ -130,7 +138,7 @@ RoomPages::State RoomPages::update() {
     OpenedRoom room;
     if (opener.take(room)) {
         if (!room.lobby) {
-            home(room.why);
+            home(address_where(room.why));
         } else {
             lobby = std::move(room.lobby);
             forward = std::move(room.forward);

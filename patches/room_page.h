@@ -17,7 +17,7 @@
 // its own codes for those bytes. The natives are this PC's own, for a player with no match on: mp_room_on is 0 in one.
 
 #define ROOM_LINES 12
-#define ROOM_LINE 128
+#define ROOM_LINE 320 // the longest, why a room didn't open, is some 250
 #define ROOM_CHOICES 12
 #define ROOM_TEXT 48
 

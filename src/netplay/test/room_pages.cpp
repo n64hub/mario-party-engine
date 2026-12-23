@@ -8,6 +8,7 @@
 //   settings  ports, delay and save turn both ways round, and the room has them
 //   leave     the guest's Leave asks first; the host closing the room sends the guest home with why
 //   cancel    a room dropped while opening is closed when it comes, and the pages can open another
+//   failed    a room that can't be opened says why, and where joining by address is
 //   redraw    a page's version stays while nothing it shows changes
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
@@ -45,7 +46,7 @@ std::atomic<uint16_t> room_port{0};
 
 struct Copy {
     std::string name, clipboard;
-    std::string joined_with;
+    std::string joined_with, cannot_host;
     std::atomic<int> open_ms{0};  // how long the room takes to open
     RoomPages pages{setup()};
 
@@ -64,6 +65,8 @@ struct Copy {
         };
         s.host = [this](LobbyOptions o) {
             OpenedRoom r;
+            r.why = cannot_host;
+            if (!r.why.empty()) return r;
             std::this_thread::sleep_for(std::chrono::milliseconds(open_ms.load()));
             r.lobby = Lobby::host(0, std::move(o), r.why);
             if (r.lobby) room_port = r.lobby->view().port;
@@ -322,12 +325,23 @@ void test_redraw() {
     CHECK(host.pages.page().version == v && host.pages.page().screen == screen, "redrawn with nothing changed");
 }
 
+void test_failed() {
+    Copy host("Host");
+    host.cannot_host = "No mailbox. Host or join by address and port instead.";
+    host.pages.open();
+    host.press("Host");
+    play(host, nullptr, [&] { return host.says("No mailbox"); });
+    CHECK(host.says("by address and port instead, in the start menu's Online."), "where the address is isn't said");
+    CHECK(host.choice("Host") != nullptr, "not on the first page");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::pair<const char*, void (*)()> tests[] = {
         {"match", test_match},   {"entry", test_entry},   {"name", test_name},     {"settings", test_settings},
         {"leave", test_leave},   {"cancel", test_cancel}, {"redraw", test_redraw},
+        {"failed", test_failed},
     };
     for (auto& [name, run] : tests) {
         bool wanted = argc < 2;
