@@ -291,6 +291,12 @@ void test_buttons() {
     for (int i = 0; i < 20; i++) c.frame(ROOM_A);
     CHECK(c.choice("Host"), "the A that opened the room chose");
     c.press(0);
+    // Under another window: its presses, and the one that closes it, are none of the room's.
+    CHECK(c.screen.update(0, c.now += 16, true) == RoomPages::State::Open, "covered");
+    c.screen.update(ROOM_B, c.now += 16, true);
+    for (int i = 0; i < 5; i++) c.frame(ROOM_B);
+    CHECK(c.state == RoomPages::State::Open, "the B that closed the other window closed the room");
+    c.press(0);
     c.press(ROOM_B);
     CHECK(c.state == RoomPages::State::Closed, "B on the first page");
     CHECK(c.sounds == "OBC", "\"%s\"", c.sounds.c_str());

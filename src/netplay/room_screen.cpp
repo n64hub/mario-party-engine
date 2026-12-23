@@ -148,8 +148,9 @@ void RoomScreen::open(const std::string& why) {
     sound(RoomSound::Open);
 }
 
-RoomPages::State RoomScreen::update(uint32_t held, int64_t now_ms) {
-    uint32_t pressed = buttons.pressed(held, now_ms);
+RoomPages::State RoomScreen::update(uint32_t held, int64_t now_ms, bool covered) {
+    if (covered) buttons.reset();
+    uint32_t pressed = covered ? 0 : buttons.pressed(held, now_ms);
     if (pressed && screen == pages.page().screen) {  // the page the player saw
         if (pages.page().typing) {
             press_entry(pressed);

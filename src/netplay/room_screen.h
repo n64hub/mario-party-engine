@@ -2,7 +2,7 @@
 // no game in it: a page becomes a list of rectangles of one picture, for whatever draws them (room_overlay.h; the test
 // paints them into memory). Each frame:
 //
-//     screen.update(held, now)     // the buttons held; false once the pages are no longer open (pages().update()'s say)
+//     screen.update(held, now)     // the buttons held; the pages' state: draw while it is Open
 //     screen.quads()               // redraw when screen.version() changed
 #pragma once
 
@@ -50,7 +50,9 @@ public:
 
     // Opens the pages (with why, room_pages.h).
     void open(const std::string& why = "");
-    RoomPages::State update(uint32_t held, int64_t now_ms);
+    // `covered`: something else is over the room and has the buttons. The room plays on, and what is down when it is
+    // uncovered (the press that closed the other) is no press for it.
+    RoomPages::State update(uint32_t held, int64_t now_ms, bool covered = false);
 
     // The skin's images in one picture, the same for as long as the screen is.
     const SkinImage& atlas() const { return picture; }
