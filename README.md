@@ -113,7 +113,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   camera's view and projection as it sets it up), has its parts drawn at the new shot, not swept partway to it (Mario
   Party 2's opening), and a board's camera and its map cut together (`mp_model_camera_backdrop`), the two one picture. So is a part turned more than 75 degrees in a frame, which is the game putting it somewhere,
   not a turn, and with it every part at its place, so what the game draws as one thing in two models stays in one
-  piece (Mario Party 3's party setup: its spinning star, and the BONUS dial it swaps in for the star's back). Where
+  piece (Mario Party 3's party setup: its spinning star, and the BONUS dial it swaps in for the star's back). A limb's
+  turn is told against its body too, so a player who sets off round a bend is still moved partway: the bend turns his
+  body, his swinging leg and his shadow in one frame (Wario on Mario Party 1's Wario's Battle Canyon). Where
   most of a camera's parts turned in a frame, the camera turned, and every part of it is moved partway in the frames
   between, not put at its new place where it moved far after resting, as RT64 otherwise does: the camera's view is in
   each part's matrix, so as a camera turned from rest the far parts jumped and the near ones didn't (Mario Party 1's
