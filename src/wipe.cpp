@@ -65,8 +65,10 @@
 // its last size and its new one while the colour stopped at the new square's edges: Mario Party 1's Chance Time "!"
 // showed a ring of the scene round its square as it opened, and its "!" larger than the game drew it for a frame.
 // mp_wipe_square_sides, which runs after every square the shape wipe draws, gives the shape's tile (tile 0, set before
-// the square) palette 0 and 1 in turn, which a texture of intensities doesn't read: no two game frames running draw the
-// same tile, and RT64 draws the shape where the game put it, as it does the colour.
+// the square) one of two pair keys in turn (the top five bits of a SetTile's second word, which the console reads
+// nothing from): RT64 pairs a rectangle only with one of its key, so it draws the shape where the game put it, as it does
+// the colour. It gave the tile palette 0 and 1, which a texture of intensities doesn't read, and which RT64 has paired
+// whatever they say since N64Recomp-browser v0.333.0.
 //
 // Mario Party 3's star grid (its wipe type 2) is no shape in a square: it covers the screen in a grid of stars in two
 // passes, each six square rings of 32 pixels round the screen's centre, every ring more opaque than the one inside it,
@@ -171,15 +173,14 @@ namespace {
     constexpr uint32_t G_RDPHALF_2 = 0xF1;
     constexpr uint32_t G_SETCOMBINE = 0xFC;
     constexpr uint32_t G_SETTILE = 0xF5;
-    // gbi.h's G_IM_FMT_CI, the one format whose tile's palette is read.
-    constexpr uint32_t FMT_CI = 2;
+    // The bit of a tile's pair key the shape's takes in every other game frame (src/hud.cpp's KEY_TURNED).
+    constexpr uint32_t KEY_TURNED = 1u << 27;
     constexpr int LOOK_BACK = 32;
 
-    // The palette the shape's tile takes next (unpair_shape).
-    uint32_t shape_palette = 0;
+    // Whether the shape's tile is turned next (unpair_shape).
+    bool shape_turned = false;
 
-    // The shape's tile (tile 0), found back from *gfx before its square, given palette 0 or 1, the other of the last
-    // square's, unless its texture is of colour indices.
+    // The shape's tile (tile 0), found back from *gfx before its square, given the other pair key of the last square's.
     void unpair_shape(uint8_t* rdram, gpr gfx) {
         gpr at = (int32_t)MEM_W(0, gfx);
         for (int i = 1; i <= LOOK_BACK; i++) {
@@ -189,10 +190,8 @@ namespace {
             if (((word0 >> 24) != G_SETTILE) || (((word1 >> 24) & 7) != 0)) {
                 continue;
             }
-            if (((word0 >> 21) & 7) != FMT_CI) {
-                MEM_W(4, command) = (int32_t)((word1 & ~(0xFu << 20)) | (shape_palette << 20));
-                shape_palette ^= 1;
-            }
+            MEM_W(4, command) = (int32_t)((word1 & ~KEY_TURNED) | (shape_turned ? KEY_TURNED : 0));
+            shape_turned = !shape_turned;
             return;
         }
     }
