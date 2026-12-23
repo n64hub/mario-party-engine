@@ -75,8 +75,8 @@
 //   dust, each some 20 units from the last), so it takes one over only where it lies off that one's way by less than
 //   its step was long: a model of other data in a moving one's place (Mario Party 1's bomb as it changes) does.
 //   Only their matrices are paired, not their vertices, so two that look alike to the walk and not to the eye can't mix.
-//   A game or a patch that moves a model from one place to another with nothing between says so: recomp_model_leapt, a
-//   native the patches call, with the model's slot, before the model is drawn at its new place. Its parts are drawn as
+//   A game or a patch that moves a model from one place to another with nothing between says so, with the model's slot,
+//   before the model is drawn at its new place: recomp_model_leapt, a native the patches call, or mp_model_leapt in a hook. Its parts are drawn as
 //   a model neither frame drew, however short the way. A cursor that hops between things that stand side by side goes
 //   no farther than a model that walks, so its place alone can't tell: Mario Party's Wario's Battle Canyon has its
 //   cannons' target hop over the spaces, and Mario Party Trinity's, drawn in the frames between halfway along each hop,
@@ -2531,13 +2531,16 @@ extern "C" void mp_model_slot(uint8_t*, int32_t camera, int32_t slot, gpr data) 
     walk_parts[slot] = 0;
 }
 
-// recomp_model_leapt(slot), a native the patches call: the model in the slot was put elsewhere, not moved there, since
-// it was last drawn (the header says why).
-extern "C" void recomp_model_leapt(uint8_t*, recomp_context* ctx) {
-    int32_t slot = (int32_t)ctx->r4;
+// The model in the slot was put elsewhere, not moved there, since it was last drawn (the header says why).
+extern "C" void mp_model_leapt(int32_t slot) {
     if ((slot >= 0) && (slot < SLOTS)) {
         leaps[slot]++;
     }
+}
+
+// recomp_model_leapt(slot), a native the patches call.
+extern "C" void recomp_model_leapt(uint8_t*, recomp_context* ctx) {
+    mp_model_leapt((int32_t)ctx->r4);
 }
 
 extern "C" void mp_model_slot_end(uint8_t*) {
