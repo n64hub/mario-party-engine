@@ -4,12 +4,17 @@
 // the program that started this one (restart_into_match, relaunch.h), or else from the environment (MPNET_*,
 // docs/netplay.md: the test harness's way); without any the native returns 0 and does nothing.
 //
+// A match begins at the game's boot, the one state every copy can reach. A match from a room in the running game
+// (restart_into_match) takes the game back there first (recomp::restart_game), on the player's own save again if a
+// match before it left the game on online.bin; where the runtime can't, a new copy of the program is that boot.
+//
 // From drwienerful's mario-party-netplay-handover (native/mp3_netplay/netplay.c and gameset.c), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later.
 #include "engine_native.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +37,7 @@
 #include "librecomp/mods.hpp"
 #include "ultramodern/ultramodern.hpp"
 
+#include "../process_threads.h"
 #include "menu.h"
 #include "pads.h"
 #include "relaunch.h"
@@ -59,6 +65,10 @@ std::mutex pending_mutex;
 std::unique_ptr<netplay::Lobby::Match> pending;  // from the menu's room, for the first flush
 std::shared_ptr<netplay::PortForward> forward;   // the room's router forward (UPnP), removed when the match ends
 bool new_save = false;                           // the room's: the match plays on a new save
+std::atomic<bool> start_over_asked = false;      // restart_into_match, until the next flush
+std::atomic<bool> restarts_kept = false;         // the runtime keeps the boot (allow_restarts)
+std::atomic<bool> match_on = false;              // a match is on, for other threads
+uint32_t flushes = 0;                            // since the boot
 uint32_t repairs_seen = 0;
 uint32_t agreed_age = 0;  // facts_age
 netplay::PadSource pads;  // MPNET_PADS: the harness's emulated player, in place of controller 1
@@ -339,6 +349,71 @@ bool start() {
     return true;
 }
 
+// Takes the game back to its boot, whose first flush starts the match (Phase::Unset). Ends this game thread. False when
+// the game can't start over.
+bool start_over([[maybe_unused]] uint8_t* rdram) {
+#ifdef LIBRECOMP_RESTART_GAME
+    return recomp::restart_game(rdram, [] {
+        mp_prc_end_all();
+        // What was saved last reaches its file, and the player's own save is the game's again (own_save reads its file).
+        ultramodern::change_save_file(u8"", recomp::current_game_id());
+        current.reset();
+        forward.reset();
+        pads = netplay::PadSource();
+        repairs_seen = 0;
+        agreed_age = 0;
+        flushes = 0;
+        match_on = false;
+        phase = Phase::Unset;
+    });
+#else
+    return false;
+#endif
+}
+
+// The match in a new copy of the program, and this one quits.
+bool relaunch_into(netplay::Lobby::Match match, std::string& why) {
+    if (!netplay::hand_over(std::move(match), {"--game", recomp::current_mod_game_id()}, why)) {
+        return false;
+    }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    ultramodern::quit();
+    return true;
+}
+
+// The match start_over couldn't take the game back for: a new copy plays it, or the player hears why not.
+void relaunch_pending() {
+    std::unique_ptr<netplay::Lobby::Match> match;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex);
+        match = std::move(pending);
+    }
+    std::string why;
+    if (match && !relaunch_into(std::move(*match), why)) {
+        std::fprintf(stderr, "[netplay] the match can't start: %s\n", why.c_str());
+        if (hooks().show_message) {
+            hooks().show_message("Online", "The match couldn't start: " + why);
+        }
+    }
+}
+
+// MPNET_RESTART_AT=N[xK]: a test. The game starts over N flushes after its boot, K times (1), and connects only on the
+// boot after the last.
+struct RestartTest {
+    uint32_t at = 0, left = 0;
+    RestartTest() {
+        if (const char* s = std::getenv("MPNET_RESTART_AT")) {
+            left = 1;
+            if (std::sscanf(s, "%ux%u", &at, &left) < 1) left = 0;
+        }
+    }
+};
+RestartTest& restart_test() {
+    static RestartTest t;
+    return t;
+}
+
 #ifdef MP_ROLLBACK_PROOF
 // The rollback proof (rollback_proof.h): the checker's view of the game, and MPNET_PADS's pads on controller 1.
 mp_rollback::Setup rollback_setup() {
@@ -380,7 +455,15 @@ bool playing() {
 
 uint32_t facts_age() { return phase == Phase::On && current ? agreed_age : 0; }
 
-void register_game() { is_registered = true; }
+void register_game() {
+    is_registered = true;
+#ifdef LIBRECOMP_RESTART_GAME
+    if (netplay::online_menu_on() || restart_test().left) {
+        recomp::allow_restarts();  // before the game starts: the runtime keeps its boot
+        restarts_kept = true;
+    }
+#endif
+}
 bool registered() { return is_registered; }
 
 void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use) {
@@ -396,13 +479,18 @@ void play_match(netplay::Lobby::Match match) {
 }
 
 bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
-    if (!netplay::hand_over(std::move(match), {"--game", recomp::current_mod_game_id()}, why)) {
+    if (match_on) {
+        why = "a match is on";
         return false;
     }
-    std::fflush(stdout);
-    std::fflush(stderr);
-    ultramodern::quit();
-    return true;
+#ifdef LIBRECOMP_RESTART_GAME
+    if (is_registered && restarts_kept) {
+        play_match(std::move(match));
+        start_over_asked = true;
+        return true;
+    }
+#endif
+    return relaunch_into(std::move(match), why);
 }
 
 }  // namespace mp_netplay
@@ -411,6 +499,21 @@ bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
 extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     using namespace mp_netplay;
     gpr io = ctx->r4;
+    flushes++;
+    if (RestartTest& test = restart_test(); test.left) {
+        if (flushes >= test.at) {
+            test.left--;
+            std::fprintf(stderr, "[netplay] test: the game starts over (%u left)\n", test.left);
+            start_over(rdram);
+        }
+        _return<uint32_t>(ctx, 0);
+        return;
+    }
+    if (start_over_asked.exchange(false)) {
+        start_over(rdram);  // doesn't return, unless the runtime didn't keep the boot
+        relaunch_pending();
+    }
+
 #ifdef MP_ROLLBACK_PROOF
     if (mp_rollback::on()) {
         mp_rollback::flush(rdram, ctx, uint32_t(io), rollback_setup);
@@ -420,6 +523,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
 #endif
     if (phase == Phase::Unset) {
         phase = start() ? Phase::On : Phase::Off;
+        match_on = phase == Phase::On;
     }
     if (phase != Phase::On || !current) {
         _return<uint32_t>(ctx, 0);
@@ -441,6 +545,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     move_clock((paced ? current->pace_us() : 0) - fast_us);
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
+        match_on = false;
         forward.reset();     // the router stops forwarding the port
         _return<uint32_t>(ctx, 0);
         return;

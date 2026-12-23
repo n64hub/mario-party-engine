@@ -95,9 +95,13 @@ netplay::GameSet identity_before_start(const std::string& mod_game_id);
 void play_match(netplay::Lobby::Match match);
 
 // The match a room inside the running game started (a game whose own menus have Online): every copy starts the game
-// again into it. This hands the match to a new copy of the program, started with --game <this game> on the match's
-// port (relaunch.h), and quits this one; the new copy's first flush takes the match and connects it. False, with why,
-// if the new copy couldn't be started (a page can't: relaunch.h): the match is closed and this copy plays on.
+// again into it, so that all play it from the same state however long each played before. Any thread.
+//   - Where the runtime can take a running game back to its boot (recomp::restart_game), the game starts over in place,
+//     in the same window, at its next flush, and that boot's first flush connects the match.
+//   - Otherwise this hands the match to a new copy of the program, started with --game <this game> on the match's port
+//     (relaunch.h), and quits this one; the new copy's first flush takes the match and connects it.
+// False, with why, in a match, or if the new copy couldn't be started (a page can't: relaunch.h): the match is closed
+// and this copy plays on.
 bool restart_into_match(netplay::Lobby::Match match, std::string& why);
 
 }  // namespace mp_netplay

@@ -26,7 +26,9 @@ process at a time:
   setjmped and longjmped.
 - `HuPrcTerminate` ends the process (`recomp_prc_exit`), which throws out of the recompiled code to its thread's loop,
   as N64ModernRuntime ends a game thread. The scheduler frees the process's heap, on its own stack, as on a console.
-- `HuPrcInit` ends every process's thread (`recomp_prc_reset`), since none outlives the list it was on.
+- `HuPrcInit` ends every process's thread (`recomp_prc_reset`), since none outlives the list it was on. A restart of the
+  whole game in place ([netplay.md](netplay.md), Starting the game again into a match) ends them the same way
+  (`mp_prc_end_all`), before the boot runs again.
 - A process killed while it waits (`HuPrcKill`) is resumed in `HuPrcEnd` on a console, and here too: a process that
   wakes checks for it, and one that never ran starts there.
 
