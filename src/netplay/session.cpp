@@ -2892,6 +2892,26 @@ bool number(const std::string& s, unsigned long long& out) {
 }
 }  // namespace
 
+// Read whether or not the environment names a match: a room's match has its role and its players from the room.
+void test_settings_from_env(Config& c) {
+    unsigned long long n = 0;
+    c.log_dir = env("MPNET_LOG");
+    c.record = env("MPNET_RECORD");
+    if (number(env("MPNET_DUMP_AT"), n)) c.dump_at = uint32_t(n);
+    std::string brk = env("MPNET_BREAK_AT");
+    if (!brk.empty()) {
+        size_t at = brk.find('@');
+        if (number(brk.substr(0, at), n)) c.break_at = uint32_t(n);
+        unsigned long long a = 0;
+        if (at != std::string::npos && number(brk.substr(at + 1), a)) {
+            c.break_offset = uint32_t(a >= 0x80000000ull ? a - 0x80000000ull : a) & ~3u;
+        }
+    }
+    if (number(env("MPNET_SNAPS"), n)) c.snaps = int(n);
+    if (number(env("MPNET_GIVE_UP"), n) && n > 0) c.give_up_ms = uint32_t(n * 1000);
+    if (env("MPNET_NO_REPAIR") == "1") c.repair = false;
+}
+
 Config config_from_env(std::string& error) {
     Config c;
     error.clear();
@@ -2925,19 +2945,7 @@ Config config_from_env(std::string& error) {
     if (number(env("MPNET_SEATS"), n)) c.seats = int(n);
     if (number(env("MPNET_DELAY"), n)) c.delay = int(n);
     if (number(env("MPNET_KEY"), n)) c.key = n;
-    if (number(env("MPNET_DUMP_AT"), n)) c.dump_at = uint32_t(n);
-    std::string brk = env("MPNET_BREAK_AT");
-    if (!brk.empty()) {
-        size_t at = brk.find('@');
-        if (number(brk.substr(0, at), n)) c.break_at = uint32_t(n);
-        unsigned long long a = 0;
-        if (at != std::string::npos && number(brk.substr(at + 1), a)) {
-            c.break_offset = uint32_t(a >= 0x80000000ull ? a - 0x80000000ull : a) & ~3u;
-        }
-    }
-    if (number(env("MPNET_SNAPS"), n)) c.snaps = int(n);
-    if (number(env("MPNET_GIVE_UP"), n) && n > 0) c.give_up_ms = uint32_t(n * 1000);
-    if (env("MPNET_NO_REPAIR") == "1") c.repair = false;
+    test_settings_from_env(c);
     // a test tool (tools/netplay/emu.py): "seat=host:port,..." reaches those other guests there
     std::string via = env("MPNET_PEER_VIA") + ",";
     for (size_t i = 0, comma; (comma = via.find(',', i)) != std::string::npos; i = comma + 1) {
@@ -2951,23 +2959,8 @@ Config config_from_env(std::string& error) {
         }
     }
     c.port_map = env("MPNET_PORTS");
-    c.log_dir = env("MPNET_LOG");
-    c.record = env("MPNET_RECORD");
     c.lag_log = env("MPNET_LAG");
     return c;
-}
-
-void test_settings_from_env(Config& c) {
-    std::string err;
-    Config env = config_from_env(err);
-    c.log_dir = env.log_dir;
-    c.record = env.record;
-    c.dump_at = env.dump_at;
-    c.break_at = env.break_at;
-    c.break_offset = env.break_offset;
-    c.snaps = env.snaps;
-    c.repair = env.repair;
-    c.give_up_ms = env.give_up_ms;
 }
 
 bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }

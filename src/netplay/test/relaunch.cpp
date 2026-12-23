@@ -98,11 +98,17 @@ void take() {
     h.config.role = Role::Host;
     h.config.key = 42;
     h.port = port;
+    // the test settings, with no MPNET_HOST, MPNET_JOIN or MPNET_REPLAY beside them
+    set_env("MPNET_LOG", "a-folder");
+    set_env("MPNET_GIVE_UP", "7");
     set_env("MPNET_MATCH", match_text(h));
     CHECK(take_handed_match(m, why, 2000));
     CHECK(why.empty());
     CHECK(m.socket.is_open() && m.socket.local_addr().port == port);
     CHECK(m.config.role == Role::Host && m.config.key == 42);
+    CHECK(m.config.log_dir == "a-folder" && m.config.give_up_ms == 7000);
+    set_env("MPNET_LOG", "");
+    set_env("MPNET_GIVE_UP", "");
     const char* left = std::getenv("MPNET_MATCH");
     CHECK(left == nullptr || *left == 0);
     const uint8_t room[24] = {'M', 'P', 'L', 'B', 1};
