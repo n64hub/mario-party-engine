@@ -88,8 +88,8 @@
 //   taken from another model), whose part number is that model's (below). And mp_model_queued_at after it, with the
 //   same place and the part's matrix, which tells which way the camera went before the queue's first part is drawn
 //   (above), and how a model's part numbers were dealt on along it (below); or mp_model_queued_matrix, which tells only
-//   the deal, and which slots that look alike traded places (above), for a game whose slots going with their camera it
-//   hasn't been measured to tell (Mario Party 3).
+//   the deal, which slots that look alike traded places (above), and how a camera's or a model's parts moved as one
+//   (below), for a game whose slots going with their camera it hasn't been measured to tell (Mario Party 2 and 3).
 //   A model's hierarchy can name one part at several of its nodes, each
 //   drawn at a matrix of its own: Mario Party 1's Coin Block Bash draws the coins that burst from a block as 7 copies
 //   of one part, the coin bags as 3 and a model of its field up to 9, 5 to 19 copies a frame in all. Under one ID, a
@@ -167,6 +167,19 @@
 //   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
 //   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
 //   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
+//   Nor is a part off its own way where all move alike: a camera that slides, or a character that jumps, takes a part in
+//   a frame as far as another part of its model lay, and paired by where they lie, the parts went on as their
+//   neighbours. Mario Party 3's Party Mode hub slides along its castle, a model of many parts in a row: with 60 frames a
+//   second shown, the castle went 10, 0, 0, 9, 9, 0 and 9 pixels a frame (v0.2.125, dumped at 533x300), where it had
+//   gone 5 and 4 (v0.2.124). Mario Party 2's Toad, jumping under a camera at rest as Mario Land's gate opens, and Mario
+//   Party 1's characters, leaving the pipe of its game settings, came apart in the frames between, heads, bodies and
+//   feet at each other's places (n64hub/mario-party-trinity-recomp#334). So the one turn and step that more of the
+//   camera's queued parts made by their own numbers than stood still is found (camera_move), at the matrices its game
+//   says, and where it puts a part is that part's way too. And a model more than half of whose parts made one move by
+//   their own numbers (model_move) went as one: its parts that made it keep their numbers, however far it went, and only
+//   the others are paired by where they lie, that move taken off. The hub goes 5 and 4 pixels a frame again. Of the frames
+//   drawn between game frames that were the same in both dumps, 21 of 345 of Mario Party 1's setup (v0.2.109) differed
+//   from v0.2.107's, which paired no parts by where they lie, and none of 321 have since.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
