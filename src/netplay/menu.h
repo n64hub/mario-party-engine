@@ -51,7 +51,8 @@ void set_room_codes(RoomCodes codes);
 // Online inside the running game, in its own menus: the pages of a room (room_pages.h) with this game's identity, the
 // room codes and the name the start menu's Online uses. A game shows its Online only when game_pages_on(): where the
 // start menu shows one and there are room codes (not in a page, which can't start the game again into a match). When
-// the pages say Started, the game calls mp_netplay::restart_into_match(game_pages().take_match(), why).
+// the pages say Started, the game calls mp_netplay::restart_into_match(game_pages().take_match(), why). A game that can't
+// put them in a menu of its own has the engine draw them over it (room_overlay.h).
 bool game_pages_on();
 netplay::RoomPages& game_pages();
 

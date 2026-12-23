@@ -17,6 +17,7 @@ set(MP_NETPLAY_CORE_SOURCES
     room_code.cpp
     room_open.cpp
     room_pages.cpp
+    room_screen.cpp
     session.cpp
     sha256.cpp
     stun.cpp
@@ -30,4 +31,5 @@ set(MP_NETPLAY_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/engine_native.cpp
     ${CMAKE_CURRENT_LIST_DIR}/menu.cpp
     ${CMAKE_CURRENT_LIST_DIR}/room_natives.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/room_overlay.cpp
 )

@@ -614,6 +614,28 @@ in its `patches/syms.ld`. Players name themselves, so every text a patch gets is
 
 `netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
 
+A game with no menu it can put the pages in has the engine draw them over the running game
+(`src/netplay/room_overlay.h`):
+
+```cpp
+mp_netplay_menu::set_room_skin(skin);        // once, when the game's own images are at hand
+if (mp_netplay_menu::show_room()) ...        // the player chose Online
+while (mp_netplay_menu::room_showing()) ...  // the game's menu waits; false: the player left the room
+```
+
+- The look is the game's (`netplay::RoomSkin`, `room_skin.h`): a window frame whose corners keep their size, the letters,
+  the cursor's pictures, the colours, and a callback that plays its sounds (opened, closed, moved, confirmed, back). The
+  images are plain RGBA, which a game decodes from its ROM. What a skin leaves out isn't drawn or heard.
+- The window is laid out in the game's 320x240 and drawn on recompui's layer, over the game's picture, as large as the
+  window has room for and in its middle, at any aspect.
+- Every player's own A, B, Start, D-pad and stick work the room. The game's pads read as let go from when the room shows
+  until it is gone and the buttons that closed it are up. The settings menu opens over the room and closes back to it.
+- Start calls `restart_into_match` itself (below); if the new copy can't start, the room says why.
+
+`src/netplay/room_screen.h` is the part that needs no window: the pages as rectangles of one picture. The ctest
+`netplay_room_screen` plays a host and a guest through it with a made-up skin (`test/test_skin.h`);
+`netplay_room_screen --pictures <dir>` also writes each page as a BMP.
+
 ### Starting the game again into a match
 
 A game whose own menus have Online (its mode select, say, beside its other modes) opens the room while the game runs,
@@ -655,7 +677,7 @@ both ways and taking it up; `test_room_code.py` plays a host and a guest by code
 (`netplay_emu --relaunch`).
 
 A game whose build lists the engine's sources one by one lists `src/netplay/{relaunch,room_open,room_pages}.cpp` too
-(`engine_native.cpp` and `menu.cpp` call them), or moves to `src/netplay/sources.cmake`.
+(`engine_native.cpp` and `menu.cpp` call them), with `room_screen.cpp` and `room_overlay.cpp` for the room over the game, or moves to `src/netplay/sources.cmake`.
 
 ### Testing the core
 
@@ -668,7 +690,7 @@ all play by 21:9 (and their recording replays by it), and that a noise list read
 the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
 a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: no Online
 with `MPNET_ONLINE` unset, `0` or anything but `1`). Engine CI builds and runs both on Linux and Windows (`ctest`).
-`engine_native.cpp` and `menu.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
+`engine_native.cpp`, `menu.cpp` and `room_overlay.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
 build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
 `src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
 
