@@ -76,11 +76,11 @@
 //   its step was long: a model of other data in a moving one's place (Mario Party 1's bomb as it changes) does.
 //   Only their matrices are paired, not their vertices, so two that look alike to the walk and not to the eye can't mix.
 //   A game or a patch that moves a model from one place to another with nothing between says so, with the model's slot,
-//   before the model is drawn at its new place: recomp_model_leapt, a native the patches call, or mp_model_leapt in a hook. Its parts are drawn as
-//   a model neither frame drew, however short the way. A cursor that hops between things that stand side by side goes
-//   no farther than a model that walks, so its place alone can't tell: Mario Party's Wario's Battle Canyon has its
-//   cannons' target hop over the spaces, and Mario Party Trinity's, drawn in the frames between halfway along each hop,
-//   stood over no space.
+//   before the model is drawn at its new place: recomp_model_leapt, a native the patches call, or mp_model_leapt in a
+//   hook. Its parts are drawn as a model neither frame drew, however short the way. A cursor that hops between things
+//   that stand side by side goes no farther than a model that walks, so its place alone can't tell: Mario Party's
+//   Wario's Battle Canyon has its cannons' target hop over the spaces, and Mario Party Trinity's, drawn in the frames
+//   between halfway along each hop, stood over no space.
 // - mp_model_queued where a part goes into the queue, with its place in the queue, its part number and its model: the
 //   part is tagged with the model that is being walked. A part queued outside a model's walk (a minigame's own, a loose
 //   part) is tagged with its own model, each numbered as it first comes, and the camera last set up (below), except in
