@@ -380,6 +380,15 @@
 // the middle too, 62 units from the player's nearest part (17 for the nearest of the scenery's): drawn at its own matrix
 // with the player, the whole train stood still for a frame between and then stepped, twice a round at 120 frames a
 // second (n64hub/mario-party-2-recomp#206).
+// And a place is never more than a fiftieth of the height the camera sees there (PLACE_OF_VIEW), where the game tells
+// its lens (mp_model_lens, or mp_model_camera's projection): a hundredth of the distance is 1.9% of the height a 30
+// degree lens sees and 19% of what a board's sees, which looks from 9,300 units away through 3 degrees. A character
+// there is 20 units tall and four of them stand within 40, and a hundredth was 93. As the ? blocks paid coins, each
+// coin, turned 100 to 170 degrees from its first pose in its second frame, and the arms of the player under it, back
+// 139 degrees as their animation started again, drew all four players, their blocks and Baby Bowser at their own
+// matrices with them: 61 parts of 116, two frames of every six. The coin is 17.7 units from its block, 3.6% of the
+// height seen, so it is now held alone, and the player's own figure as a figure is. Mario Party 3's own boards draw
+// theirs through 15 degrees from 1,950 units and did the same. A lens of 28 degrees or more is as it was.
 //
 // Nor is any part where its camera cut to another shot. A part's matrix holds the camera's view (the engine multiplies
 // it in as it walks the model), so a part interpolated across a cut was drawn with the camera partway from one shot to
@@ -1311,7 +1320,7 @@ namespace {
     // where the game hasn't told it (mp_model_lens, mp_model_camera).
     float lens[CAMERAS];
     // The most of what a camera sees, of its height, that is one place for the parts held together (the header says why).
-    constexpr float PLACE_OF_VIEW = 0.04f;
+    constexpr float PLACE_OF_VIEW = 0.02f;
 
     // The share of the distance from the eye that is one place for the parts a camera draws at their own matrix together.
     float held_share(uint32_t camera) {
