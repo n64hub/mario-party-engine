@@ -248,6 +248,13 @@
 // else, where a foot turns alone. A player's shadow is at the place of its foot, and doesn't turn: Wario's walk on the
 // board turns a leg 77 to 105 degrees in 3 of its 11 frames, going on with its turn, 5 units from his shadow, and held
 // for the shadow, all of him stood still for those frames and then stepped (n64hub/mario-party-trinity-recomp#312).
+// But where the path bends, his body turns 18 to 48 degrees in the frame he sets off round it, and everything of his
+// turns with it: his shadow, which held him again, and the leg, whose turn past 75 degrees was partly his body's, about
+// an axis that no longer went on from the frame before's. So a limb's turn is what it turned against its body too (its
+// model's first part, where that was drawn before it, in the frame before as well, and turned 75 degrees at most): it
+// turned far only where it turned that far against its body as well, it goes on with its turn where it does against its
+// body, and the other model's part turned only where it turned 10 degrees or more against that body. A die and the
+// setup's stars are models of one part, with no body.
 // And a part that turned that far on its way only spun: it moved 5 units or more, to within a quarter of that step of
 // where its step of the frame before goes on to. Its place is interpolated and its turn alone is its own, so it draws
 // no other part at its own matrix (below). Mario Party 2's Give Me a Brake runs a train round its track 15,000 units
@@ -909,6 +916,8 @@ namespace {
         // Whether it jumped by RT64's rule but moved under a hundredth of its distance from the eye, so that it didn't,
         // unless it was put back (the header says how).
         bool hopped;
+        // The axis it turned about against its body (body_of) since the frame before, as spin, or 0.
+        float limb_spin[3];
     };
     // 1 + 2 cos(75 degrees): the trace of a turn of 75 degrees.
     constexpr float TURN_TRACE = 1.5176f;
@@ -916,6 +925,8 @@ namespace {
     constexpr float FLIP_TRACE = -0.4142f;
     // 2 sin(10 degrees): how long a turn's axis (below) is at 10 degrees.
     constexpr float SPIN_AXIS = 0.3473f;
+    // 1 + 2 cos(10 degrees): the trace of a turn of 10 degrees.
+    constexpr float SPIN_TRACE = 2.9696f;
     // cos(30 degrees): how near a turn's axis is to the one before, at least, to go on with it.
     constexpr float SPIN_SAME = 0.8660f;
     // How far a part moved in a frame, at least, for its move back to where it was the frame before to be a blink: a tenth
@@ -1304,6 +1315,18 @@ namespace {
         axis[1] = t[2][0] - t[0][2];
         axis[2] = t[0][1] - t[1][0];
         return t[0][0] + t[1][1] + t[2][2];
+    }
+
+    // A pose as a body's axes see it: the same however the body turned, and the camera.
+    Pose against(const Pose& part, const Pose& body) {
+        Pose result = part;
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                result.axes[r][c] = part.axes[r][0] * body.axes[c][0] + part.axes[r][1] * body.axes[c][1] +
+                                    part.axes[r][2] * body.axes[c][2];
+            }
+        }
+        return result;
     }
 
     // Whether a part turned at all from one pose to the other (a quarter of a degree or more), told by its axes'
@@ -2297,6 +2320,33 @@ namespace {
         return id;
     }
 
+    // A part's body: the first part of its model, drawn before it in the frame and in the frame before, that turned 75
+    // degrees at most between them. None for the first part itself.
+    const Seen* body_of(uint32_t id, int32_t frame) {
+        uint32_t first = (id >> COPY_SHIFT) << COPY_SHIFT;
+        auto it = (first != id) ? seen.find(first) : seen.end();
+        if ((it == seen.end()) || (it->second.frame != frame) || (it->second.before_frame != frame - 1) ||
+            (it->second.pose.sign == 0) || (it->second.pose.sign != it->second.before_pose.sign)) {
+            return nullptr;
+        }
+        float axis[3];
+        return (turn_between(it->second.before_pose, it->second.pose, axis) >= TURN_TRACE) ? &it->second : nullptr;
+    }
+
+    // Whether another model's part, drawn in the frame, turned 10 degrees or more against a part's body, where the part
+    // has one (the header says why).
+    bool turned_against(uint32_t other, uint32_t id, int32_t frame) {
+        const Seen* body = body_of(id, frame);
+        auto it = seen.find(other);
+        if ((body == nullptr) || (it == seen.end()) || (it->second.frame != frame) ||
+            (it->second.before_frame != frame - 1)) {
+            return true;
+        }
+        float axis[3];
+        return turn_between(against(it->second.before_pose, body->before_pose), against(it->second.pose, body->pose),
+                            axis) < SPIN_TRACE;
+    }
+
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before (the header says how), or it blinked: it moved a tenth of its distance from the
@@ -2435,8 +2485,32 @@ namespace {
             const float* spin = it->second.spin;
             bool going_on = (trace > FLIP_TRACE) && (length >= SPIN_AXIS) &&
                             ((axis[0] * spin[0] + axis[1] * spin[1] + axis[2] * spin[2]) >= (SPIN_SAME * length));
-            far = (trace < TURN_TRACE) && !going_on;
-            went_on = (trace < TURN_TRACE) && going_on;
+            bool turned_far = trace < TURN_TRACE;
+            // A limb's turn against its body, where that is the lesser: its body's turn in the frame isn't its own (the
+            // header says why).
+            const Seen* body = body_of(id, frame);
+            if (body != nullptr) {
+                float limb_axis[3];
+                float limb_trace = turn_between(against(it->second.pose, body->before_pose), against(now, body->pose),
+                                                limb_axis);
+                float limb_length = std::sqrt(limb_axis[0] * limb_axis[0] + limb_axis[1] * limb_axis[1] +
+                                              limb_axis[2] * limb_axis[2]);
+                const float* limb_spin = it->second.limb_spin;
+                if (trace > FLIP_TRACE) {
+                    turned_far = turned_far && (limb_trace < TURN_TRACE);
+                    going_on = going_on ||
+                               ((limb_trace > FLIP_TRACE) && (limb_length >= SPIN_AXIS) &&
+                                ((limb_axis[0] * limb_spin[0] + limb_axis[1] * limb_spin[1] +
+                                  limb_axis[2] * limb_spin[2]) >= (SPIN_SAME * limb_length)));
+                }
+                if ((!turned_far || going_on) && (limb_length >= SPIN_AXIS) && (it->second.pose.sign == now.sign)) {
+                    for (int c = 0; c < 3; c++) {
+                        next.limb_spin[c] = limb_axis[c] / limb_length;
+                    }
+                }
+            }
+            far = turned_far && !going_on;
+            went_on = turned_far && going_on;
             // A far turn on its way: it moved 5 units or more, to within a quarter of its step of where its step of
             // the frame before goes on to (the header says why).
             if (far && moved && (it->second.before_frame == frame - 2)) {
@@ -3389,12 +3463,12 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             !same_place(other.origin, here.origin)) {
             continue;
         }
-        if (here.went_on && other.turns && !here.own) {
+        if (here.went_on && other.turns && !here.own && turned_against(other.id, id, frame)) {
             here.own = true;
             here.spreads = true;
             keep = false;
         }
-        if (other.went_on && here.turns && !other.own) {
+        if (other.went_on && here.turns && !other.own && turned_against(id, other.id, frame)) {
             other.own = true;
             other.spreads = true;
             other.keep = false;
