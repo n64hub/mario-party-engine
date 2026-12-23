@@ -167,6 +167,14 @@
 //   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
 //   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
 //   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
+//   Where none leaves a part more than that tenth away, a turn need only bring them nearer in all: a pull's first lurch
+//   moved the middle rope's parts 155.7 units in all by its deal and 273.7 by none, over half as far.
+//   And a slot whose model was dealt on keeps that model, however far off its way its first part lies. Its first part
+//   alone says which model a slot goes on as (above), and the ropes of a side start at one knot: dealt on, a rope's
+//   first part lay where another rope's had, so the rope took that one's model, and that one a new model, its parts
+//   paired with another rope's or with nothing. At a pull the frame between drew the middle rope in crooked bits, or a
+//   gap in the left one. At 640x360, 60 frames a second shown, the left half's ropes were in more pieces in the frame
+//   between than in both game frames beside it at 27 lurches of a play, and at none since.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -1805,9 +1813,10 @@ namespace {
 
     // How many part numbers on a model's (and copy's) parts were dealt along it since the frame before (the header says
     // why): the turn of its part numbers that brings the parts queued for this draw, at their matrices, nearest where
-    // the frame before drew them, each within a blink (a tenth of its distance from the eye), and under half as far in all
-    // as no turn does, or nearer in all where no turn leaves one a blink away. 0 where no turn does, or where its parts in either frame aren't the one run of numbers
-    // from 0, one copy each. Found once a frame for each model and slot queued, at the first of its parts that needs it.
+    // the frame before drew them, each within a blink (a tenth of its distance from the eye), and under half as far in
+    // all as no turn does, or just nearer in all where no turn leaves a part more than a blink away. 0 where none does,
+    // or where its parts in either frame aren't the one run of numbers from 0, one copy each. Found once a frame for each
+    // model and slot queued, at the first of its parts that needs it.
     int32_t dealt_on(uint8_t* rdram, uint32_t id, int32_t place, int32_t frame) {
         PartsDrawn& d = parts_drawn_of(id, frame);
         const uint32_t queued_base = queued[place] & ~(uint32_t)(PARTS - 1);
@@ -2173,10 +2182,11 @@ namespace {
 
     // A walked part's ID as the model its slot's parts are drawn as in this frame, chosen at the slot's first part drawn
     // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
-    // copy there, or all of them do by a deal of their numbers (dealt_on), and no other slot took that model yet; or else that of another slot of its camera with its data drawn
-    // in the frame before, not taken yet, whose same part it goes on from; or else that of one that looks alike, whose
-    // slot left it (the header says why); or else, where it leapt off its way or its model was taken, or is another
-    // slot's that goes on with it, a model neither frame drew; or else the one it had.
+    // copy there, or all of them do by a deal of their numbers (dealt_on), and no other slot took that model yet; or else
+    // that of another slot of its camera with its data drawn in the frame before, not taken yet, whose same part it goes
+    // on from; or else that of one that looks alike, whose slot left it (the header says why); or else, where it leapt
+    // off its way or its model was taken, or is another slot's that goes on with it, a model neither frame drew; or else
+    // the one it had.
     uint32_t followed_id(uint8_t* rdram, uint32_t id, int32_t place, const float origin[3], int32_t frame) {
         constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
         constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
