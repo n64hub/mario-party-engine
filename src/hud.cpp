@@ -682,15 +682,15 @@
 //   nearer its new place, and in the frames between the game's was drawn sliding from there. Every tile the sprite's
 //   rectangles are drawn with takes a pairing of the sprite's own, one of 63, in the tile sizes (below). It took them
 //   in its palette (but for 4-bit colour indices) and its mirror bits, which RT64 has since stopped comparing (below).
-//   Sprites take them in turn as they are first drawn, so look-alikes
-//   drawn side by side take different ones, and each keeps its own while it moves less than its longer side each way
+//   A sprite first drawn takes the one no sprite has been drawn with for longest, so no two of a scene's have the same
+//   while it marks no more than there are, and each keeps its own while it moves less than its longer side each way
 //   from one game frame to the next, or lands within that of where its last step would have taken it, or steps as the
 //   marked sprite drawn just before it did, which kept its own, within its longer side (Mario Party 2's cloud signs
 //   that ask how many will play: each icon on a sign, drawn after its cloud, sets off from rest with it farther than an
 //   icon's side), so RT64 draws it between its own two places, at whatever scale. Its places are where it is on the
 //   screen, not where a reaching sprite's rectangles are drawn (sprite_reach), and one that ever reached past 4:3 keeps
 //   reaching (sprite_reach_kept), so its rectangles never leap as it stops or starts. One that moves farther (a pool's
-//   sprite put somewhere else) takes the next, and is drawn where the game puts it; one cut into
+//   sprite put somewhere else) takes another, and is drawn where the game puts it; one cut into
 //   another number of strips as it grows or shrinks keeps its own, the box around them having moved as little. Mario
 //   Party 3's Story Mode and Party Mode setups fly their cloud menus in and out, each a puff, a green border and a row
 //   of stars cut into dozens of rectangles of a few textures, by about 11 pixels a frame and growing as they come, and
@@ -698,7 +698,11 @@
 //   from it in the frames between, a column of its stars out of line, a white line through it, a cloud's puff out of
 //   its outline and a notch in the middle cloud's top edge. Unpairing such a game frame instead stepped its sprites at
 //   the game's frame rate, and as the Lakitus carrying the clouds glided on every frame, a few pixels of sky opened
-//   between each and its cloud in the frames between. mp_hud_reset forgets every sprite's pairing.
+//   between each and its cloud in the frames between. Given out in turn, round and round, a pairing came back while the
+//   sprite that had it was still drawn: Mario Party 1's results screen marks some 40, and the second time it was up a
+//   row's coin had another row's. RT64 pairs a rectangle that moved by its own side or more only where no other has
+//   its look, or where the one nearest it moved alike, so that coin stood apart from its count as its row slid in
+//   (n64hub/mario-party-recomp#381). mp_hud_reset forgets every sprite's pairing.
 //   The pairing goes into the sprite's tile sizes (shift_tile_sizes): each tile size set in it moved on by as
 //   many texels as its pairing, and each rectangle drawn with it its texture coordinates as far, so it samples the
 //   texels it did, while RT64 pairs a rectangle only with one of the same tile size. RT64 has compared neither the
@@ -1086,16 +1090,14 @@ namespace {
     bool sprite_unpair_moved = false;
     bool sprite_unpairing = false;
     // A sprite mp_hud_sprite_unpair_moved marked, by its address: the box around its texture rectangles the last time
-    // own_sprite saw it (left, top, right, bottom, in quarter pixels), and its pairing (1 to PAIRINGS - 1). The pairing
-    // the next sprite to take one takes, counted on. The step of the last sprite own_sprite saw, and whether it kept its
-    // pairing.
+    // own_sprite saw it (left, top, right, bottom, in quarter pixels), and its pairing (1 to PAIRINGS - 1). The step of
+    // the last sprite own_sprite saw, and whether it kept its pairing.
     struct Owned {
         int32_t box[4] = {};
         int32_t step[2] = {};
         uint32_t pairing = 0;
     };
     std::unordered_map<gpr, Owned> own_sprites;
-    uint32_t own_next = 0;
     int32_t own_lead[2] = {};
     bool own_led = false;
     // The row each list's cursor was on the last time mp_hud_cursor_at saw it, by the caller's key; whether the sprites
@@ -3255,9 +3257,12 @@ namespace {
     // The most commands of a sprite own_sprite, a tint or a leapt sprite's unpairing looks at.
     constexpr int MOVED_COMMANDS = 4096;
 
-    // How many pairings own_sprite gives out in turn, from 1, each as many texels its tile sizes move (pairing 0 is a
+    // How many pairings own_sprite gives out, from 1, each as many texels its tile sizes move (pairing 0 is a
     // sprite as the game draws it).
     constexpr uint32_t PAIRINGS = 64;
+    // When each was last drawn with, in marked sprites drawn (own_count).
+    uint64_t own_drawn[PAIRINGS] = {};
+    uint64_t own_count = 0;
 
     // Moves on by texels texels each tile size (gDPSetTileSize) the commands from start to *gfx set for a tile of tiles,
     // and the texture coordinates at the upper left of each texture rectangle (the three commands gSPTextureRectangle
@@ -3346,7 +3351,7 @@ namespace {
     // The sprite's commands from start to *gfx, of a sprite mp_hud_sprite_unpair_moved marked: every tile its texture
     // rectangles are drawn with has its size moved on by the sprite's pairing (shift_tile_sizes) and the pairing's key
     // (own_key), so RT64 pairs its rectangles only with its own of the frame before. It keeps its pairing while the box
-    // around its rectangles moves less than its longer side each way between game frames, and takes the next when it
+    // around its rectangles moves less than its longer side each way between game frames, and takes another when it
     // moves farther or is drawn for the first time. See the header.
     void own_sprite(uint8_t* rdram, gpr gfx, gpr start, gpr sprite) {
         gpr end = (int32_t)MEM_W(0, gfx);
@@ -3413,13 +3418,18 @@ namespace {
         own.step[0] = step[0];
         own.step[1] = step[1];
         if (jumped) {
-            // The next pairing of another key than its last one: other sprites jumping meanwhile move own_next on by
-            // any number.
+            // The pairing drawn with longest ago, of another key than its last one: none that another sprite was drawn
+            // with in this game frame or the last, while there are any left.
             uint32_t last = own_key(own.pairing);
-            do {
-                own.pairing = 1 + (own_next++ % (PAIRINGS - 1));
-            } while (own_key(own.pairing) == last);
+            uint32_t oldest = 0;
+            for (uint32_t pairing = 1; pairing < PAIRINGS; pairing++) {
+                if ((own_key(pairing) != last) && ((oldest == 0) || (own_drawn[pairing] < own_drawn[oldest]))) {
+                    oldest = pairing;
+                }
+            }
+            own.pairing = oldest;
         }
+        own_drawn[own.pairing] = ++own_count;
         flip_drawn_tiles(rdram, start, end, own_key(own.pairing));
         shift_tile_sizes(rdram, gfx, start, sampled_tiles(drawn), own.pairing);
     }
