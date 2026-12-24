@@ -666,21 +666,24 @@
 // at once, along their steps of under 5: the 8 of them that had eased and turned would be drawn partway, the rest not.
 //
 // A model whose texture the game scrolls, moving its vertices' texture coordinates on each frame and not its matrix
-// (`mp_model_scrolled`, which a game's hook calls with the model's slot and the texture's width and height in texels),
-// has its parts' texture coordinates interpolated too (gEXMatrixGroup's texcoord component, AUTO, where every other
-// tag skips it), for the next two frames after a call. RT64 takes a step of the coordinates between the game's frames
-// only where the part's vertices stand where they stood; it wraps the step at a point (gEXSetTexcoordWrapPoint, written
-// after the part's tag), and the engine sets it to the texture's size, so the step where the game wraps the scroll back
-// a whole texture is the scroll's own small one. Mario Party 1's opening scrolls its green-screen intro's backdrop, a
-// model filling the screen behind Toad and the star, 4.2 texels a frame: untagged, every frame between drew the
-// backdrop where the frame before had it, and frame_check read the scene as the frame before again, the whole picture,
-// in runs of 20 to 71 frames. On the first map plan (1280x720, 60 Hz, 2D backgrounds at 4:3), the picture held
-// amid motion in 139 frames before and 33 after, a part held in 175 and 22, a part off the rest in 8 and 3; the
-// backdrop moved 15 pixels a frame (of 640) in each of a game frame's two frames, evenly, as the scene ran. A model
-// the game links to a scrolled one (Hu3DModelLink: another slot drawing the same data, so the same vertices) takes
-// its scroll too, as its texture moves with it: Mario Party 3's Cheep Cheep Chase scrolls one water tile and draws
-// the other three as copies linked to it. Its Treadmill Grill scrolls its four belts' 32x64 texture (func_8001E65C_main),
-// and untagged, the belts stepped once a game frame while the players and flames on them moved smoothly.
+// (`mp_model_scrolled`, which a game's hook calls with the model's slot and the texture's width and height in
+// texels), has its parts' texture coordinates and vertices interpolated too (gEXMatrixGroup's texcoord and vertex
+// components, where every other tag skips them), for the next two frames after a call. The coordinates' component is
+// INTERPOLATE and not AUTO, which takes a step only where the part's vertices stand where they stood: Mario Party
+// 1's Bombs Away scrolls its sea and moves the sea's vertices in waves on the same frame, so with AUTO the water
+// stepped once a game frame while the island and the players on it moved in every one. RT64 wraps the coordinates'
+// step at a point (gEXSetTexcoordWrapPoint, written after the part's tag), and the engine sets it to the texture's
+// size, so the step where the game wraps the scroll back a whole texture is the scroll's own small one. Mario Party
+// 1's opening scrolls its green-screen intro's backdrop, a model filling the screen behind Toad and the star, 4.2
+// texels a frame: untagged, every frame between drew the backdrop where the frame before had it, and frame_check
+// read the scene as the frame before again, the whole picture, in runs of 20 to 71 frames. On the first map plan
+// (1280x720, 60 Hz, 2D backgrounds at 4:3), the picture held amid motion in 139 frames before and 33 after, a part
+// held in 175 and 22, a part off the rest in 8 and 3; the backdrop moved 15 pixels a frame (of 640) in each of a
+// game frame's two frames, evenly, as the scene ran. A model the game links to a scrolled one (Hu3DModelLink:
+// another slot drawing the same data, so the same vertices) takes its scroll too, as its texture moves with it:
+// Mario Party 3's Cheep Cheep Chase scrolls one water tile and draws the other three as copies linked to it. Its
+// Treadmill Grill scrolls its four belts' 32x64 texture (func_8001E65C_main), and untagged, the belts stepped once a
+// game frame while the players and flames on them moved smoothly.
 //
 // A game gives each frame's display list a size of its own (each scene sets it), and the tags take room in it, four
 // commands a part (sixteen more for a stand-in): a part whose tag would leave less than a quarter of the list after it
@@ -3235,10 +3238,12 @@ static void group(uint8_t* rdram, gpr at, uint32_t id, bool keep, uint8_t positi
     uint8_t size = (keep && (position != G_EX_COMPONENT_SKIP)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     const bool new_turn = spun || ((position == G_EX_COMPONENT_SKIP) && (turned == CAMERA_TURNED));
     uint8_t rotation = (keep && !new_turn) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
-    uint8_t texcoords = (keep && (scroll_of(id) != nullptr)) ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
+    const bool scrolled_part = keep && (scroll_of(id) != nullptr);
+    uint8_t texcoords = scrolled_part ? G_EX_COMPONENT_INTERPOLATE : G_EX_COMPONENT_SKIP;
+    uint8_t vertices = scrolled_part ? G_EX_COMPONENT_AUTO : G_EX_COMPONENT_SKIP;
     GfxCommand commands[2];
     gEXMatrixGroup(&commands[0], id, G_EX_INTERPOLATE_DECOMPOSE, G_EX_PUSH, MODELVIEW, position, rotation,
-                   size, size, component, G_EX_COMPONENT_SKIP, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
+                   size, size, component, vertices, G_EX_COMPONENT_AUTO, G_EX_ORDER_LINEAR,
                    G_EX_EDIT_NONE, G_EX_ASPECT_AUTO, texcoords, G_EX_COMPONENT_AUTO);
     for (int i = 0; i < 2; i++) {
         MEM_W(i * 8, at) = commands[i].values.word0;

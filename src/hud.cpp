@@ -163,6 +163,9 @@
 //   first column cut at the left edge by more texels each game frame and a column gone off there drawn again at the
 //   right: every game frame laid them otherwise, so the scenery was unpaired and stepped at the game's rate while the
 //   course in front of it slid on every frame (n64hub/mario-party-3-recomp#467).
+//   One whose joins came back or went since the last time is unpaired all the same: its strips are cut otherwise than
+//   the frame before's, and paired with them it was torn into bands in the frames between (Mario Party 2's FINISH as
+//   it comes up, n64hub/mario-party-trinity-recomp#334).
 //   A sprite that is a picture behind the scene (mp_hud_sprite_width) is unpaired so too in a game frame its strips lie
 //   otherwise against each other than the last time (their edges and texture coordinates from the first strip's
 //   corner), and left paired where it moved whole, every strip as far, which RT64 slides as one. At another scale it
@@ -2462,8 +2465,19 @@ namespace {
     // (strip_layout), its 40-pixel columns drawn 1.15 times as wide in a wide window, 46 pixels or 46.25 as their sides
     // are rounded: held to exactly the same size, it was unpaired in game frames its layout changed in, and stood still
     // in the frames between (n64hub/mario-party-trinity-recomp#334).
+    // One whose joins all came back or went since didn't only scroll, wherever its strips are: each strip but the last
+    // is then cut a texel short where it was whole, or the other way, and was left out here as one that came, so the
+    // last, which never has a join under it, said alone that the sprite had scrolled. RT64 then paired strips cut
+    // otherwise with each other, and a sprite's second game frame (its joins' first, join_strips) was torn into bands
+    // in the frames between: Mario Party 2's FINISH as it comes up, in the same report.
     bool scrolled(const std::vector<Laid>& was, const std::vector<Laid>& now) {
         if (was.empty() || now.empty() || (was.size() > 512) || (now.size() > 512)) {
+            return false;
+        }
+        auto has_joins = [](const std::vector<Laid>& strips) {
+            return std::any_of(strips.begin(), strips.end(), [](const Laid& l) { return l.joined != 0; });
+        };
+        if (has_joins(was) != has_joins(now)) {
             return false;
         }
         int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
