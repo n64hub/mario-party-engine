@@ -316,12 +316,16 @@
 // matrix as before; so are the train's cars as they drop onto the track at a round's start, faster each frame, and its
 // wheels as it stops.
 //
-// Nor is a part that blinks: moved a tenth of its distance from the eye or more in a frame, back to its place of the
-// frame before that (within a hundredth of its distance, as below). Mario Party 1's Coin Block Bash blinks a player
+// Nor is a part that blinks: moved a tenth of its distance from the eye or more in a frame, back to about its place
+// of the frame before that (off it by at most a quarter of the move). Mario Party 1's Coin Block Bash blinks a player
 // the hammer hit by putting them about 2,100 units off, near the eye and out of view, every other frame, each step as
 // long as the one before, so RT64 didn't take it for a jump: the frames between drew the player halfway, by the
 // field's near fence, and they seemed to warp. A player's every part blinks so, 0.4 of its distance or more, while the
 // parts that go back and forth otherwise there (a coin bag bouncing, a part shaking) move under 0.05.
+// It comes back to about its place, not to it: a player walks on and swings their limbs while they blink. Held to a
+// hundredth of its distance from the eye, a walking player's parts were some of them past it in some frames, more of
+// them on the way out, as the place out of view is near the eye. The frames between then drew the player whole by the
+// near fence, or torn, the legs on the field and the head by the fence (n64hub/mario-party-trinity-recomp#359).
 //
 // Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
 // as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
@@ -996,9 +1000,12 @@ namespace {
     constexpr float SPIN_TRACE = 2.9696f;
     // cos(30 degrees): how near a turn's axis is to the one before, at least, to go on with it.
     constexpr float SPIN_SAME = 0.8660f;
-    // How far a part moved in a frame, at least, for its move back to where it was the frame before to be a blink: a tenth
-    // of its distance from the eye.
+    // How far a part moved in a frame, at least, for its move back to about where it was the frame before to be a blink: a
+    // tenth of its distance from the eye.
     constexpr float BLINK = 0.1f;
+    // How far from its place of the frame before that such a move may bring it, at most, to be a blink back (the header
+    // says why): a quarter of the move.
+    constexpr float BLINK_BACK = 0.25f;
     // How far a part that turned far may lie from where its step of the frame before goes on to, at most, to have only
     // turned on its way (the header says how): a quarter of its step.
     constexpr float ALONG = 0.25f;
@@ -1568,6 +1575,18 @@ namespace {
             lb += b[c] * b[c];
         }
         return std::sqrt(d) > (BLINK * std::sqrt(std::fmax(la, lb)));
+    }
+
+    // Whether a part that moved as far as a blink from one origin to the other came back by it to about its place of the
+    // frame before that, however it went on meanwhile (the header says why).
+    bool blink_back(const float before[3], const float from[3], const float to[3]) {
+        float off = 0.0f;
+        float step = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            off += (to[c] - before[c]) * (to[c] - before[c]);
+            step += (to[c] - from[c]) * (to[c] - from[c]);
+        }
+        return blink_far(from, to) && (off <= (BLINK_BACK * BLINK_BACK * step));
     }
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
@@ -2712,8 +2731,8 @@ namespace {
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
     // with its turn of the frame before or swings a figure's limb (the header says how), or it blinked: it moved a tenth of
-    // its distance from the eye or more since the frame before, back to its place of the frame before that, or it passed
-    // the eye (the header says how). Whether it turned at all since the frame before goes in turned, whether it turned
+    // its distance from the eye or more since the frame before, back to about its place of the frame before that, or it
+    // passed the eye (the header says how). Whether it turned at all since the frame before goes in turned, whether it turned
     // more than 75 degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before
     // in moved, whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its
     // way, which is interpolated with its turn at its own (the header says how), in spun.
@@ -2819,8 +2838,8 @@ namespace {
                     }
                 }
             }
-            blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
-                      same_place(it->second.before, origin);
+            blinked = (it->second.before_frame == frame - 2) &&
+                      blink_back(it->second.before, it->second.origin, origin);
             if (moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f))) {
                 // Where its step came nearest the eye, against how far it came along the line of sight.
                 float way[3];
