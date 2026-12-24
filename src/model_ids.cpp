@@ -996,6 +996,9 @@ namespace {
     // How far a part moved in a frame, at least, for its move back to where it was the frame before to be a blink: a tenth
     // of its distance from the eye.
     constexpr float BLINK = 0.1f;
+    // How far from its place of the frame before that such a move may bring it, at most, to be a blink back (the header
+    // says why): a quarter of the move.
+    constexpr float BLINK_BACK = 0.25f;
     // How far a part that turned far may lie from where its step of the frame before goes on to, at most, to have only
     // turned on its way (the header says how): a quarter of its step.
     constexpr float ALONG = 0.25f;
@@ -1565,6 +1568,18 @@ namespace {
             lb += b[c] * b[c];
         }
         return std::sqrt(d) > (BLINK * std::sqrt(std::fmax(la, lb)));
+    }
+
+    // Whether a part that moved as far as a blink from one origin to the other came back by it to about its place of the
+    // frame before that, however it went on meanwhile (the header says why).
+    bool blink_back(const float before[3], const float from[3], const float to[3]) {
+        float off = 0.0f;
+        float step = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            off += (to[c] - before[c]) * (to[c] - before[c]);
+            step += (to[c] - from[c]) * (to[c] - from[c]);
+        }
+        return blink_far(from, to) && (off <= (BLINK_BACK * BLINK_BACK * step));
     }
 
     // The copy's number (the header says how it is chosen), or -1 where the part's 32 are all drawn in the frame.
@@ -2816,8 +2831,8 @@ namespace {
                     }
                 }
             }
-            blinked = (it->second.before_frame == frame - 2) && blink_far(it->second.origin, origin) &&
-                      same_place(it->second.before, origin);
+            blinked = (it->second.before_frame == frame - 2) &&
+                      blink_back(it->second.before, it->second.origin, origin);
             if (moved && ((origin[2] < 0.0f) != (it->second.origin[2] < 0.0f))) {
                 // Where its step came nearest the eye, against how far it came along the line of sight.
                 float way[3];
