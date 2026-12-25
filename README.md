@@ -251,7 +251,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
 - `src/fast_forward.cpp`: Fast-Forward, a button to hold that plays the game three times as fast, for what a player has
   seen before (the computer players' turns, the bank, the board's events). The retraces come three times as often
   (`ultramodern::delay_vis`), so the game does all its work and nothing is skipped; its sound plays as much faster,
-  higher in pitch. Off in an online match and while a menu is open. The input is RecompFrontend's
+  higher in pitch. Two options on the General tab: Fast-Forward Speed, 2x to 5x, and Fast-Forward Button, Hold or
+  Toggle (one press on, the next off). Off in an online match and while a menu is open. The input is RecompFrontend's
   `RECOMPINPUT_FAST_FORWARD`.
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
@@ -290,10 +291,10 @@ Anything else the games share comes here when a change needs it in more than one
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
-  Text (`mp_window_text::add`), makes Nearest its Graphics tab's Texture Filtering default
-  (`mp_texture_filter::default_nearest`) and adds Input Lag and Console Grain to that tab (`mp_input_lag::add`,
-  `mp_console_grain::add`), calls `mp_default_controls::set` before it makes its Controls tab, and its
-  `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
+  Text (`mp_window_text::add`) and Fast-Forward's two (`mp_fast_forward::add`), makes Nearest its Graphics tab's Texture
+  Filtering default (`mp_texture_filter::default_nearest`) and adds Input Lag and Console Grain to that tab
+  (`mp_input_lag::add`, `mp_console_grain::add`), calls `mp_default_controls::set` before it makes its Controls tab, and
+  its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
 - Fast-Forward: `CMakeLists.txt` sets `RECOMPINPUT_FAST_FORWARD` ON before RecompFrontend, and `src/main/main.cpp` gives
   the runtime `mp_fast_forward::retrace` as its `vi_callback` and plays its sound at `mp_fast_forward::speed()` times
