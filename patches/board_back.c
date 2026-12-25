@@ -471,7 +471,11 @@ void board_back_tile_around(Gfx** gfx, s32 x, s32 y, void* const around[9]) {
         board_back_tile(gfx, x, y, around[4], around[5], around[7], around[8]);
         return;
     }
+    // The pictures lie past the first 16 MB, and RT64 takes an address as 24 bits, as the console does, unless told that it
+    // is whole.
+    gEXSetRDRAMExtended((*gfx)++, 1);
     gDPSetTextureImage((*gfx)++, G_IM_FMT_RGBA, G_IM_SIZ_32b, COLOR_LINE, picture);
+    gEXSetRDRAMExtended((*gfx)++, 0);
     for (top = 0; top < TILE_HEIGHT; top += COLOR_ROWS) {
         gDPPipeSync((*gfx)++);
         gDPSetTile((*gfx)++, G_IM_FMT_RGBA, G_IM_SIZ_32b, COLOR_LINE_WORDS, 0, G_TX_LOADTILE, 0,
