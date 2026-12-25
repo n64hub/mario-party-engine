@@ -235,45 +235,67 @@ namespace {
             return;
         }
 
-        // The samples these pixels blend, each row of them blended to the picture's columns first.
-        const int first_row = -REACH;
+        // The samples these pixels blend, each row of them blended to the picture's columns first. A cut to another part of
+        // the board makes every picture on screen in one frame, so these loops are ones the compiler does several pixels
+        // at a time.
+        constexpr int MOST_ROWS = HEIGHT + 2 * REACH;
+        constexpr int MOST_COLUMNS = WIDTH + 2 * REACH;
+        static thread_local int32_t blended[2][MOST_ROWS][WIDTH + 1];
+        const int home_columns = WIDTH / colors->step_x;
+        const int home_rows = HEIGHT / colors->step_y;
         const int rows = (height - 1) / colors->step_y + 1 + 2 * REACH;
         const int columns = (width - 1) / colors->step_x + 1 + 2 * REACH;
-        static thread_local std::vector<Color> samples, blended;
-        samples.resize(columns);
-        blended.resize(rows * width);
         for (int row = 0; row < rows; row++) {
+            int32_t samples[2][MOST_COLUMNS];
+            const int y = row - REACH;
+            const bool inside = y >= 0 && y < home_rows;
             for (int column = 0; column < columns; column++) {
-                samples[column] = color_at(around, right, below, column - REACH, first_row + row);
-            }
-            for (int x = 0; x < width; x++) {
-                const Blend blend = blend_of(x, colors->step_x);
-                Color sum = { 0, 0 };
-                for (int i = 0; i < 4; i++) {
-                    const Color& from = samples[blend.first + i + REACH];
-                    sum.u += from.u * blend.weights[i];
-                    sum.v += from.v * blend.weights[i];
+                const int x = column - REACH;
+                if (inside && x >= 0 && x < home_columns) {
+                    samples[0][column] = colors->u[y * home_columns + x];
+                    samples[1][column] = colors->v[y * home_columns + x];
+                } else {
+                    const Color color = color_at(around, right, below, x, y);
+                    samples[0][column] = color.u;
+                    samples[1][column] = color.v;
                 }
-                blended[row * width + x] = sum;
+            }
+            for (int of = 0; of < 2; of++) {
+                const int32_t* from = samples[of];
+                int32_t* line = blended[of][row];
+                if (colors->step_x == 1) {
+                    for (int x = 0; x < width; x++) {
+                        line[x] = from[x + REACH] * 128;
+                    }
+                    continue;
+                }
+                // blend_of's, for an even column and the odd one after it.
+                for (int i = 0; i < (width + 1) / 2; i++) {
+                    line[i * 2] = from[i] * -3 + from[i + 1] * 29 + from[i + 2] * 111 + from[i + 3] * -9;
+                    line[i * 2 + 1] = from[i + 1] * -9 + from[i + 2] * 111 + from[i + 3] * 29 + from[i + 4] * -3;
+                }
             }
         }
         for (int y = 0; y < height; y++) {
             const Blend blend = blend_of(y, colors->step_y);
-            for (int x = 0; x < width; x++) {
-                int32_t u = 0;
-                int32_t v = 0;
-                for (int i = 0; i < 4; i++) {
-                    const Color& from = blended[(blend.first + i - first_row) * width + x];
-                    u += from.u * blend.weights[i];
-                    v += from.v * blend.weights[i];
-                }
+            const auto blended_at = [&](const int32_t (&from)[MOST_ROWS][WIDTH + 1], int x) {
+                const int row = blend.first + REACH;
+                const int32_t sum = from[row][x] * blend.weights[0] + from[row + 1][x] * blend.weights[1] +
+                                    from[row + 2][x] * blend.weights[2] + from[row + 3][x] * blend.weights[3];
                 // 14 fractional bits, 10 of them kept, and the game's own 6 of its factors.
-                u = (u >> 4) - (128 << 10);
-                v = (v >> 4) - (128 << 10);
-                const int32_t bright = colors->y[y * WIDTH + x] * (1 << 16);
-                to[y * PICTURE_WIDTH + x] = (color_byte(bright + 90 * v) << 24) |
-                                            (color_byte(bright - 22 * u - 46 * v) << 16) |
-                                            (color_byte(bright + 113 * u) << 8) | ((game_pixel_at(x, y) & 1) ? 0xFF : 0);
+                return (sum >> 4) - (128 << 10);
+            };
+            const int16_t* bright_line = &colors->y[y * WIDTH];
+            uint32_t line[WIDTH];
+            for (int x = 0; x < width; x++) {
+                const int32_t u = blended_at(blended[0], x);
+                const int32_t v = blended_at(blended[1], x);
+                const int32_t bright = bright_line[x] * (1 << 16);
+                line[x] = (color_byte(bright + 90 * v) << 24) | (color_byte(bright - 22 * u - 46 * v) << 16) |
+                          (color_byte(bright + 113 * u) << 8);
+            }
+            for (int x = 0; x < width; x++) {
+                to[y * PICTURE_WIDTH + x] = line[x] | ((game_pixel_at(x, y) & 1) ? 0xFF : 0);
             }
         }
     }
