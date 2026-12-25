@@ -28,6 +28,7 @@ void mp_default_controls::set() {
     recompinput::set_default_mapping_for_controller(GameInput::FAST_FORWARD, { button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) });
     recompinput::set_default_mapping_for_keyboard(GameInput::FAST_FORWARD, { InputField::keyboard(SDL_SCANCODE_TAB) });
     recompinput::set_game_input_description(GameInput::FAST_FORWARD,
-        "Hold to play the game three times as fast, its sound too. It does nothing in online play.");
+        "Plays the game faster, its sound too. How fast, and whether to hold it or press it once, are on the General tab. "
+        "It does nothing in online play.");
 #endif
 }

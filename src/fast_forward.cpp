@@ -1,6 +1,8 @@
 // Fast-Forward, the same in every game: while a player holds its button (the pad's right shoulder button or Tab, unless
 // they bind another on the Controls tab), the game runs three times as fast, for the parts a player has seen before: the
-// computer players' turns, the bank, the board's events. Let go, it is back at the console's speed.
+// computer players' turns, the bank, the board's events. Let go, it is back at the console's speed. Two options on the
+// General tab change that: Fast-Forward Speed, from two to five times, and Fast-Forward Button, whose Toggle turns it on
+// at one press and off at the next, for a whole turn or more without a finger on the button.
 //
 // The games take a frame every two retraces and count their time in them, so it is the retraces that come faster: each
 // one held asks the runtime to bring the next forward by the part of a retrace that isn't waited (ultramodern::delay_vis,
@@ -8,29 +10,82 @@
 // what would have happened; a computer that can't draw them that fast runs the game as fast as it can. A game's sound
 // (its main.cpp) plays as much faster, higher in pitch, or it would fall behind the picture (sound_speed()).
 //
-// Not in an online match, whose copies play at one pace, and not while a menu is open, as no button reaches the game.
+// Not in an online match, whose copies play at one pace (one turned on before a match is off after it), and not while a
+// menu is open, as no button reaches the game; one turned on goes on when the menu closes.
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
+#include <variant>
+#include <vector>
 
+#include "librecomp/config.hpp"
 #include "recompinput/recompinput.h"
+#include "recompinput/input_state.h"
 #include "recompinput/profiles.h"
 #include "ultramodern/ultramodern.hpp"
 #include "netplay/engine_native.h"
 #include "fast_forward.h"
 
 namespace {
-    // Three: a computer player's turn goes by in a few seconds, and a player can still follow it and let go in time.
-    constexpr uint32_t held_speed = 3;
+    // The values are the speeds themselves. Three by default: a computer player's turn goes by in a few seconds, and a
+    // player can still follow it and stop in time.
+    enum class Speed {
+        Two = 2,
+        Three,
+        Four,
+        Five,
+        OptionCount
+    };
+    const std::vector<recomp::config::ConfigOptionEnumOption> speed_options = {
+        {Speed::Two, "2x", "2x"},
+        {Speed::Three, "3x", "3x"},
+        {Speed::Four, "4x", "4x"},
+        {Speed::Five, "5x", "5x"},
+    };
+    const std::string speed_option = "fast_forward_speed";
+    constexpr Speed default_speed = Speed::Three;
+
+    enum class Button {
+        Hold,
+        Toggle,
+        OptionCount
+    };
+    const std::vector<recomp::config::ConfigOptionEnumOption> button_options = {
+        {Button::Hold, "Hold", "Hold"},
+        {Button::Toggle, "Toggle", "Toggle"},
+    };
+    const std::string button_option = "fast_forward_button";
+    constexpr Button default_button = Button::Hold;
+
+    // The options, set by the menu's thread and read by the VI thread.
+    std::atomic<uint32_t> fast_speed = static_cast<uint32_t>(default_speed);
+    std::atomic<bool> button_toggles = default_button == Button::Toggle;
 
     std::atomic<uint32_t> current_speed = 1;
 
     uint32_t wanted_speed() {
 #if defined(RECOMPINPUT_FAST_FORWARD) && defined(ULTRAMODERN_DELAY_VIS)
-        if (recompinput::profiles::is_input_held(recompinput::GameInput::FAST_FORWARD) && !mp_netplay::match_on_now()) {
-            return held_speed;
+        static bool turned_on = false;
+        static bool was_held = false;
+
+        const bool match_on = mp_netplay::match_on_now();
+        if (match_on || recompinput::game_input_disabled()) {
+            turned_on = turned_on && !match_on;
+            // Held as the menu closes, it was pressed for the menu (or to bind it): no press for the game.
+            was_held = true;
+            return 1;
+        }
+
+        const bool held = recompinput::profiles::is_input_held(recompinput::GameInput::FAST_FORWARD);
+        const bool pressed = held && !was_held;
+        was_held = held;
+        const bool toggles = button_toggles.load(std::memory_order_relaxed);
+        turned_on = toggles && turned_on != pressed;
+        if (toggles ? turned_on : held) {
+            return fast_speed.load(std::memory_order_relaxed);
         }
 #endif
         return 1;
@@ -65,6 +120,44 @@ namespace {
 #endif
 }
 
+void mp_fast_forward::add(recomp::config::Config& general) {
+    using recomp::config::ConfigValueVariant;
+    using recomp::config::OptionChangeContext;
+
+    general.add_enum_option(
+        speed_option,
+        "Fast-Forward Speed",
+        "How many times as fast the game plays with the Fast-Forward button, which is on the Controls tab."
+        "<br/>"
+        "A computer that can't draw the game that fast plays it as fast as it can.",
+        speed_options,
+        default_speed
+    );
+    general.add_enum_option(
+        button_option,
+        "Fast-Forward Button",
+        "How the Fast-Forward button works."
+        "<br/>"
+        "<b>Hold:</b> the game is faster for as long as the button is held. "
+        "<b>Toggle:</b> one press makes it faster, and the next puts it back.",
+        button_options,
+        default_button
+    );
+    general.add_option_change_callback(speed_option,
+        [](ConfigValueVariant cur_value, ConfigValueVariant, OptionChangeContext change_context) {
+            if (change_context != OptionChangeContext::Temporary) {
+                fast_speed.store(std::get<uint32_t>(cur_value), std::memory_order_relaxed);
+            }
+        });
+    general.add_option_change_callback(button_option,
+        [](ConfigValueVariant cur_value, ConfigValueVariant, OptionChangeContext change_context) {
+            if (change_context != OptionChangeContext::Temporary) {
+                button_toggles.store(static_cast<Button>(std::get<uint32_t>(cur_value)) == Button::Toggle,
+                    std::memory_order_relaxed);
+            }
+        });
+}
+
 void mp_fast_forward::retrace() {
     const uint32_t speed = wanted_speed();
     current_speed.store(speed, std::memory_order_relaxed);
@@ -97,11 +190,11 @@ uint32_t mp_fast_forward::speed() {
     return current_speed.load(std::memory_order_relaxed);
 }
 
-// The game makes its sound a retrace at a time, and the retraces come a little under three times as fast, or well under
-// on a busy computer or a page. Played at three times all the same, the sound ran out between buffers, a short silence
+// The game makes its sound a retrace at a time, and the retraces come a little under that many times as fast, or well under
+// on a busy computer or a page. Played at the full speed all the same, the sound ran out between buffers, a short silence
 // many times a second. So with less than enough queued it plays slower, down to the console's speed, and settles where
 // it is played as fast as it is made. What is queued is averaged over some buffers, or the pitch would waver with each
-// one. Enough is more than a game keeps at the console's speed: a retrace that comes late is three of the game's own.
+// one. Enough is more than a game keeps at the console's speed: a retrace that comes late is several of the game's own.
 float mp_fast_forward::sound_speed(uint64_t queued_microseconds) {
     constexpr float enough_microseconds = 60000.0f;
     constexpr float new_share = 0.1f;
