@@ -367,8 +367,8 @@ namespace {
     // Only the game's thread draws.
     Pictures pictures;
     // The tiles read this frame: each is the neighbor of eight others.
-    std::unordered_map<uint32_t, Tile> read;
-    uint32_t read_frame = 0;
+    std::unordered_map<uint32_t, Tile> tiles_read;
+    uint32_t tiles_read_frame = 0;
 
     MpBackgroundTile gray_tile;
     bool gray_known = false;
@@ -444,12 +444,12 @@ extern "C" void recomp_background_colors(uint8_t* rdram, recomp_context* ctx) {
         }
         MEM_W(0, state) = static_cast<int32_t>(static_cast<uint32_t>(memory - rdram) + 0x80000000u);
         pictures.reset(static_cast<uint32_t>(memory - rdram));
-        read.clear();
+        tiles_read.clear();
     }
     const uint32_t frame = static_cast<uint32_t>(MEM_W(4, state));
-    if (frame != read_frame) {
-        read_frame = frame;
-        read.clear();
+    if (frame != tiles_read_frame) {
+        tiles_read_frame = frame;
+        tiles_read.clear();
     }
 
     Around around;
@@ -458,7 +458,7 @@ extern "C" void recomp_background_colors(uint8_t* rdram, recomp_context* ctx) {
         const gpr address = static_cast<gpr>(static_cast<int32_t>(MEM_W(i * 4, tiles)));
         if (address != 0) {
             const uint32_t at = offset_of(address);
-            auto [found, is_new] = read.try_emplace(at);
+            auto [found, is_new] = tiles_read.try_emplace(at);
             if (is_new) {
                 found->second = read_tile(rdram, at);
             }
