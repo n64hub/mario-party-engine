@@ -291,16 +291,17 @@ Anything else the games share comes here when a change needs it in more than one
   `src/character_models.cpp` (a game that draws the high detail models),
   `src/window_text.cpp` (a game whose patches hide a message box's text),
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/console_grain.cpp`, `src/texture_filter.cpp`,
-  `src/background_colors.cpp`, `src/background_tiles.cpp`, `src/default_controls.cpp`, `src/fast_forward.cpp`, `src/launcher_background.cpp`,
+  `src/background_colors.cpp`, `src/background_tiles.cpp`, `src/default_controls.cpp`,
+  `src/fast_forward.cpp`, `src/launcher_background.cpp`,
   `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
   `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
   Text (`mp_window_text::add`) and Fast-Forward's two (`mp_fast_forward::add`), makes Nearest its Graphics tab's Texture
-  Filtering default (`mp_texture_filter::default_nearest`) and adds Input Lag and Console Grain to that tab
-  (`mp_input_lag::add`, `mp_console_grain::add`), and Background Colors (`mp_background_colors::add`), calls `mp_default_controls::set` before it makes its Controls tab, and
-  its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
+  Filtering default (`mp_texture_filter::default_nearest`) and adds Input Lag, Console Grain and Background Colors to that tab
+  (`mp_input_lag::add`, `mp_console_grain::add`, `mp_background_colors::add`), calls `mp_default_controls::set` before
+  it makes its Controls tab, and its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
 - Background Colors: `us.toml` hooks the start of the decoder's tile function (`mp_background_tile_start`, with the
   pixels' address and the pixels a line) and of its functions that make a block's samples pixels
