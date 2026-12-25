@@ -46,6 +46,8 @@
 //   pixels across a big map, and showed the black past the tiles picked at a window's edge.
 // - board_back_tile: a 64x48 tile at its place on the map, with the texels past its right and bottom edges that its
 //   neighbours on the map hold, so that a filtered tile meets them without a seam (below).
+// - board_back_tile_around: the same from a 32-bit picture of the tile that holds those texels already, made of the colors
+//   the ROM stores (src/background_colors.cpp), where Background Colors is Full Color.
 // - board_back_quad: a texture the game loaded, as a textured quad at its place on the map.
 // - board_back_archive: where a tile in one of a game's slots past its own is read to and decompressed from, its own
 //   buffer rather than the game's heap, which the game sized for the tiles it draws under 4:3. Held to a few tiles past
@@ -440,6 +442,51 @@ void board_back_tile(Gfx** gfx, s32 x, s32 y, void* tile, void* right, void* bel
         gDPSetTileSize((*gfx)++, G_TX_RENDERTILE, 0, 0, (TILE_WIDTH - (right == NULL)) << G_TEXTURE_IMAGE_FRAC,
                        (PART_ROWS - ((rows <= PART_ROWS) && (below == NULL))) << G_TEXTURE_IMAGE_FRAC);
         board_back_quad(gfx, x, y + top, TILE_WIDTH, PART_ROWS, 0, 0);
+    }
+}
+
+// The full colors' picture of a tile: 65x49 texels of 32 bits, its lines 68, the last row and column those of the tiles
+// past it (src/background_tiles.cpp). TMEM holds 15 lines of 65, so a tile is drawn in four parts of 12 rows, each with
+// the row past it.
+#define COLOR_LINE 68
+#define COLOR_ROWS 12
+#define COLOR_LINE_WORDS (((TILE_WIDTH + 1) * 2 + 7) >> 3)
+
+static BoardBackColorsOf colors_of;
+static BoardBackColors colors;
+
+void board_back_colors(BoardBackColorsOf of) {
+    colors_of = of;
+}
+
+void board_back_tile_around(Gfx** gfx, s32 x, s32 y, void* const around[9]) {
+    u8* picture = NULL;
+    s32 top;
+
+    if (colors_of != NULL) {
+        colors.frame = frame;
+        picture = colors_of(around, &colors);
+    }
+    if (picture == NULL) {
+        board_back_tile(gfx, x, y, around[4], around[5], around[7], around[8]);
+        return;
+    }
+    gDPSetTextureImage((*gfx)++, G_IM_FMT_RGBA, G_IM_SIZ_32b, COLOR_LINE, picture);
+    for (top = 0; top < TILE_HEIGHT; top += COLOR_ROWS) {
+        gDPPipeSync((*gfx)++);
+        gDPSetTile((*gfx)++, G_IM_FMT_RGBA, G_IM_SIZ_32b, COLOR_LINE_WORDS, 0, G_TX_LOADTILE, 0,
+                   G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK,
+                   G_TX_NOLOD);
+        gDPLoadSync((*gfx)++);
+        gDPLoadTile((*gfx)++, G_TX_LOADTILE, 0, top << G_TEXTURE_IMAGE_FRAC, TILE_WIDTH << G_TEXTURE_IMAGE_FRAC,
+                    (top + COLOR_ROWS) << G_TEXTURE_IMAGE_FRAC);
+        gDPPipeSync((*gfx)++);
+        gDPSetTile((*gfx)++, G_IM_FMT_RGBA, G_IM_SIZ_32b, COLOR_LINE_WORDS, 0, G_TX_RENDERTILE, 0,
+                   G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK,
+                   G_TX_NOLOD);
+        gDPSetTileSize((*gfx)++, G_TX_RENDERTILE, 0, 0, TILE_WIDTH << G_TEXTURE_IMAGE_FRAC,
+                       COLOR_ROWS << G_TEXTURE_IMAGE_FRAC);
+        board_back_quad(gfx, x, y + top, TILE_WIDTH, COLOR_ROWS, 0, 0);
     }
 }
 
