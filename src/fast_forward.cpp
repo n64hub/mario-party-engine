@@ -37,16 +37,16 @@ namespace {
     }
 
 #if defined(__EMSCRIPTEN__) && defined(ULTRAMODERN_DELAY_VIS)
-    // On a page the VI thread's own wait is no use for a retrace a third as long: where the browser's timed waits end
-    // late (Firefox on Windows, by up to 15 ms) it takes one retrace a frame of the display, so a 60 Hz one held the game
-    // at the console's speed, button or not. So the wait for the next retrace is made here, and the VI thread finds it due
-    // already: in sleeps of 1 ms while they end on time, and once they don't, and for the last of it, by watching the
-    // clock, which keeps a core busy for as long as the button is held.
+    // On a page the VI thread's own wait is no use for a retrace a third as long: the browser's timed waits can end late
+    // (Firefox's on Windows by up to 15 ms), and with them Mario Party 3 took some 125 retraces a second in Chrome, not
+    // 180. So the wait for the next retrace is made here, and the VI thread finds it due already (retrace()): in sleeps
+    // of 1 ms while there is time for two as long as they have been taking, and the rest by watching the clock, which on
+    // a browser whose sleeps are long keeps a core busy for as long as the button is held.
     void wait_for_retrace(std::chrono::microseconds length, bool first) {
         using namespace std::chrono_literals;
         using clock = std::chrono::steady_clock;
         static clock::time_point due;
-        static uint32_t late_sleeps = 0;
+        static clock::duration sleep_takes = 1ms;
 
         // One that comes late is made up for by the next few, but no more than two of them: a longer stop is over.
         const clock::time_point now = clock::now();
@@ -56,9 +56,9 @@ namespace {
             if (before >= due) {
                 return;
             }
-            if (late_sleeps < 3 && due - before > 2ms) {
+            if (due - before > 2 * sleep_takes) {
                 std::this_thread::sleep_for(1ms);
-                late_sleeps += clock::now() - before > 5ms;
+                sleep_takes += (clock::now() - before - sleep_takes) / 10;
             }
         }
     }
@@ -80,13 +80,13 @@ void mp_fast_forward::retrace() {
     static uint32_t last_speed = 1;
     if (speed != 1) {
         constexpr int64_t retrace_us = 1000000 / 60;
-        ultramodern::delay_vis(std::chrono::microseconds(-(retrace_us - retrace_us / speed)));
 #ifdef __EMSCRIPTEN__
-        // The first is brought half a retrace further forward: a page's retrace can come that much before its time.
-        if (last_speed == 1) {
-            ultramodern::delay_vis(std::chrono::microseconds(-retrace_us / 2));
-        }
+        // Two whole retraces forward, so it is due whatever the time: the VI thread counts each retrace from the time
+        // there is, not from the last one's, so less can still leave it one to wait for.
+        ultramodern::delay_vis(std::chrono::microseconds(-2 * retrace_us));
         wait_for_retrace(std::chrono::microseconds(retrace_us / speed), last_speed == 1);
+#else
+        ultramodern::delay_vis(std::chrono::microseconds(-(retrace_us - retrace_us / speed)));
 #endif
     }
     last_speed = speed;
