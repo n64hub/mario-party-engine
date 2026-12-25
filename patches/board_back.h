@@ -14,9 +14,10 @@
 //     ...for each tile: board_back_tile (or the game's texture load, then board_back_quad)...
 //     board_back_end(gfx);
 
-// The most commands and corners a frame's tiles may take: up to 34 commands and 8 corners a tile.
+// The most commands and corners a frame's tiles may take: up to 40 commands and 16 corners a tile, for the 176 tiles
+// Mario Party 3 draws while one bank of them fades into another.
 #define BOARD_BACK_COMMANDS 8192
-#define BOARD_BACK_CORNERS 2048
+#define BOARD_BACK_CORNERS 3072
 
 // The map (x0, y0, x1, y1) under a picture side pixels wider than 320 on each side, at this view and every view RT64
 // draws between the last frame's and it, unless the view jumped (a cut). Before board_back_view. The view is the
@@ -41,6 +42,18 @@ void board_back_cut(void);
 // A 64x48 tile of 16-bit RGBA texels at (x, y) on the map, and the tiles to its right, below it and below and to its
 // right on the map (NULL where there is none), whose edge texels it is filtered with.
 void board_back_tile(Gfx** gfx, s32 x, s32 y, void* tile, void* right, void* below, void* below_right);
+// board_back_tile in the background's full colors (src/background_colors.cpp), where Background Colors is Full Color and
+// they are known. around is the tile and the eight around it on the map, a row at a time from the one above and to its
+// left (NULL where there is none). A game's patch says once, before it draws, how to ask for a tile's 32-bit pixels
+// (board_back_colors): a function that calls recomp_background_colors, src/background_tiles.cpp's native, which the
+// game's patches/syms.ld gives an address to call it by. Before that, or with no such pixels, it is board_back_tile.
+typedef struct {
+    u32 pictures;
+    s32 frame;
+} BoardBackColors;
+typedef u8* (*BoardBackColorsOf)(void* const* around, BoardBackColors* colors);
+void board_back_colors(BoardBackColorsOf colors_of);
+void board_back_tile_around(Gfx** gfx, s32 x, s32 y, void* const around[9]);
 // A width x height texture at (x, y) on the map, from its texel (s, t), from the texture the game loaded last.
 void board_back_quad(Gfx** gfx, s32 x, s32 y, s32 width, s32 height, s32 s, s32 t);
 void board_back_end(Gfx** gfx);

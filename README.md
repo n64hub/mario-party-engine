@@ -40,7 +40,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   camera's scissor, takes the map away with the 3D, its black out to the window's edges, and the 3D keeps its width
   as it goes. Tiles a game draws see-through (Mario Party's board ending, at an alpha of 0x60 and 0xC0) have no
   black behind them (board_back_begin_blended), so that they blend over the frame before's picture and come to their
-  full brightness as on a console, rather than drawn dim over black around the game's own opaque picture.
+  full brightness as on a console, rather than drawn dim over black around the game's own opaque picture. A tile can be
+  drawn from a 32-bit picture of it (board_back_tile_around), which Background Colors makes.
 - `src/hud.cpp`: a board's HUD past 4:3, the four players' panels drawn at the window's left and right edges (with
   their items, those drawn as triangles too, the hand that carries one out and an item flown to another panel), and a
   picture as wide as the screen (a minigame's sky) stretched over the window wherever the game puts it, through hooks
@@ -241,6 +242,11 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   opening story, and plenty of ordinary 3D) on every such draw, 3D too, a console pixel big and new each game frame,
   as strong as an emulator's (RecompFrontend's `set_console_grain`, RT64's `ditherNoise.consoleStrength` at 2). Off
   keeps RT64's own noise, only on 2D that doesn't use depth and a pixel of the output big.
+- `src/background_colors.cpp` and `src/background_tiles.cpp`: Background Colors on the Graphics tab, Full Color (the
+  default) or Original: a board's background drawn in every color its picture is stored with, 8 bits each of red, green
+  and blue and the color blended between its samples, where the console cuts it to 5 bits and one color for each two
+  pixels. Hooks in a game's tile decoder keep each tile's samples as the game decodes it, the game's own pixels
+  untouched, and `patches/board_back.c` draws the tile from a 32-bit picture made of them.
 - `src/texture_filter.cpp`: Nearest as the default of RecompFrontend's Texture Filtering (on every recomp's Graphics
   tab, Original by default there): every texture drawn sharp, its pixels square, 3D models' too. A settings file
   from a build that saved every option, Original among them, is read as Nearest until its next save.
@@ -285,17 +291,24 @@ Anything else the games share comes here when a change needs it in more than one
   `src/character_models.cpp` (a game that draws the high detail models),
   `src/window_text.cpp` (a game whose patches hide a message box's text),
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/console_grain.cpp`, `src/texture_filter.cpp`,
-  `src/default_controls.cpp`, `src/fast_forward.cpp`, `src/launcher_background.cpp`,
+  `src/background_colors.cpp`, `src/background_tiles.cpp`, `src/default_controls.cpp`,
+  `src/fast_forward.cpp`, `src/launcher_background.cpp`,
   `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
   `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
   Text (`mp_window_text::add`) and Fast-Forward's two (`mp_fast_forward::add`), makes Nearest its Graphics tab's Texture
-  Filtering default (`mp_texture_filter::default_nearest`) and adds Input Lag and Console Grain to that tab
-  (`mp_input_lag::add`, `mp_console_grain::add`), calls `mp_default_controls::set` before it makes its Controls tab, and
-  its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
+  Filtering default (`mp_texture_filter::default_nearest`) and adds Input Lag, Console Grain and Background Colors to that tab
+  (`mp_input_lag::add`, `mp_console_grain::add`, `mp_background_colors::add`), calls `mp_default_controls::set` before
+  it makes its Controls tab, and its `src/main/main.cpp` puts its launcher's picture, built in with file_to_c, behind the menu
   (`mp_launcher_background::set`).
+- Background Colors: `us.toml` hooks the start of the decoder's tile function (`mp_background_tile_start`, with the
+  pixels' address and the pixels a line) and of its functions that make a block's samples pixels
+  (`mp_background_tile_block`, with the pixels' and samples' addresses and the block's rows). `patches/syms.ld` gives
+  `recomp_background_colors` an address, and the patch that draws the tiles hands `board_back_colors` a function that
+  calls it and draws each tile with `board_back_tile_around`. A patch that turns a tile gray in place calls
+  `recomp_background_gray` before and after.
 - Fast-Forward: `CMakeLists.txt` sets `RECOMPINPUT_FAST_FORWARD` ON before RecompFrontend, and `src/main/main.cpp` gives
   the runtime `mp_fast_forward::retrace` as its `vi_callback` and plays its sound at `mp_fast_forward::speed()` times
   the game's sample rate (the converter made again when the speed changes, and the samples left counted at that rate).
