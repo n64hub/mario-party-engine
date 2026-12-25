@@ -4781,29 +4781,33 @@ namespace {
 
     // The texel (s10.5) a texture rectangle zoomed by zoom about centre (quarter pixels) starts at, across (s): the
     // game's rectangle from edge (quarter pixels) at texel, step a pixel (s5.10), zoomed from near to far, which RT64
-    // steps new_step a pixel. RT64 draws a rectangle from the whole pixels its edges are on or right of, its texel at
-    // the first one, and the one at the last as many whole thirty-seconds of a texel on as its steps make, rounded
-    // down, and across them it samples a pixel at its left edge. The zoomed texture is drawn at 4:3's place or ahead of
-    // it, at both ends and so all along, never behind. A step can only be whole 1024ths of a texel, and one 1.125 times smaller is off by up to
-    // a 2048th a pixel, a sixth of a texel across the screen's width. Begun where the game's is, a rectangle's texels
-    // fell further and further behind along it, and where a picture over it ends, the texel it hides at 4:3 showed in
-    // the window's pixel past that edge. Mario Party 2's Archer-ival draws its brick wall over a backdrop of sky, which
-    // the wall hides to its last pixel at 4:3: zoomed 1.125 times in a window 4096 by 2160, a pixel-wide line of the
-    // sky stood the wall's height down its right edge (n64hub/mario-party-2-recomp#367). Ahead by less than a window's
-    // pixel, the pixel left of a picture's edge still shows the texel there at 4:3. Not down (t): a picture the game
-    // draws in bands of rows, each a rectangle of its own, would show a band's next row a window row early, as a line
-    // across where the bands meet (Archer-ival's counter, tried); down, rectangles start at the place their top is
-    // zoomed from.
+    // steps new_step a pixel. RT64 draws it from its own quarter-pixel edges, as all three games have it built
+    // (RT64_SUBPIXEL_TEXRECTS), its texel at the first one, and the one at the last as many whole thirty-seconds of a
+    // texel on as its steps make, rounded down; one in copy mode from the whole pixel its left edge is in to the end of
+    // the one its right edge is in. Taken here to start on the next whole pixel, as RT64 draws one without that, a
+    // rectangle's picture was up to three quarters of a pixel left of its place, by as much as its edge was past a
+    // whole one, so pictures that scroll together shook against each other: the distances on Mario Party 3's
+    // Ridiculous Relay's signs and pipes, digits drawn over the scrolled strip the sign is in
+    // (n64hub/mario-party-trinity-recomp#372).
+    // The zoomed texture is drawn at 4:3's place or ahead of it, at both ends and so all along, never behind. A step can
+    // only be whole 1024ths of a texel, and one 1.125 times smaller is off by up to a 2048th a pixel, a sixth of a texel
+    // across the screen's width. Begun where the game's is, a rectangle's texels fell further and further behind along
+    // it, and where a picture over it ends, the texel it hides at 4:3 showed in the window's pixel past that edge. Mario
+    // Party 2's Archer-ival draws its brick wall over a backdrop of sky, which the wall hides to its last pixel at 4:3:
+    // zoomed 1.125 times in a window 4096 by 2160, a pixel-wide line of the sky stood the wall's height down its right
+    // edge (n64hub/mario-party-2-recomp#367). Ahead by less than a window's pixel, the pixel left of a picture's edge
+    // still shows the texel there at 4:3. Not down (t): a picture the game draws in bands of rows, each a rectangle of
+    // its own, would show a band's next row a window row early, as a line across where the bands meet (Archer-ival's
+    // counter, tried); down, rectangles start at the place their top is zoomed from.
     int32_t zoomed_texel(int32_t edge, int32_t texel, int32_t step, int32_t near, int32_t far, int32_t new_step,
-                         int32_t centre, float zoom) {
-        auto whole = [](int32_t at) { return (at + 3) >> 2; };
-        // The game's rectangle as RT64 draws it at 4:3: its texel a whole pixel at a, thirty-seconds of a texel.
-        int32_t first = whole(edge);
-        auto game = [&](double a) { return texel + (a - first) * step / 32.0; };
-        // The place at 4:3 a whole pixel at a zoomed is zoomed from.
-        auto from = [&](int32_t a) { return (centre + (4.0 * a - centre) / zoom) / 4.0; };
-        int32_t start = whole(near), end = whole(far);
-        int32_t across = (int32_t)(((int64_t)new_step * ((end - start) * 4)) >> 7);
+                         int32_t centre, float zoom, bool copy) {
+        // Where RT64 draws the game's rectangle from at 4:3, and the zoomed one from and to.
+        int32_t first = copy ? (edge & ~3) : edge;
+        int32_t start = copy ? (near & ~3) : near, end = copy ? ((far | 3) + 1) : far;
+        // The game's texel at a place at 4:3, thirty-seconds of a texel, and the place one zoomed is zoomed from.
+        auto game = [&](double a) { return texel + (a - first) * step / 128.0; };
+        auto from = [&](int32_t a) { return centre + (a - centre) / (double)zoom; };
+        int32_t across = (int32_t)(((int64_t)new_step * (end - start)) >> 7);
         // Ahead: on in the texture from the game's, as far as it steps (behind, for a texture run backwards).
         double at_start = game(from(start));
         double at_end = game(from(end)) - across;
@@ -5037,8 +5041,8 @@ namespace {
             // Its texel at its zoomed left edge (zoomed_texel), RT64's steps across it 4 times smaller in copy mode, as
             // it draws one, and its right edge taking in the pixel it is on; at its top edge, the one the game's
             // rectangle drew at the place that edge is zoomed from (s10.5 from s5.10 a pixel, a quarter pixel at a time).
-            int32_t new_s = zoomed_texel(ulx, s, step, left, right | (copy ? 3 : 0), copy ? (new_dsdx >> 2) : new_dsdx,
-                                         HALF * 4, zoom);
+            int32_t new_s =
+                zoomed_texel(ulx, s, step, left, right, copy ? (new_dsdx >> 2) : new_dsdx, HALF * 4, zoom, copy);
             float from_y = centre_y + (top - centre_y) / zoom;
             int32_t new_t = (int32_t)std::lround(t + (from_y - uly) * dtdy / 128.0f);
             GfxCommand zoomed_rect[3];
