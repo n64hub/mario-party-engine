@@ -500,6 +500,11 @@ When it returns non-zero the patch also sets `prc_zero_dead_stack = 1` (`patches
 then zeroes the stack below its stack pointer. The bytes left there from deeper calls differ between copies (a
 different path to the same state leaves different garbage) and would read as a difference; zeroed, they cannot. It is
 0 by default, so a game not in a match is unchanged.
+It does not reach a hole in the frame the process sleeps in (padding, a variable not written yet), which still holds
+what an earlier, deeper call left there. So a function that works with something each copy has its own of, such as
+which of the sound library's real voices are free, clears the stack it used before it returns, on every way out (as
+MP3's `patches/frame_facts.c` does); otherwise two copies in step can read as different until the sleeping function
+returns.
 
 A program with several games in one RDRAM (it swaps a game's memory in when that game plays) needs no second checker:
 the checker hashes whichever game is live. The noise list and the patches' state, though, are each game's own, so such

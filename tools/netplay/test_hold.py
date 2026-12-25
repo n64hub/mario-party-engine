@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves this folder off the path
 
-from np_test import hold_game  # noqa: E402
+from np_test import hold_game, per_seat_holds, stop_at  # noqa: E402
 
 SENDER = 'import socket, sys, time\n' \
          's = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n' \
@@ -53,6 +53,12 @@ class HoldTest(unittest.TestCase):
             p.wait(10)
             sock.close()
         hold_game(p, True)  # a game that has ended: nothing to stop, no error
+
+    def test_a_copy_can_be_stopped_more_than_once(self):
+        holds = per_seat_holds(['--hold', '1:190-193', '--hold', '0:240-242', '--hold', '1:300-306'])
+        self.assertEqual(holds, {1: [(190, 193), (300, 306)], 0: [(240, 242)]})
+        self.assertEqual([stop_at(holds[1], t) for t in (189.9, 190, 193, 300.5, 306)],
+                         [None, (190, 193), None, (300, 306), None])
 
 
 if __name__ == '__main__':
