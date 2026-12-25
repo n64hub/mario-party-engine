@@ -70,6 +70,9 @@ netplay::Session* session();
 // rollback_proof.h).
 bool playing();
 
+// Whether a match is on, connected and not ended, from any thread.
+bool match_on_now();
+
 // How many frames before this one the agreed facts mp_netplay_flush last gave were taken (netplay::Inputs::age): the
 // same on every copy. A game's patch that asks whether something started after the facts were taken counts back by
 // this, not by Session::delay (this copy's own). 0 with no match.

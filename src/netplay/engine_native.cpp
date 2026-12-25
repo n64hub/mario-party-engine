@@ -446,6 +446,10 @@ Hooks& hooks() {
 
 netplay::Session* session() { return current.get(); }
 
+bool match_on_now() {
+    return match_on;
+}
+
 bool playing() {
 #ifdef MP_ROLLBACK_PROOF
     if (mp_rollback::on()) return true;
