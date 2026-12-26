@@ -3,8 +3,8 @@
 //
 //   mp_rewind::Keep keep(picture_widest, picture_sides, zooms);
 //
-// Not for what is set and read within a frame, or only tells one frame's tiles from the last one's: a rewind lands
-// between frames, and the frame after it draws the scene new.
+// Not for what is set and read within a frame: a rewind lands between frames, and the frame after it draws the scene
+// new. A list good for one frame by its number needs the number kept, or the frame after a rewind can have it too.
 
 #pragma once
 

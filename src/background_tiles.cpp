@@ -380,6 +380,8 @@ namespace {
     // The tiles read this frame: each is the neighbor of eight others.
     std::unordered_map<uint32_t, Tile> tiles_read;
     uint32_t tiles_read_frame = 0;
+    // So the frame after a jump back never has the number of the tiles read, which may be another moment's.
+    mp_rewind::Keep keep_frame(tiles_read_frame);
 
     MpBackgroundTile gray_tile;
     bool gray_known = false;
