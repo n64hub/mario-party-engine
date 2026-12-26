@@ -239,12 +239,19 @@ namespace {
 
     // MP_REWIND_TEST=<seconds>:<seed>: a test. Every so often goes back at random, a step a frame or at one jump, and
     // prints what copying and going back cost. Mostly less far than was played since the last time, so the game gets on.
+    // Starts at the first Save State, and never goes back past it: what presses the buttons goes on from there, so the
+    // game must not come to stand at a menu before it.
     struct Test {
         double every = 0.0;
         std::mt19937 random;
-        Clock::time_point next;
-        size_t had = 0;     // the steps there were after the last time
+        Clock::time_point next = Clock::time_point::max();
+        size_t start = 0;   // the steps there were at the start
+        size_t had = 0;     // the steps since then after the last time
         uint32_t left = 0;  // steps to go back, one a frame
+
+        Clock::time_point after_now() const {
+            return Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(every));
+        }
     } test;
 
     struct Costs {
@@ -303,7 +310,7 @@ namespace {
         }
         if (test.every > 0.0) {
             if (test.left == 0 && Clock::now() >= test.next) {
-                const size_t there = history.steps.size();
+                const size_t there = history.steps.size() - std::min(test.start, history.steps.size());
                 const size_t played = there > test.had ? there - test.had : there;
                 const size_t far = test.random() % 4 == 0 ? played + played / 3 : played / 2;
                 const uint32_t most = uint32_t(std::min(there, far));
@@ -311,7 +318,7 @@ namespace {
                 test.had = there - steps;
                 const bool jump = test.random() % 2 == 0;
                 std::fprintf(stderr, "[rewind] test: back %u of %zu steps%s\n", steps, there, jump ? " at once" : "");
-                test.next = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(test.every));
+                test.next = test.after_now();
                 if (jump) {
                     return steps;
                 }
@@ -378,7 +385,6 @@ void mp_rewind::init() {
         char* end = nullptr;
         test.every = std::strtod(spec, &end);
         test.random.seed(*end == ':' ? std::strtoul(end + 1, nullptr, 10) : 1);
-        test.next = Clock::now() + std::chrono::seconds(20);
     }
     if (const char* frames = std::getenv("MP_REWIND_FRAMES"); frames && *frames) {
         frames_between = std::max(1, std::atoi(frames));
@@ -456,6 +462,10 @@ void mp_rewind::frame(uint8_t* rdram) {
         slot.rdram = history.last;
         slot.state = history.last_state;
         mp_netplay_menu::note("State saved.");
+        if (test.every > 0.0 && test.next == Clock::time_point::max()) {
+            test.start = history.steps.size();
+            test.next = test.after_now();
+        }
     }
 
     if (test.every > 0.0) {
