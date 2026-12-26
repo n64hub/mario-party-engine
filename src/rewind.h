@@ -1,11 +1,14 @@
-// Rewind: takes a game back through its last minutes, or to one moment kept (rewind.cpp).
+// Rewind: takes a game back through its last minutes, or to one moment kept (rewind.cpp). In a game built without it
+// (process_rewind.h's MP_REWIND) all of this is nothing, and the game needn't compile rewind.cpp.
 
 #pragma once
 
 #include <cstdint>
 
 #include "librecomp/config.hpp"
+#include "process_rewind.h"
 
+#if MP_REWIND
 namespace mp_rewind {
     // Adds its option to a game's General tab.
     void add(recomp::config::Config& general);
@@ -28,3 +31,14 @@ namespace mp_rewind {
     // Whether the game is being taken back now. Any thread.
     bool rewinding();
 }
+#else
+namespace mp_rewind {
+    inline void add(recomp::config::Config&) {}
+    inline void init() {}
+    inline void frame(uint8_t*) {}
+    inline void not_this_game() {}
+    inline void match_over() {}
+    inline void forget() {}
+    inline bool rewinding() { return false; }
+}
+#endif

@@ -1,10 +1,11 @@
 // Hudson's processes as coroutines of the runtime's, for process_threads.cpp's natives to run them on in a game whose
 // threads are coroutines too (ultramodern/coroutines.hpp): what a game that can be taken back to where it was needs.
-// Only with a runtime that has them: MP_REWIND says so.
+// Only in a game that builds rewind in, which its CMakeLists.txt says with RECOMPINPUT_REWIND, and with a runtime that has
+// them: MP_REWIND says so.
 
 #pragma once
 
-#if __has_include("ultramodern/coroutines.hpp")
+#if defined(RECOMPINPUT_REWIND) && __has_include("ultramodern/coroutines.hpp")
 #define MP_REWIND 1
 
 #include <cstddef>

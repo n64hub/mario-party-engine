@@ -10,29 +10,11 @@
 #include "rewind.h"
 #include "rewind_keep.h"
 
+#if MP_REWIND
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-
-namespace {
-    std::atomic_bool going_back = false;
-}
-
-bool mp_rewind::rewinding() {
-    return going_back.load(std::memory_order_relaxed);
-}
-
-#if !MP_REWIND
-
-void mp_rewind::init() {}
-void mp_rewind::frame(uint8_t*) {}
-void mp_rewind::not_this_game() {}
-void mp_rewind::match_over() {}
-void mp_rewind::add(recomp::config::Config&) {}
-void mp_rewind::forget() {}
-
-#else
-
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -54,6 +36,8 @@ void mp_rewind::forget() {}
 namespace coroutines = ultramodern::coroutines;
 
 namespace {
+    std::atomic_bool going_back = false;
+
     using Clock = std::chrono::steady_clock;
 
     // The game's memory, the runtime's handles and the patches, up to where mods start.
@@ -238,13 +222,11 @@ namespace {
     Button rewind_button, save_button, load_button;
 
     void read_buttons() {
-#ifdef RECOMPINPUT_REWIND
         using recompinput::GameInput;
         const bool off = recompinput::game_input_disabled();
         rewind_button.read(!off && recompinput::profiles::is_input_held(GameInput::REWIND));
         save_button.read(!off && recompinput::profiles::is_input_held(GameInput::SAVE_STATE));
         load_button.read(!off && recompinput::profiles::is_input_held(GameInput::LOAD_STATE));
-#endif
     }
 
     // While Rewind is held the game goes back a step and plays a frame, which draws it: some three times as fast as it
@@ -294,6 +276,10 @@ namespace {
     void ask_for_next_start() {
         coroutines::request((wanted || forced) && coroutines::supported());
     }
+}
+
+bool mp_rewind::rewinding() {
+    return going_back.load(std::memory_order_relaxed);
 }
 
 void mp_rewind::add(recomp::config::Config& general) {
