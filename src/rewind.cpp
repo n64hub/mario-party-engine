@@ -64,7 +64,7 @@ namespace {
     };
 
     struct History {
-        std::vector<uint8_t> last;  // whole pages, more of them as a mod asks for more memory
+        std::vector<uint8_t> last;  // the parts of RDRAM one after another, whole pages of each
         State last_state;
         std::deque<Step> steps;
         size_t size = 0;
@@ -75,6 +75,36 @@ namespace {
         std::vector<uint8_t> rdram;
         State state;
     } slot;
+
+    // RDRAM's parts as they are now. Pages are numbered through them all.
+    std::vector<recomp::game_state::Part> parts;
+
+    size_t whole_pages(size_t size) {
+        return (size + PAGE - 1) / PAGE;
+    }
+
+    size_t size_of(const std::vector<recomp::game_state::Part>& parts) {
+        size_t pages = 0;
+        for (const recomp::game_state::Part& part : parts) {
+            pages += whole_pages(part.size);
+        }
+        return pages * PAGE;
+    }
+
+    // Lists the parts, and whether what is kept of the game has the same: only the last may have grown.
+    bool list_parts(uint8_t* rdram) {
+        const std::vector<recomp::game_state::Part> before = std::exchange(parts, {});
+        recomp::game_state::rdram_parts(rdram, parts);
+        if (parts.size() != before.size()) {
+            return false;
+        }
+        for (size_t i = 0; i + 1 < parts.size(); i++) {
+            if (parts[i].size != before[i].size) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     // The option, set by the menu's thread.
     std::atomic_bool wanted = false;
@@ -110,11 +140,9 @@ namespace {
         recomp::game_state::put_back(from.data() + processes.size);
     }
 
-    // Makes rdram, as big as the last copy, the last copy, and the one before it a step, which history.last_state is still to be moved out of.
-    void add_step(const uint8_t* rdram) {
-        Step step;
-        for (uint32_t page = 0; page < history.last.size() / PAGE; page++) {
-            const uint8_t* now = rdram + page * PAGE;
+    // Adds to a step the pages from `first` on that `now` has otherwise than the last copy, which takes them up.
+    void add_changes(Step& step, uint32_t first, const uint8_t* now, size_t pages) {
+        for (uint32_t page = first; page < first + pages; page++, now += PAGE) {
             uint8_t* then = history.last.data() + page * PAGE;
             if (std::memcmp(now, then, PAGE) == 0) {
                 continue;
@@ -129,6 +157,10 @@ namespace {
             }
             step.pages.push_back({ page, pieces });
         }
+    }
+
+    // The copy before the last one, as a step: the last has taken up what is new but for its state.
+    void add_step(Step&& step) {
         step.state = std::move(history.last_state);
         history.last_state = State();
         history.size += step.size();
@@ -141,14 +173,26 @@ namespace {
 
     // Makes the game's state now the last copy.
     void take_copy(void* rdram_) {
-        const uint8_t* rdram = static_cast<const uint8_t*>(rdram_);
-        const size_t size = (recomp::game_state::rdram_size() + PAGE - 1) / PAGE * PAGE;
-        if (history.last.empty()) {
-            history.last.assign(rdram, rdram + size);
-        } else {
-            // What it grew by was 0 in the copies before.
-            history.last.resize(std::max(size, history.last.size()));
-            add_step(rdram);
+        if (!list_parts(static_cast<uint8_t*>(rdram_))) {
+            history = History();
+            slot = {};
+        }
+        const bool first = history.last.empty();
+        // What it grew by was 0 in the copies before.
+        history.last.resize(std::max(size_of(parts), history.last.size()));
+        Step step;
+        uint32_t page = 0;
+        for (const recomp::game_state::Part& part : parts) {
+            const size_t pages = whole_pages(part.size);
+            if (first) {
+                std::memcpy(history.last.data() + page * PAGE, part.at, pages * PAGE);
+            } else if (!part.still) {
+                add_changes(step, page, part.at, pages);
+            }
+            page += pages;
+        }
+        if (!first) {
+            add_step(std::move(step));
         }
         copy_state(history.last_state);
     }
@@ -172,14 +216,19 @@ namespace {
     }
 
     void put_last_back(void* rdram_) {
-        uint8_t* rdram = static_cast<uint8_t*>(rdram_);
-        for (uint32_t page = 0; page < history.last.size() / PAGE; page++) {
-            const uint8_t* then = history.last.data() + page * PAGE;
-            if (std::memcmp(rdram + page * PAGE, then, PAGE) != 0) {
-                std::memcpy(rdram + page * PAGE, then, PAGE);
+        // The state first: with more games in one runtime it says whose memory is in place.
+        put_back_state(history.last_state);
+        list_parts(static_cast<uint8_t*>(rdram_));
+        history.last.resize(std::max(size_of(parts), history.last.size()));
+        const uint8_t* then = history.last.data();
+        for (const recomp::game_state::Part& part : parts) {
+            uint8_t* now = part.at;
+            for (size_t page = 0; page < whole_pages(part.size); page++, now += PAGE, then += PAGE) {
+                if (std::memcmp(now, then, PAGE) != 0) {
+                    std::memcpy(now, then, PAGE);
+                }
             }
         }
-        put_back_state(history.last_state);
         put_backs++;
         frames_since = 0;
     }
@@ -357,7 +406,9 @@ void mp_rewind::frame(uint8_t* rdram) {
     } else if (load) {
         // A step of its own, so that a rewind goes back to before the load.
         slot.rdram.resize(history.last.size());  // as the last copy grew
-        add_step(slot.rdram.data());
+        Step step;
+        add_changes(step, 0, slot.rdram.data(), slot.rdram.size() / PAGE);
+        add_step(std::move(step));
         history.last_state = slot.state;
         mp_netplay_menu::note("State loaded.");
     }
