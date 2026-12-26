@@ -185,14 +185,14 @@ namespace {
         frames_since = 0;
     }
 
-    // MP_REWIND_TEST=<seconds>:<seed>: a test. Every so often goes back a random part of the history, a step a frame or
-    // at one jump, and prints what copying and going back cost.
+    // MP_REWIND_TEST=<seconds>:<seed>: a test. Every so often goes back at random, a step a frame or at one jump, and
+    // prints what copying and going back cost. Mostly less far than was played since the last time, so the game gets on.
     struct Test {
         double every = 0.0;
         std::mt19937 random;
         Clock::time_point next;
+        size_t had = 0;     // the steps there were after the last time
         uint32_t left = 0;  // steps to go back, one a frame
-        uint32_t jump = 0;  // or at once
     } test;
 
     struct Costs {
@@ -251,10 +251,13 @@ namespace {
         }
         if (test.every > 0.0) {
             if (test.left == 0 && Clock::now() >= test.next) {
-                const uint32_t most = uint32_t(history.steps.size());
+                const size_t there = history.steps.size();
+                const size_t played = there > test.had ? there - test.had : there;
+                const uint32_t most = uint32_t(std::min(there, played + played / 3));
                 const uint32_t steps = most == 0 ? 0 : 1 + test.random() % most;
+                test.had = there - steps;
                 const bool jump = test.random() % 2 == 0;
-                std::fprintf(stderr, "[rewind] test: back %u of %u steps%s\n", steps, most, jump ? " at once" : "");
+                std::fprintf(stderr, "[rewind] test: back %u of %zu steps%s\n", steps, there, jump ? " at once" : "");
                 test.next = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(test.every));
                 if (jump) {
                     return steps;
