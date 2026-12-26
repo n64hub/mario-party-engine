@@ -71,6 +71,8 @@ processes. A coroutine that is dropped or put back isn't unwound.
   buttons lead on from any later moment: a jump back over a choice in a menu is played on without that choice. With
   `<start>` it needs no Save State, and goes back from so many seconds after the program's start, however far.
 - `MP_REWIND_FRAMES=<n>` copies every n game frames rather than 4.
+- `MP_REWIND_CHECK=1` compares all of the game's memory with each copy, and stops the program at a write the copy missed.
+  Slow: not for judging how smoothly a game runs.
 
 A play with random input and these on is the test of a change here: a stale thread, pointer or message shows as a crash
 or a picture that stands still.
