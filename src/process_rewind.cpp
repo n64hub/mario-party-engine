@@ -18,6 +18,7 @@
 #include "crash_report.h"
 #include "librecomp/helpers.hpp"
 #include "librecomp/overlays.hpp"
+#include "rewind_keep.h"
 #include "ultramodern/coroutines.hpp"
 
 namespace coroutines = ultramodern::coroutines;
@@ -44,8 +45,8 @@ namespace {
         uint32_t end_vram;
     } processes;
 
-    // From a resume to the switch back, and no copy is made in between.
-    struct {
+    // From a resume to the switch back.
+    struct Now {
         Process* process = nullptr;
         int scheduler = coroutines::host;
         int32_t reason = 0;
@@ -55,6 +56,9 @@ namespace {
         uint32_t sp = 0;
         uint32_t regs[jmp_regs] = {};
     } now;
+
+    // Plain data, which with the coroutines' own state (the runtime's copy) is all there is to the processes.
+    mp_rewind::Keep keep(processes, now);
     std::exception_ptr carried;
 
     void run_process(const Process& process) {
@@ -182,10 +186,6 @@ void mp_process_rewind::end_all() {
     for (Process& process : processes.each) {
         end(process.key);
     }
-}
-
-mp_process_rewind::State mp_process_rewind::state() {
-    return { &processes, sizeof(processes) };
 }
 
 #endif

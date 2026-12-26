@@ -1,5 +1,5 @@
 // Rewind. Every few frames the game's whole state is copied: its RDRAM, and what the runtime (librecomp/game_state.hpp)
-// and the processes (process_rewind.h) hold of it, stacks included, which is possible because in this mode the game's
+// and the engine (rewind_keep.h) hold of it, stacks included, which is possible because in this mode the game's
 // threads and processes are coroutines on stacks at fixed addresses. Going back puts a copy back and lets the game run
 // the frame after it, which draws it.
 //
@@ -42,7 +42,7 @@ namespace {
     constexpr size_t PAGE = 4096;
     constexpr size_t PIECE = 64;  // a bit of a page's mask
 
-    // The state outside RDRAM: the runtime's and the processes', and what files keep of a scene (rewind_keep.h).
+    // The state outside RDRAM: the runtime's, and what files keep, the processes and their scene's (rewind_keep.h).
     struct State {
         std::vector<uint8_t> runtime;
         std::vector<std::shared_ptr<const void>> kept;
@@ -122,22 +122,15 @@ namespace {
         for (const mp_rewind::Kept* kept : mp_rewind::Kept::all()) {
             state.kept.push_back(kept->copy());
         }
-        std::vector<uint8_t>& to = state.runtime;
-        to.clear();
-        const mp_process_rewind::State processes = mp_process_rewind::state();
-        const uint8_t* bytes = static_cast<const uint8_t*>(processes.at);
-        to.insert(to.end(), bytes, bytes + processes.size);
-        recomp::game_state::copy_out(to);
+        state.runtime.clear();
+        recomp::game_state::copy_out(state.runtime);
     }
 
     void put_back_state(const State& state) {
         for (size_t i = 0; i < state.kept.size(); i++) {
             mp_rewind::Kept::all()[i]->put_back(state.kept[i].get());
         }
-        const std::vector<uint8_t>& from = state.runtime;
-        const mp_process_rewind::State processes = mp_process_rewind::state();
-        std::memcpy(processes.at, from.data(), processes.size);
-        recomp::game_state::put_back(from.data() + processes.size);
+        recomp::game_state::put_back(state.runtime.data());
     }
 
     // Adds to a step the pages from `first` on that `now` has otherwise than the last copy, which takes them up.

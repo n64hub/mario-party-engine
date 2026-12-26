@@ -8,7 +8,6 @@
 #if defined(RECOMPINPUT_REWIND) && __has_include("ultramodern/coroutines.hpp")
 #define MP_REWIND 1
 
-#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -23,12 +22,5 @@ namespace mp_process_rewind {
     std::vector<uint32_t> started();
     void end(uint32_t key);
     void end_all();
-
-    // The processes there are, plain data, which with the coroutines' own state (ultramodern's copy_out) is all of theirs.
-    struct State {
-        void* at;
-        size_t size;
-    };
-    State state();
 }
 #endif
