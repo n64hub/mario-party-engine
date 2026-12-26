@@ -38,6 +38,7 @@
 #include "ultramodern/ultramodern.hpp"
 
 #include "../process_threads.h"
+#include "../rewind.h"
 #include "menu.h"
 #include "pads.h"
 #include "relaunch.h"
@@ -480,6 +481,7 @@ netplay::GameSet identity_before_start(const std::string& mod_game_id) { return 
 void play_match(netplay::Lobby::Match match) {
     std::lock_guard<std::mutex> lock(pending_mutex);
     pending = std::make_unique<netplay::Lobby::Match>(std::move(match));
+    mp_rewind::not_this_game();
 }
 
 bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
@@ -530,6 +532,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         match_on = phase == Phase::On;
     }
     if (phase != Phase::On || !current) {
+        mp_rewind::frame(rdram);
         _return<uint32_t>(ctx, 0);
         return;
     }

@@ -55,6 +55,7 @@
 #include "lightweightsemaphore.h"
 #include "process_threads.h"
 #include "process_rewind.h"
+#include "rewind.h"
 #include "crash_report.h"
 #if MP_REWIND
 #include "ultramodern/coroutines.hpp"
@@ -294,6 +295,7 @@ void mp_prc_end(uint32_t key) {
 void mp_prc_end_all() {
 #if MP_REWIND
     if (ultramodern::coroutines::enabled()) {
+        mp_rewind::forget();
         mp_process_rewind::end_all();
         return;
     }

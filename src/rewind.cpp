@@ -1,21 +1,291 @@
-// Rewind.
+// Rewind. Every few frames the game's whole state is copied: its RDRAM, and what the runtime (librecomp/game_state.hpp)
+// and the processes (process_rewind.h) hold of it, stacks included, which is possible because in this mode the game's
+// threads and processes are coroutines on stacks at fixed addresses. Going back puts a copy back and lets the game run
+// the frame after it, which draws it.
+//
+// A copy is kept as what the next one changed: `last` is the newest whole, and each step before it holds the old bytes
+// of the pieces of RDRAM that differ, so going back undoes them one by one.
 
 #include "process_rewind.h"
 #include "rewind.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
-#if MP_REWIND
+namespace {
+    std::atomic_bool going_back = false;
+}
+
+bool mp_rewind::rewinding() {
+    return going_back.load(std::memory_order_relaxed);
+}
+
+#if !MP_REWIND
+
+void mp_rewind::init() {}
+void mp_rewind::frame(uint8_t*) {}
+void mp_rewind::not_this_game() {}
+void mp_rewind::forget() {}
+
+#else
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <random>
+#include <vector>
+
+#include "librecomp/addresses.hpp"
+#include "librecomp/game_state.hpp"
 #include "ultramodern/coroutines.hpp"
-#endif
+
+namespace coroutines = ultramodern::coroutines;
+
+namespace {
+    using Clock = std::chrono::steady_clock;
+
+    // The game's memory, the runtime's handles and the patches, up to where mods start.
+    constexpr size_t RDRAM_SIZE = uint32_t(recomp::mod_rdram_start) - 0x80000000u;
+    constexpr size_t PAGE = 4096;
+    constexpr size_t PIECE = 64;  // a bit of a page's mask
+    constexpr size_t PAGES = RDRAM_SIZE / PAGE;
+
+    // The pieces of RDRAM two copies differ in, as the older had them, and the older's state outside it.
+    struct Step {
+        struct Page {
+            uint32_t page;
+            uint64_t pieces;
+        };
+        std::vector<Page> pages;
+        std::vector<uint8_t> old;
+        std::vector<uint8_t> state;
+
+        size_t size() const {
+            return pages.size() * sizeof(Page) + old.size() + state.size();
+        }
+    };
+
+    struct History {
+        std::vector<uint8_t> last;
+        std::vector<uint8_t> last_state;
+        std::deque<Step> steps;
+        size_t size = 0;
+    } history;
+
+    uint32_t frames_between = 4;
+    size_t most_bytes = size_t(256) << 20;
+
+    // Counts the times a copy was put back: the one thing that tells a second return from copying from the first.
+    uint32_t put_backs = 0;
+    uint32_t frames_since = 0;
+
+    void copy_state(std::vector<uint8_t>& to) {
+        to.clear();
+        const mp_process_rewind::State processes = mp_process_rewind::state();
+        const uint8_t* bytes = static_cast<const uint8_t*>(processes.at);
+        to.insert(to.end(), bytes, bytes + processes.size);
+        recomp::game_state::copy_out(to);
+    }
+
+    void put_back_state(const std::vector<uint8_t>& from) {
+        const mp_process_rewind::State processes = mp_process_rewind::state();
+        std::memcpy(processes.at, from.data(), processes.size);
+        recomp::game_state::put_back(from.data() + processes.size);
+    }
+
+    // Makes the game's state now the last copy, and the one before it a step.
+    void take_copy(void* rdram_) {
+        const uint8_t* rdram = static_cast<const uint8_t*>(rdram_);
+        if (history.last.empty()) {
+            history.last.assign(rdram, rdram + RDRAM_SIZE);
+            copy_state(history.last_state);
+            return;
+        }
+        Step step;
+        for (uint32_t page = 0; page < PAGES; page++) {
+            const uint8_t* now = rdram + page * PAGE;
+            uint8_t* then = history.last.data() + page * PAGE;
+            if (std::memcmp(now, then, PAGE) == 0) {
+                continue;
+            }
+            uint64_t pieces = 0;
+            for (size_t piece = 0; piece < PAGE / PIECE; piece++) {
+                if (std::memcmp(now + piece * PIECE, then + piece * PIECE, PIECE) != 0) {
+                    pieces |= uint64_t(1) << piece;
+                    step.old.insert(step.old.end(), then + piece * PIECE, then + (piece + 1) * PIECE);
+                    std::memcpy(then + piece * PIECE, now + piece * PIECE, PIECE);
+                }
+            }
+            step.pages.push_back({ page, pieces });
+        }
+        step.state = std::move(history.last_state);
+        copy_state(history.last_state);
+        history.size += step.size();
+        history.steps.push_back(std::move(step));
+        while (history.size > most_bytes) {
+            history.size -= history.steps.front().size();
+            history.steps.pop_front();
+        }
+    }
+
+    // Makes the last copy the one before it.
+    void undo_step() {
+        const Step& step = history.steps.back();
+        const uint8_t* old = step.old.data();
+        for (const Step::Page& changed : step.pages) {
+            uint8_t* page = history.last.data() + changed.page * PAGE;
+            for (size_t piece = 0; piece < PAGE / PIECE; piece++) {
+                if (changed.pieces & (uint64_t(1) << piece)) {
+                    std::memcpy(page + piece * PIECE, old, PIECE);
+                    old += PIECE;
+                }
+            }
+        }
+        history.size -= step.size();
+        history.last_state = step.state;
+        history.steps.pop_back();
+    }
+
+    void put_last_back(void* rdram_) {
+        uint8_t* rdram = static_cast<uint8_t*>(rdram_);
+        for (uint32_t page = 0; page < PAGES; page++) {
+            const uint8_t* then = history.last.data() + page * PAGE;
+            if (std::memcmp(rdram + page * PAGE, then, PAGE) != 0) {
+                std::memcpy(rdram + page * PAGE, then, PAGE);
+            }
+        }
+        put_back_state(history.last_state);
+        put_backs++;
+        frames_since = 0;
+    }
+
+    // MP_REWIND_TEST=<seconds>,<seed>: a test. Every so often goes back a random part of the history, a step a frame or
+    // at one jump, and prints what copying and going back cost.
+    struct Test {
+        double every = 0.0;
+        std::mt19937 random;
+        Clock::time_point next;
+        uint32_t left = 0;  // steps to go back, one a frame
+        uint32_t jump = 0;  // or at once
+    } test;
+
+    struct Costs {
+        uint32_t copies = 0;
+        double settle_ms = 0, copy_ms = 0, copy_most_ms = 0;
+        size_t bytes = 0, state_bytes = 0;
+        Clock::time_point since = Clock::now();
+    } costs;
+
+    double ms_since(Clock::time_point from) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    }
+
+    // How many steps to go back this frame.
+    uint32_t wanted_steps() {
+        if (test.every > 0.0) {
+            if (test.left == 0 && Clock::now() >= test.next) {
+                const uint32_t most = uint32_t(history.steps.size());
+                const uint32_t steps = most == 0 ? 0 : 1 + test.random() % most;
+                const bool jump = test.random() % 2 == 0;
+                std::fprintf(stderr, "[rewind] test: back %u of %u steps%s\n", steps, most, jump ? " at once" : "");
+                test.next = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(test.every));
+                if (jump) {
+                    return steps;
+                }
+                test.left = steps;
+            }
+            if (test.left > 0) {
+                test.left--;
+                return 1;
+            }
+        }
+        return 0;
+    }
+}
 
 void mp_rewind::init() {
-#if MP_REWIND
     const char* on = std::getenv("MP_REWIND");
-    if (on != nullptr && *on == '1' && ultramodern::coroutines::supported()) {
-        ultramodern::coroutines::request(true);
-        std::fprintf(stderr, "[rewind] the game's threads are coroutines\n");
+    if (on == nullptr || *on != '1' || !coroutines::supported()) {
+        return;
     }
-#endif
+    coroutines::request(true);
+    if (const char* spec = std::getenv("MP_REWIND_TEST"); spec && *spec) {
+        char* end = nullptr;
+        test.every = std::strtod(spec, &end);
+        test.random.seed(*end == ',' ? std::strtoul(end + 1, nullptr, 10) : 1);
+        test.next = Clock::now() + std::chrono::seconds(20);
+    }
+    if (const char* frames = std::getenv("MP_REWIND_FRAMES"); frames && *frames) {
+        frames_between = std::max(1, std::atoi(frames));
+    }
+    std::fprintf(stderr, "[rewind] on\n");
 }
+
+void mp_rewind::not_this_game() {
+    coroutines::request(false);
+}
+
+void mp_rewind::forget() {
+    history = History();
+    frames_since = 0;
+    going_back = false;
+}
+
+void mp_rewind::frame(uint8_t* rdram) {
+    if (!recomp::game_state::possible()) {
+        return;
+    }
+
+    if (uint32_t steps = wanted_steps(); steps > 0 && !history.last.empty()) {
+        // The steps since the last copy are the first one back.
+        for (steps--; steps > 0 && !history.steps.empty(); steps--) {
+            undo_step();
+        }
+        if (frames_since == 0 && !history.steps.empty()) {
+            undo_step();
+        }
+        const Clock::time_point start = Clock::now();
+        recomp::game_state::settle_for_put_back();
+        const double settle = ms_since(start);
+        if (settle > 50.0) {
+            std::fprintf(stderr, "[rewind] waited %.1f ms for the renderer\n", settle);
+        }
+        going_back = true;
+        coroutines::aside(put_last_back, rdram);
+        std::abort();  // it went on from the copy's aside
+    }
+    going_back = false;
+
+    if (++frames_since < frames_between && !history.last.empty()) {
+        return;
+    }
+    frames_since = 0;
+    const Clock::time_point start = Clock::now();
+    recomp::game_state::settle_for_copy(rdram);
+    const double settle = ms_since(start);
+    const uint32_t before = put_backs;
+    coroutines::aside(take_copy, rdram);
+    if (put_backs != before) {
+        return;  // from here again, the game put back
+    }
+
+    if (test.every > 0.0) {
+        const double copy = ms_since(start) - settle;
+        costs.copies++;
+        costs.settle_ms += settle;
+        costs.copy_ms += copy;
+        costs.copy_most_ms = std::max(costs.copy_most_ms, copy);
+        costs.bytes += history.steps.empty() ? 0 : history.steps.back().size();
+        costs.state_bytes += history.last_state.size();
+        if (ms_since(costs.since) > 5000.0) {
+            std::fprintf(stderr, "[rewind] %u copies: settle %.2f ms, copy %.2f ms (most %.2f), %zu KB each, %zu KB of them outside RDRAM; %zu steps, %zu MB\n",
+                costs.copies, costs.settle_ms / costs.copies, costs.copy_ms / costs.copies, costs.copy_most_ms,
+                costs.bytes / costs.copies / 1024, costs.state_bytes / costs.copies / 1024, history.steps.size(), history.size >> 20);
+            costs = Costs();
+        }
+    }
+}
+
+#endif
