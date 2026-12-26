@@ -126,11 +126,11 @@ namespace {
         recomp::game_state::copy_out(state.runtime);
     }
 
-    void put_back_state(const State& state) {
+    void put_back_state(RDRAM_ARG const State& state) {
         for (size_t i = 0; i < state.kept.size(); i++) {
             mp_rewind::Kept::all()[i]->put_back(state.kept[i].get());
         }
-        recomp::game_state::put_back(state.runtime.data());
+        recomp::game_state::put_back(PASS_RDRAM state.runtime.data());
     }
 
     // Adds to a step the pages from `first` on that `now` has otherwise than the last copy, which takes them up.
@@ -209,9 +209,10 @@ namespace {
     }
 
     void put_last_back(void* rdram_) {
+        uint8_t* rdram = static_cast<uint8_t*>(rdram_);
         // The state first: with more games in one runtime it says whose memory is in place.
-        put_back_state(history.last_state);
-        list_parts(static_cast<uint8_t*>(rdram_));
+        put_back_state(PASS_RDRAM history.last_state);
+        list_parts(rdram);
         history.last.resize(std::max(size_of(parts), history.last.size()));
         const uint8_t* then = history.last.data();
         for (const recomp::game_state::Part& part : parts) {
@@ -294,7 +295,8 @@ namespace {
             if (test.left == 0 && Clock::now() >= test.next) {
                 const size_t there = history.steps.size();
                 const size_t played = there > test.had ? there - test.had : there;
-                const uint32_t most = uint32_t(std::min(there, played + played / 3));
+                const size_t far = test.random() % 4 == 0 ? played + played / 3 : played / 2;
+                const uint32_t most = uint32_t(std::min(there, far));
                 const uint32_t steps = most == 0 ? 0 : 1 + test.random() % most;
                 test.had = there - steps;
                 const bool jump = test.random() % 2 == 0;
