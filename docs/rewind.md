@@ -65,10 +65,11 @@ processes. A coroutine that is dropped or put back isn't unwound.
 ## Testing it
 
 - `MP_REWIND=1` turns it on for this run whatever the option says.
-- `MP_REWIND_TEST=<seconds>:<seed>` with it goes back by itself every so many seconds, from the first Save State on and
+- `MP_REWIND_TEST=<seconds>:<seed>[:<start>]` with it goes back by itself every so many seconds, from the first Save State on and
   never past it: a random way, at one jump or held. Less far than was played since the last time, mostly, so the game
   still gets on. It prints each jump, and every 5 seconds what the copies cost. Save where the same buttons lead on from
   any later moment: a jump back over a choice in a menu is played on without that choice.
+  With `<start>` it needs no Save State, and goes back from so many seconds after the program's start, however far.
 - `MP_REWIND_FRAMES=<n>` copies every n game frames rather than 4.
 
 A play with random input and these on is the test of a change here: a stale thread, pointer or message shows as a crash

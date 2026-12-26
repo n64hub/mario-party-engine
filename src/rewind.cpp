@@ -237,10 +237,10 @@ namespace {
         frames_since = 0;
     }
 
-    // MP_REWIND_TEST=<seconds>:<seed>: a test. Every so often goes back at random, a step a frame or at one jump, and
+    // MP_REWIND_TEST=<seconds>:<seed>[:<start>]: a test. Every so often goes back at random, a step a frame or at one jump, and
     // prints what copying and going back cost. Mostly less far than was played since the last time, so the game gets on.
     // Starts at the first Save State, and never goes back past it: what presses the buttons goes on from there, so the
-    // game must not come to stand at a menu before it.
+    // game must not come to stand at a menu before it. With nobody to press it, <start> seconds after the program does.
     struct Test {
         double every = 0.0;
         std::mt19937 random;
@@ -384,7 +384,10 @@ void mp_rewind::init() {
     if (const char* spec = std::getenv("MP_REWIND_TEST"); spec && *spec) {
         char* end = nullptr;
         test.every = std::strtod(spec, &end);
-        test.random.seed(*end == ':' ? std::strtoul(end + 1, nullptr, 10) : 1);
+        test.random.seed(*end == ':' ? std::strtoul(end + 1, &end, 10) : 1);
+        if (*end == ':') {
+            test.next = Clock::now() + std::chrono::seconds(std::strtoul(end + 1, nullptr, 10));
+        }
     }
     if (const char* frames = std::getenv("MP_REWIND_FRAMES"); frames && *frames) {
         frames_between = std::max(1, std::atoi(frames));
