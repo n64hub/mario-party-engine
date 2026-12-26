@@ -27,6 +27,8 @@ bool mp_rewind::rewinding() {
 void mp_rewind::init() {}
 void mp_rewind::frame(uint8_t*) {}
 void mp_rewind::not_this_game() {}
+void mp_rewind::match_over() {}
+void mp_rewind::add(recomp::config::Config&) {}
 void mp_rewind::forget() {}
 
 #else
@@ -37,10 +39,16 @@ void mp_rewind::forget() {}
 #include <deque>
 #include <memory>
 #include <random>
+#include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "librecomp/addresses.hpp"
 #include "librecomp/game_state.hpp"
+#include "netplay/menu.h"
+#include "recompinput/recompinput.h"
+#include "recompinput/profiles.h"
 #include "ultramodern/coroutines.hpp"
 
 namespace coroutines = ultramodern::coroutines;
@@ -82,6 +90,15 @@ namespace {
         size_t size = 0;
     } history;
 
+    // The moment Save State kept.
+    struct {
+        std::vector<uint8_t> rdram;
+        State state;
+    } slot;
+
+    // The option, set by the menu's thread.
+    std::atomic_bool wanted = false;
+
     uint32_t frames_between = 4;
     size_t most_bytes = size_t(256) << 20;
 
@@ -112,14 +129,8 @@ namespace {
         recomp::game_state::put_back(from.data() + processes.size);
     }
 
-    // Makes the game's state now the last copy, and the one before it a step.
-    void take_copy(void* rdram_) {
-        const uint8_t* rdram = static_cast<const uint8_t*>(rdram_);
-        if (history.last.empty()) {
-            history.last.assign(rdram, rdram + RDRAM_SIZE);
-            copy_state(history.last_state);
-            return;
-        }
+    // Makes rdram the last copy, and the one before it a step, which history.last_state is still to be moved out of.
+    void add_step(const uint8_t* rdram) {
         Step step;
         for (uint32_t page = 0; page < PAGES; page++) {
             const uint8_t* now = rdram + page * PAGE;
@@ -138,13 +149,24 @@ namespace {
             step.pages.push_back({ page, pieces });
         }
         step.state = std::move(history.last_state);
-        copy_state(history.last_state);
+        history.last_state = State();
         history.size += step.size();
         history.steps.push_back(std::move(step));
         while (history.size > most_bytes) {
             history.size -= history.steps.front().size();
             history.steps.pop_front();
         }
+    }
+
+    // Makes the game's state now the last copy.
+    void take_copy(void* rdram_) {
+        const uint8_t* rdram = static_cast<const uint8_t*>(rdram_);
+        if (history.last.empty()) {
+            history.last.assign(rdram, rdram + RDRAM_SIZE);
+        } else {
+            add_step(rdram);
+        }
+        copy_state(history.last_state);
     }
 
     // Makes the last copy the one before it.
@@ -199,8 +221,51 @@ namespace {
         return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     }
 
+    // Whether an input is held, and pressed since this was last asked.
+    struct Button {
+        bool held = false;
+        bool pressed = false;
+
+        void read(bool now) {
+            pressed = pressed || (now && !held);
+            held = now;
+        }
+        bool take() {
+            return std::exchange(pressed, false);
+        }
+    };
+    Button rewind_button, save_button, load_button;
+
+    void read_buttons() {
+#ifdef RECOMPINPUT_REWIND
+        using recompinput::GameInput;
+        const bool off = recompinput::game_input_disabled();
+        rewind_button.read(!off && recompinput::profiles::is_input_held(GameInput::REWIND));
+        save_button.read(!off && recompinput::profiles::is_input_held(GameInput::SAVE_STATE));
+        load_button.read(!off && recompinput::profiles::is_input_held(GameInput::LOAD_STATE));
+#endif
+    }
+
+    // While Rewind is held the game goes back a step and plays a frame, which draws it: some three times as fast as it
+    // was played, then six and twelve times, for minutes ago.
+    Clock::time_point held_since;
+    uint32_t held_steps() {
+        if (!rewind_button.held) {
+            rewind_button.take();
+            return 0;
+        }
+        if (rewind_button.take()) {
+            held_since = Clock::now();
+        }
+        const Clock::duration held = Clock::now() - held_since;
+        return held < std::chrono::seconds(3) ? 1 : held < std::chrono::seconds(6) ? 2 : 4;
+    }
+
     // How many steps to go back this frame.
     uint32_t wanted_steps() {
+        if (const uint32_t steps = held_steps(); steps > 0) {
+            return steps;
+        }
         if (test.every > 0.0) {
             if (test.left == 0 && Clock::now() >= test.next) {
                 const uint32_t most = uint32_t(history.steps.size());
@@ -222,12 +287,50 @@ namespace {
     }
 }
 
+namespace {
+    const std::string option = "rewind";
+
+    void ask_for_next_start() {
+        coroutines::request(wanted.load() && coroutines::supported());
+    }
+}
+
+void mp_rewind::add(recomp::config::Config& general) {
+    using recomp::config::ConfigValueVariant;
+    using recomp::config::OptionChangeContext;
+
+    if (!coroutines::supported()) {
+        return;
+    }
+    general.add_bool_option(
+        option,
+        "Rewind and Save States",
+        "Lets you take the game back: hold Rewind to go back through the last minutes, or keep a moment with Save State "
+        "and return to it with Load State. The buttons are on the Controls tab."
+        "<br/>"
+        "It takes effect the next time the game starts. What is kept is gone when the game closes, and online play has "
+        "none of it."
+    );
+    general.add_option_change_callback(option,
+        [](ConfigValueVariant value, ConfigValueVariant, OptionChangeContext context) {
+            if (context != OptionChangeContext::Temporary) {
+                wanted = std::get<bool>(value);
+                ask_for_next_start();
+            }
+        });
+}
+
+void mp_rewind::match_over() {
+    ask_for_next_start();
+}
+
 void mp_rewind::init() {
     const char* on = std::getenv("MP_REWIND");
     if (on == nullptr || *on != '1' || !coroutines::supported()) {
         return;
     }
-    coroutines::request(true);
+    wanted = true;
+    ask_for_next_start();
     if (const char* spec = std::getenv("MP_REWIND_TEST"); spec && *spec) {
         char* end = nullptr;
         test.every = std::strtod(spec, &end);
@@ -246,6 +349,7 @@ void mp_rewind::not_this_game() {
 
 void mp_rewind::forget() {
     history = History();
+    slot = {};
     frames_since = 0;
     going_back = false;
 }
@@ -255,27 +359,42 @@ void mp_rewind::frame(uint8_t* rdram) {
         return;
     }
 
-    if (uint32_t steps = wanted_steps(); steps > 0 && !history.last.empty()) {
-        // The steps since the last copy are the first one back.
-        for (steps--; steps > 0 && !history.steps.empty(); steps--) {
+    read_buttons();
+    uint32_t steps = history.last.empty() ? 0 : wanted_steps();
+    const bool steps_asked = steps > 0;
+    const bool load = steps == 0 && load_button.take();
+    if (load && slot.rdram.empty()) {
+        mp_netplay_menu::note("No state is saved yet.");
+    } else if (load) {
+        // A step of its own, so that a rewind goes back to before the load.
+        add_step(slot.rdram.data());
+        history.last_state = slot.state;
+        mp_netplay_menu::note("State loaded.");
+    }
+    if (steps_asked) {
+        // The frames since the last copy are the first step back, but not the frame drawn since it was put back.
+        if (!going_back && frames_since > 0) {
+            steps--;
+        }
+        for (; steps > 0 && !history.steps.empty(); steps--) {
             undo_step();
         }
-        if (frames_since == 0 && !history.steps.empty()) {
-            undo_step();
-        }
+    }
+    if (steps_asked || (load && !slot.rdram.empty())) {
         const Clock::time_point start = Clock::now();
         recomp::game_state::settle_for_put_back();
         const double settle = ms_since(start);
         if (settle > 50.0) {
             std::fprintf(stderr, "[rewind] waited %.1f ms for the renderer\n", settle);
         }
-        going_back = true;
+        going_back = !load;
         coroutines::aside(put_last_back, rdram);
         std::abort();  // it went on from the copy's aside
     }
     going_back = false;
 
-    if (++frames_since < frames_between && !history.last.empty()) {
+    const bool save = save_button.take();
+    if (++frames_since < frames_between && !history.last.empty() && !save) {
         return;
     }
     frames_since = 0;
@@ -286,6 +405,11 @@ void mp_rewind::frame(uint8_t* rdram) {
     coroutines::aside(take_copy, rdram);
     if (put_backs != before) {
         return;  // from here again, the game put back
+    }
+    if (save) {
+        slot.rdram = history.last;
+        slot.state = history.last_state;
+        mp_netplay_menu::note("State saved.");
     }
 
     if (test.every > 0.0) {

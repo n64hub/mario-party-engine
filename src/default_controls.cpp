@@ -31,4 +31,19 @@ void mp_default_controls::set() {
         "Plays the game faster, its sound too. How fast, and whether to hold it or press it once, are on the General tab. "
         "It does nothing in online play.");
 #endif
+#ifdef RECOMPINPUT_REWIND
+    recompinput::set_default_mapping_for_controller(GameInput::REWIND, { button(SDL_CONTROLLER_BUTTON_LEFTSTICK) });
+    recompinput::set_default_mapping_for_keyboard(GameInput::REWIND, { InputField::keyboard(SDL_SCANCODE_BACKSPACE) });
+    recompinput::set_default_mapping_for_keyboard(GameInput::SAVE_STATE, { InputField::keyboard(SDL_SCANCODE_F5) });
+    recompinput::set_default_mapping_for_keyboard(GameInput::LOAD_STATE, { InputField::keyboard(SDL_SCANCODE_F7) });
+    recompinput::set_game_input_description(GameInput::REWIND,
+        "Takes the game back for as long as it is held, faster after a while. "
+        "It needs Rewind and Save States on the General tab.");
+    recompinput::set_game_input_description(GameInput::SAVE_STATE,
+        "Keeps this moment of the game, in place of the one kept before, until the game closes. "
+        "It needs Rewind and Save States on the General tab.");
+    recompinput::set_game_input_description(GameInput::LOAD_STATE,
+        "Goes back to the moment kept with Save State. "
+        "It needs Rewind and Save States on the General tab.");
+#endif
 }

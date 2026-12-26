@@ -4,7 +4,12 @@
 
 #include <cstdint>
 
+#include "librecomp/config.hpp"
+
 namespace mp_rewind {
+    // Adds its option to a game's General tab.
+    void add(recomp::config::Config& general);
+
     // Before the game starts.
     void init();
 
@@ -14,6 +19,8 @@ namespace mp_rewind {
 
     // The game that starts next is an online match, which has none of this.
     void not_this_game();
+    // The match is over: the next start is by the option again.
+    void match_over();
 
     // The game starts over or its processes end: what was kept of it is no more.
     void forget();

@@ -553,6 +553,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
         match_on = false;
+        mp_rewind::match_over();
         forward.reset();     // the router stops forwarding the port
         _return<uint32_t>(ctx, 0);
         return;
