@@ -313,6 +313,11 @@ int wait_child(int64_t child) {
 #endif
 }
 
+bool match_handed() {
+    const char* v = std::getenv(VAR);
+    return v && *v;
+}
+
 bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms) {
     why.clear();
     const char* v = std::getenv(VAR);

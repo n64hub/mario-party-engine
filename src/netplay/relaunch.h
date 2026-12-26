@@ -49,5 +49,7 @@ int wait_child(int64_t child);
 // it go). False with an empty why when there is none; false with why when there is one that can't be taken up (the
 // variable is removed either way). Before the game's first frame.
 bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms = 10000);
+// Whether there is one it could take.
+bool match_handed();
 
 }  // namespace netplay

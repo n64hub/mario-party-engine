@@ -346,6 +346,14 @@ namespace {
             places.clear();
         }
 
+        // For rewind (rewind_keep.h). The places are the keys' again.
+        bool same(const Pictures& other) const {
+            return at == other.at && clock == other.clock && keys == other.keys && used == other.used;
+        }
+        size_t size_outside() const {
+            return places.size() * 40;
+        }
+
         // Where the picture of a key is, and whether it is made.
         std::pair<uint32_t, bool> place(uint64_t key) {
             clock++;

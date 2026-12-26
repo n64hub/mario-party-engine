@@ -9,6 +9,7 @@
 #pragma once
 
 #include <atomic>
+#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -24,6 +25,8 @@ namespace mp_rewind {
         // A copy of what is there now, and back to one.
         virtual std::shared_ptr<const void> copy() const = 0;
         virtual void put_back(const void* copy) = 0;
+        // About how much memory a copy takes, for the history's limit.
+        virtual size_t size(const void*) const { return 0; }
 
         static std::vector<Kept*>& all() {
             static std::vector<Kept*> list;
@@ -34,6 +37,14 @@ namespace mp_rewind {
         Kept() { all().push_back(this); }
         ~Kept() = default;
         Kept(const Kept&) = delete;
+    };
+
+    // A type of a file's own that is no plain data says itself whether it is as another, and how much memory it has
+    // outside itself.
+    template <typename T>
+    concept Counted = requires(const T& value) {
+        { value.same(value) } -> std::same_as<bool>;
+        { value.size_outside() } -> std::same_as<size_t>;
     };
 
     // One variable: plain data (an array of it too), a container, or an atomic. A copy is shared with the one before
@@ -61,7 +72,23 @@ namespace mp_rewind {
             }
         }
 
+        size_t size(const void* copy) const override {
+            size_t bytes = sizeof(Copy);
+            if constexpr (!atomic && !plain) {
+                const T& value = static_cast<const Copy*>(copy)->value;
+                if constexpr (Counted<T>) {
+                    bytes += value.size_outside();
+                } else {
+                    bytes += std::ranges::size(value) * (sizeof(std::ranges::range_value_t<const T>) + NODE);
+                }
+            }
+            return bytes;
+        }
+
     private:
+        // What an element of a map or a set takes beside itself.
+        static constexpr size_t NODE = 32;
+
         template <typename U> struct IsAtomic : std::false_type {};
         template <typename U> struct IsAtomic<std::atomic<U>> : std::true_type {
             using Value = U;
@@ -104,6 +131,8 @@ namespace mp_rewind {
                 return kept.load() == then.value;
             } else if constexpr (plain) {
                 return std::memcmp(&kept, then.at, sizeof(T)) == 0;
+            } else if constexpr (Counted<T>) {
+                return kept.same(then.value);
             } else if constexpr (std::ranges::contiguous_range<const T>) {
                 using Each = std::ranges::range_value_t<const T>;
                 const size_t size = std::ranges::size(kept);

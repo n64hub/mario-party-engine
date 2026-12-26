@@ -28,6 +28,7 @@
 
 #include "librecomp/game_state.hpp"
 #include "netplay/menu.h"
+#include "netplay/relaunch.h"
 #include "recompinput/recompinput.h"
 #include "recompinput/profiles.h"
 #include "ultramodern/coroutines.hpp"
@@ -46,6 +47,7 @@ namespace {
     struct State {
         std::vector<uint8_t> runtime;
         std::vector<std::shared_ptr<const void>> kept;
+        size_t kept_size = 0;  // of those that aren't the copy before's too
     };
 
     // The pieces of RDRAM two copies differ in, as the older had them, and the older's state outside it.
@@ -59,7 +61,7 @@ namespace {
         State state;
 
         size_t size() const {
-            return pages.size() * sizeof(Page) + old.size() + state.runtime.size();
+            return pages.size() * sizeof(Page) + old.size() + state.runtime.size() + state.kept_size;
         }
     };
 
@@ -117,13 +119,17 @@ namespace {
     uint32_t put_backs = 0;
     uint32_t frames_since = 0;
 
-    void copy_state(State& state) {
-        state.kept.clear();
+    State state_now(const State* before) {
+        State state;
         for (const mp_rewind::Kept* kept : mp_rewind::Kept::all()) {
+            const size_t i = state.kept.size();
             state.kept.push_back(kept->copy());
+            if (before == nullptr || before->kept[i] != state.kept[i]) {
+                state.kept_size += kept->size(state.kept[i].get());
+            }
         }
-        state.runtime.clear();
         recomp::game_state::copy_out(state.runtime);
+        return state;
     }
 
     void put_back_state(RDRAM_ARG const State& state) {
@@ -187,7 +193,7 @@ namespace {
         if (!first) {
             add_step(std::move(step));
         }
-        copy_state(history.last_state);
+        history.last_state = state_now(history.steps.empty() ? nullptr : &history.steps.back().state);
     }
 
     // Makes the last copy the one before it.
@@ -222,6 +228,10 @@ namespace {
                     std::memcpy(now, then, PAGE);
                 }
             }
+        }
+        // The game's own next word on it may be far off, or was said in what is undone.
+        for (int controller = 0; controller < 4; controller++) {
+            recompinput::set_rumble(controller, false);
         }
         put_backs++;
         frames_since = 0;
@@ -320,7 +330,7 @@ namespace {
     const std::string option = "rewind";
 
     void ask_for_next_start() {
-        coroutines::request((wanted || forced) && coroutines::supported());
+        coroutines::request((wanted || forced) && coroutines::supported() && !netplay::match_handed());
     }
 }
 
@@ -455,7 +465,7 @@ void mp_rewind::frame(uint8_t* rdram) {
         costs.copy_ms += copy;
         costs.copy_most_ms = std::max(costs.copy_most_ms, copy);
         costs.bytes += history.steps.empty() ? 0 : history.steps.back().size();
-        costs.state_bytes += history.last_state.runtime.size();
+        costs.state_bytes += history.last_state.runtime.size() + history.last_state.kept_size;
         if (ms_since(costs.since) > 5000.0) {
             std::fprintf(stderr, "[rewind] %u copies: settle %.2f ms, copy %.2f ms (most %.2f), %zu KB each, %zu KB of them outside RDRAM; %zu steps, %zu MB\n",
                 costs.copies, costs.settle_ms / costs.copies, costs.copy_ms / costs.copies, costs.copy_most_ms,
