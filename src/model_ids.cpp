@@ -2030,6 +2030,28 @@ namespace {
         return d.dealt;
     }
 
+    // How far a part queued at a place (its origin now, own its ID's as drawn the frame before) moved from the other part
+    // of its model and copy since then, both by their own numbers: the length of the change of the way from the one to
+    // the other. other_id's part is found where this draw's queue has it, at the matrix its game says (was: as it was
+    // drawn the frame before), or -1 where it isn't queued.
+    float moved_apart(uint8_t* rdram, int32_t place, const Seen& own, const float origin[3], uint32_t other_id,
+                      const Seen& was) {
+        const uint32_t other = (queued[place] & ~(uint32_t)(PARTS - 1)) | (other_id & (uint32_t)(PARTS - 1));
+        for (int32_t q = 0; q < queued_end; q++) {
+            if ((queued_at[q].queueing != queueing) || (queued_at[q].mtx == 0) || (queued[q] != other) ||
+                (queued_rank[q] != queued_rank[place])) {
+                continue;
+            }
+            float d = 0.0f;
+            for (int c = 0; c < 3; c++) {
+                const float apart = (origin[c] - own.origin[c]) - (element(rdram, queued_at[q].mtx, 12 + c) - was.origin[c]);
+                d += apart * apart;
+            }
+            return std::sqrt(d);
+        }
+        return -1.0f;
+    }
+
     // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
     // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
     // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
@@ -2098,6 +2120,11 @@ namespace {
                 float axis[3];
                 if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
                     (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
+                    continue;
+                }
+                // Two parts that moved together weren't drawn in another order (the header says why).
+                const float apart = own_before ? moved_apart(rdram, place, own->second, origin, other, s) : -1.0f;
+                if ((apart >= 0.0f) && ((apart * 2.0f) <= own_off)) {
                     continue;
                 }
                 if ((best == 0) || (off < best_off)) {
