@@ -197,6 +197,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   vertices' coordinates in place, adding nothing to the display list.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
+- `patches/sound_end.c`: the sound's end at a scene change, in a game that names it (`SOUND_END`), waits for the last
+  sound task to be answered before the sound is started again in the same memory. A busy host can run that task later
+  than a console's RSP does: the scheduler then read where to answer from memory the new sound had written over, and
+  the game had no sound until it was started again, with a scene that waits for its sound staying black.
 - `patches/gfx_tasks.c`: a frame's 3D sent to the RSP as one task, in a game that names its send (`GFX_TASK_SEND`).
   The model walk ends a task each time the next model is drawn with another of the 3D microcodes (F3DEX2,
   F3DEX2.NoN, F3DLX2.Rej), so how many tasks a frame's 3D took changed with the models drawn, and RT64, which pairs a
@@ -345,6 +349,13 @@ Anything else the games share comes here when a change needs it in more than one
   | `GFX_TASK_COUNT`   | how many messages are in it      |                     |                       | `gSwapChainMesgTotal`    |
   | `GFX_TASK_3D`      | a 3D microcode's index (macro)   |                     |                       | `(u) <= 2`               |
   | `GFX_TASK_NEAR_CLIP` | whether one clips at near      |                     |                       | `(u) == 0`               |
+  | `SOUND_END`        | ends the sound (optional)        | `func_800130A4`     | `func_80016190_16D90` | `func_8000870C_main`     |
+  | `SOUND_THREAD`     | the sound thread                 | `D_800D0B30`        | `D_800D7920_D8520`    | `D_800AB7F0_main`        |
+  | `SOUND_DONE`       | the queue its tasks are answered on | `D_800D0D18`     | `D_800D7B08_D8708`    | `D_800AB9D8_main`        |
+  | `SOUND_SYNTH`      | its synthesizer (`ALGlobals`)    | `D_800D0D50`        | `D_800D7B40_D8740`    | `D_800ABA10_main`        |
+  | `SOUND_SYNTH_CLOSE` | closes it (`alClose`)           | `alClose`           | `func_8009EAEC_9F6EC` | `func_8006B764_main`     |
+  | `SOUND_RETRACES`   | takes the sound on or off the retraces | `func_8001365C` | `func_80016734_17334` | `func_80008CC0_main`     |
+  | `SOUND_SCHEDULER`  | where the sound's setup has the scheduler | `0x7C`     | `0x64`                | `0x64`                   |
   | `WINDOW_TEXT_WINDOWS` | message boxes' slots (optional) | `14`              | `14`                  | `WINDOWS_MAX`            |
   | `WINDOW_TEXT_READY`  | whether the box array is there   | `D_800C5DF1`        | `D_800CD850_CE450`    | `D_800CC69C_main != NULL` |
   | `WINDOW_TEXT_LIVE(i)` | slot i is a box in use          | its `+0x36` != -1   | its `+0x5E` != -1     | `unk5E != -1`            |
