@@ -28,6 +28,7 @@
 #include "recomp.h"
 #include "librecomp/addresses.hpp"
 #include "background_colors.h"
+#include "rewind_keep.h"
 
 namespace {
     constexpr int WIDTH = MpBackgroundTile::WIDTH;
@@ -366,6 +367,8 @@ namespace {
 
     // Only the game's thread draws.
     Pictures pictures;
+    // It says which picture is where in the game's memory.
+    mp_rewind::Keep keep(pictures);
     // The tiles read this frame: each is the neighbor of eight others.
     std::unordered_map<uint32_t, Tile> tiles_read;
     uint32_t tiles_read_frame = 0;

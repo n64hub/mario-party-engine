@@ -112,6 +112,7 @@
 #include <vector>
 
 #include "display_list.h"
+#include "rewind_keep.h"
 
 using namespace mp_display_list;
 
@@ -153,6 +154,7 @@ namespace {
     // The scene's lines and columns a TV's overscan hid that are drawn black (recomp_picture_overscan): top, bottom,
     // left, right.
     int32_t overscan[4] = { 0, 0, 0, 0 };
+    mp_rewind::Keep keep(overscan);
 
     // gDPFillRectangle across the screen from line top to line bottom.
     void fill_lines(GfxCommand* command, int32_t top, int32_t bottom) {

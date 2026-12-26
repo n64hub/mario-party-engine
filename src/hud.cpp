@@ -825,6 +825,7 @@
 #include <vector>
 
 #include "display_list.h"
+#include "rewind_keep.h"
 
 using namespace mp_display_list;
 
@@ -1224,6 +1225,15 @@ namespace {
     constexpr int32_t SIDES_FILLED = 2;
     int32_t picture_sides = SIDES_BLACK;
     bool sprite_sides = false;
+
+    // What outlives a frame: the scene's settings, and what the game told of its groups and sprites.
+    mp_rewind::Keep keep(
+        panels, sides, side_members, sides_next, splits, split_members, splits_next, bar, bar_top, bar_bottom, bar_float,
+        messages, message_members, messages_next, windows, windows_next, hand_read, picture_tint,
+        sprite_drawn_past, sprite_reach_kept, nudges, lowered, zooms,
+        picture_widest, picture_4x3, picture_sides, front_pictures, panels_kept,
+        scene_widest, scene_pattern, scene_centre, scene_pieces, piece_shift_now,
+        scene_mirror, scene_floor_top, scene_floor_rows, scene_floor_lists);
 
     float mem_f32(uint8_t* rdram, gpr address) {
         uint32_t bits = (uint32_t)MEM_W(0, address);

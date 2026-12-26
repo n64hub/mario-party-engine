@@ -8,6 +8,7 @@
 
 #include "process_rewind.h"
 #include "rewind.h"
+#include "rewind_keep.h"
 
 #include <atomic>
 #include <cstdio>
@@ -34,6 +35,7 @@ void mp_rewind::forget() {}
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -52,6 +54,12 @@ namespace {
     constexpr size_t PIECE = 64;  // a bit of a page's mask
     constexpr size_t PAGES = RDRAM_SIZE / PAGE;
 
+    // The state outside RDRAM: the runtime's and the processes', and what files keep of a scene (rewind_keep.h).
+    struct State {
+        std::vector<uint8_t> runtime;
+        std::vector<std::shared_ptr<const void>> kept;
+    };
+
     // The pieces of RDRAM two copies differ in, as the older had them, and the older's state outside it.
     struct Step {
         struct Page {
@@ -60,16 +68,16 @@ namespace {
         };
         std::vector<Page> pages;
         std::vector<uint8_t> old;
-        std::vector<uint8_t> state;
+        State state;
 
         size_t size() const {
-            return pages.size() * sizeof(Page) + old.size() + state.size();
+            return pages.size() * sizeof(Page) + old.size() + state.runtime.size();
         }
     };
 
     struct History {
         std::vector<uint8_t> last;
-        std::vector<uint8_t> last_state;
+        State last_state;
         std::deque<Step> steps;
         size_t size = 0;
     } history;
@@ -81,7 +89,12 @@ namespace {
     uint32_t put_backs = 0;
     uint32_t frames_since = 0;
 
-    void copy_state(std::vector<uint8_t>& to) {
+    void copy_state(State& state) {
+        state.kept.clear();
+        for (const mp_rewind::Kept* kept : mp_rewind::Kept::all()) {
+            state.kept.push_back(kept->copy());
+        }
+        std::vector<uint8_t>& to = state.runtime;
         to.clear();
         const mp_process_rewind::State processes = mp_process_rewind::state();
         const uint8_t* bytes = static_cast<const uint8_t*>(processes.at);
@@ -89,7 +102,11 @@ namespace {
         recomp::game_state::copy_out(to);
     }
 
-    void put_back_state(const std::vector<uint8_t>& from) {
+    void put_back_state(const State& state) {
+        for (size_t i = 0; i < state.kept.size(); i++) {
+            mp_rewind::Kept::all()[i]->put_back(state.kept[i].get());
+        }
+        const std::vector<uint8_t>& from = state.runtime;
         const mp_process_rewind::State processes = mp_process_rewind::state();
         std::memcpy(processes.at, from.data(), processes.size);
         recomp::game_state::put_back(from.data() + processes.size);
@@ -161,7 +178,7 @@ namespace {
         frames_since = 0;
     }
 
-    // MP_REWIND_TEST=<seconds>,<seed>: a test. Every so often goes back a random part of the history, a step a frame or
+    // MP_REWIND_TEST=<seconds>:<seed>: a test. Every so often goes back a random part of the history, a step a frame or
     // at one jump, and prints what copying and going back cost.
     struct Test {
         double every = 0.0;
@@ -214,7 +231,7 @@ void mp_rewind::init() {
     if (const char* spec = std::getenv("MP_REWIND_TEST"); spec && *spec) {
         char* end = nullptr;
         test.every = std::strtod(spec, &end);
-        test.random.seed(*end == ',' ? std::strtoul(end + 1, nullptr, 10) : 1);
+        test.random.seed(*end == ':' ? std::strtoul(end + 1, nullptr, 10) : 1);
         test.next = Clock::now() + std::chrono::seconds(20);
     }
     if (const char* frames = std::getenv("MP_REWIND_FRAMES"); frames && *frames) {
@@ -278,7 +295,7 @@ void mp_rewind::frame(uint8_t* rdram) {
         costs.copy_ms += copy;
         costs.copy_most_ms = std::max(costs.copy_most_ms, copy);
         costs.bytes += history.steps.empty() ? 0 : history.steps.back().size();
-        costs.state_bytes += history.last_state.size();
+        costs.state_bytes += history.last_state.runtime.size();
         if (ms_since(costs.since) > 5000.0) {
             std::fprintf(stderr, "[rewind] %u copies: settle %.2f ms, copy %.2f ms (most %.2f), %zu KB each, %zu KB of them outside RDRAM; %zu steps, %zu MB\n",
                 costs.copies, costs.settle_ms / costs.copies, costs.copy_ms / costs.copies, costs.copy_most_ms,
