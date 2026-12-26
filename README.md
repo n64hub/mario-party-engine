@@ -199,8 +199,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   not after: a read between the two waited on the lock for good at boot, and the game with it.
 - `patches/sound_end.c`: the sound's end at a scene change, in a game that names it (`SOUND_END`), waits for the last
   sound task to be answered before the sound is started again in the same memory. A busy host can run that task later
-  than a console's RSP does: the scheduler then read where to answer from memory the new sound had written over, and
-  the game had no sound until it was started again, with a scene that waits for its sound staying black.
+  than a console's RSP does: its answer then came to the new sound, which had one task too many out from there on. With
+  the game's threads held up as well, the sound could stop for good, with a scene that waits for it staying black, or
+  the game could crash on a command list written over while it was read.
 - `patches/gfx_tasks.c`: a frame's 3D sent to the RSP as one task, in a game that names its send (`GFX_TASK_SEND`).
   The model walk ends a task each time the next model is drawn with another of the 3D microcodes (F3DEX2,
   F3DEX2.NoN, F3DLX2.Rej), so how many tasks a frame's 3D took changed with the models drawn, and RT64, which pairs a
