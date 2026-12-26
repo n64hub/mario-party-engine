@@ -33,6 +33,9 @@
 // them all, so that a game taking up a snapshot in which the process hasn't started (or is another) starts it afresh,
 // from RDRAM, at its next resume; and mp_prc_end_all(): what recomp_prc_reset does, before a restart of the whole game.
 //
+// In a game whose own threads are coroutines, so that it can be taken back to where it was, the processes are coroutines
+// too (process_rewind.h), and every native here hands over to those.
+//
 // Built with MP_PROCESS_STATS (CMake option of that name), it prints every 5 seconds how many processes are alive, how
 // many resumes a second the scheduler makes, and what a resume costs beyond the process's own run: two handoffs.
 
@@ -51,7 +54,11 @@
 #include "ultramodern/ultramodern.hpp"
 #include "lightweightsemaphore.h"
 #include "process_threads.h"
+#include "process_rewind.h"
 #include "crash_report.h"
+#if MP_REWIND
+#include "ultramodern/coroutines.hpp"
+#endif
 
 // ultramodern's (threads.cpp): which game thread this native thread is.
 extern thread_local PTR(OSThread) thread_self;
@@ -248,6 +255,11 @@ namespace {
 // process_threads.h says what it is for. Sorted, as the map's order is the standard library's and two machines in a
 // netplay session may not share one.
 std::vector<uint32_t> mp_prc_started() {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        return mp_process_rewind::started();
+    }
+#endif
     std::vector<uint32_t> keys;
     {
         std::lock_guard lock{ workers_mutex };
@@ -260,6 +272,12 @@ std::vector<uint32_t> mp_prc_started() {
 }
 
 void mp_prc_end(uint32_t key) {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        mp_process_rewind::end(key);
+        return;
+    }
+#endif
     Worker* w;
     {
         std::lock_guard lock{ workers_mutex };
@@ -274,12 +292,24 @@ void mp_prc_end(uint32_t key) {
 }
 
 void mp_prc_end_all() {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        mp_process_rewind::end_all();
+        return;
+    }
+#endif
     for (uint32_t key : mp_prc_started()) {
         mp_prc_end(key);
     }
 }
 
 extern "C" void recomp_prc_resume(uint8_t* rdram, recomp_context* ctx) {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        mp_process_rewind::resume(rdram, ctx);
+        return;
+    }
+#endif
     uint32_t key = _arg<0, uint32_t>(rdram, ctx);
     int32_t jump = _arg<1, int32_t>(rdram, ctx);
 
@@ -323,6 +353,12 @@ extern "C" void recomp_prc_resume(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void recomp_prc_yield(uint8_t* rdram, recomp_context* ctx) {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        mp_process_rewind::yield();
+        return;
+    }
+#endif
     if (current == nullptr) {
         fprintf(stderr, "recomp_prc_yield: not on a process's thread\n");
         std::abort();
@@ -331,6 +367,11 @@ extern "C" void recomp_prc_yield(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void recomp_prc_exit(uint8_t* rdram, recomp_context* ctx) {
+#if MP_REWIND
+    if (ultramodern::coroutines::enabled()) {
+        mp_process_rewind::exit();
+    }
+#endif
     if (current == nullptr) {
         fprintf(stderr, "recomp_prc_exit: not on a process's thread\n");
         std::abort();
@@ -342,5 +383,8 @@ extern "C" void recomp_prc_exit(uint8_t* rdram, recomp_context* ctx) {
 // HuPrcEnd, for a process whose function returns.
 extern "C" void recomp_prc_reset(uint8_t* rdram, recomp_context* ctx) {
     end_vram = _arg<0, uint32_t>(rdram, ctx);
+#if MP_REWIND
+    mp_process_rewind::set_end(end_vram);
+#endif
     mp_prc_end_all();
 }
