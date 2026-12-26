@@ -323,7 +323,9 @@ namespace {
     }
 
     // While Rewind is held the game goes back a step and plays a frame, which draws it: some three times as fast as it
-    // was played, then six and twelve times, for minutes ago.
+    // was played, then six and twelve times, for minutes ago. It starts after a quarter of a second: a stick clicked by
+    // chance, in a minigame that spins it, takes nobody back.
+    constexpr auto hold_before = std::chrono::milliseconds(250);
     Clock::time_point held_since;
     uint32_t held_steps() {
         if (!rewind_button.held) {
@@ -334,6 +336,9 @@ namespace {
             held_since = Clock::now();
         }
         const Clock::duration held = Clock::now() - held_since;
+        if (held < hold_before) {
+            return 0;
+        }
         return held < std::chrono::seconds(3) ? 1 : held < std::chrono::seconds(6) ? 2 : 4;
     }
 
