@@ -33,7 +33,8 @@ be copied and put back in place. `recomp::game_state` (`librecomp/game_state.hpp
   process running and the frame's display list submitted. It waits for the RSP task in hand, which writes RDRAM.
 - **What is kept.** A copy every 4 game frames. The newest is whole, and each one before it is only the 64-byte pieces of
   RDRAM the next one changed, as they were: 40 to 220 KB each in Mario Party 3. Going back undoes them one by one.
-- **Going back.** The copy is put back and the game runs its next frame, which draws the picture. Held, Rewind goes back
+- **Going back.** The copy is put back and the game runs its next frame, which draws the picture. Held for a quarter of a
+  second, so that a stick clicked by chance does nothing, Rewind goes back
   a copy each frame, two after 3 seconds and four after 6, with the sound silent.
 - **Mods.** A mod's memory is in RDRAM too, and goes back with the game. What a mod keeps elsewhere, a native library's
   own variables or an interface it draws with `recompui`, doesn't.
