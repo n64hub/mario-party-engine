@@ -3,6 +3,9 @@
 // threads and processes are coroutines on stacks at fixed addresses. Going back puts a copy back and lets the game run
 // the frame after it, which draws it.
 //
+// Only the pages of RDRAM written since the last copy are compared with it, where the system can say which
+// (written_pages): all of it is over 16 MB, and comparing that held the game up some 9 ms a copy, a frame shown late.
+//
 // A copy is kept as what the next one changed: `last` is the newest whole, and each step before it holds the old bytes
 // of the pieces of RDRAM that differ, so going back undoes them one by one.
 
@@ -139,24 +142,46 @@ namespace {
         recomp::game_state::put_back(PASS_RDRAM state.runtime.data());
     }
 
-    // Adds to a step the pages from `first` on that `now` has otherwise than the last copy, which takes them up.
+    // Adds a page to a step if `now` has it otherwise than the last copy, which takes it up.
+    void add_change(Step& step, uint32_t page, const uint8_t* now) {
+        uint8_t* then = history.last.data() + page * PAGE;
+        if (std::memcmp(now, then, PAGE) == 0) {
+            return;
+        }
+        uint64_t pieces = 0;
+        for (size_t piece = 0; piece < PAGE / PIECE; piece++) {
+            if (std::memcmp(now + piece * PIECE, then + piece * PIECE, PIECE) != 0) {
+                pieces |= uint64_t(1) << piece;
+                step.old.insert(step.old.end(), then + piece * PIECE, then + (piece + 1) * PIECE);
+                std::memcpy(then + piece * PIECE, now + piece * PIECE, PIECE);
+            }
+        }
+        step.pages.push_back({ page, pieces });
+    }
+
     void add_changes(Step& step, uint32_t first, const uint8_t* now, size_t pages) {
-        for (uint32_t page = first; page < first + pages; page++, now += PAGE) {
-            uint8_t* then = history.last.data() + page * PAGE;
-            if (std::memcmp(now, then, PAGE) == 0) {
-                continue;
-            }
-            uint64_t pieces = 0;
-            for (size_t piece = 0; piece < PAGE / PIECE; piece++) {
-                if (std::memcmp(now + piece * PIECE, then + piece * PIECE, PIECE) != 0) {
-                    pieces |= uint64_t(1) << piece;
-                    step.old.insert(step.old.end(), then + piece * PIECE, then + (piece + 1) * PIECE);
-                    std::memcpy(then + piece * PIECE, now + piece * PIECE, PIECE);
-                }
-            }
-            step.pages.push_back({ page, pieces });
+        for (uint32_t page = 0; page < pages; page++) {
+            add_change(step, first + page, now + page * PAGE);
         }
     }
+
+    // MP_REWIND_CHECK=1: a test. After each copy, all of RDRAM is compared with it, so a write that written_pages
+    // didn't tell of ends the program.
+    bool checked = false;
+    void check_copy() {
+        const uint8_t* then = history.last.data();
+        for (const recomp::game_state::Part& part : parts) {
+            const size_t size = whole_pages(part.size) * PAGE;
+            if (size != 0 && std::memcmp(part.at, then, size) != 0) {
+                std::fprintf(stderr, "[rewind] check: a copy missed a write\n");
+                std::abort();
+            }
+            then += size;
+        }
+    }
+
+    // For the costs a test prints.
+    size_t pages_compared = 0;
 
     // The copy before the last one, as a step: the last has taken up what is new but for its state.
     void add_step(Step&& step) {
@@ -183,10 +208,19 @@ namespace {
         uint32_t page = 0;
         for (const recomp::game_state::Part& part : parts) {
             const size_t pages = whole_pages(part.size);
+            // Asked before they are read, the first time too, so that what is written later is told the next time.
+            static std::vector<uint32_t> written;
+            const bool told = pages != 0 && recomp::game_state::written_pages(part.at, part.size, written);
             if (first) {
                 std::memcpy(history.last.data() + page * PAGE, part.at, pages * PAGE);
+            } else if (told) {
+                for (const uint32_t each : written) {
+                    add_change(step, page + each, part.at + each * PAGE);
+                }
+                pages_compared += written.size();
             } else if (!part.still) {
                 add_changes(step, page, part.at, pages);
+                pages_compared += pages;
             }
             page += pages;
         }
@@ -257,7 +291,7 @@ namespace {
     struct Costs {
         uint32_t copies = 0;
         double settle_ms = 0, copy_ms = 0, copy_most_ms = 0;
-        size_t bytes = 0, state_bytes = 0;
+        size_t bytes = 0, state_bytes = 0, pages = 0;
         Clock::time_point since = Clock::now();
     } costs;
 
@@ -352,6 +386,7 @@ void mp_rewind::add(recomp::config::Config& general) {
     if (!coroutines::supported()) {
         return;
     }
+    recomp::game_state::track_writes();
     general.add_bool_option(
         option,
         "Rewind and Save States",
@@ -392,6 +427,8 @@ void mp_rewind::init() {
     if (const char* frames = std::getenv("MP_REWIND_FRAMES"); frames && *frames) {
         frames_between = std::max(1, std::atoi(frames));
     }
+    const char* check = std::getenv("MP_REWIND_CHECK");
+    checked = check != nullptr && *check == '1';
     std::fprintf(stderr, "[rewind] on\n");
 }
 
@@ -479,12 +516,17 @@ void mp_rewind::frame(uint8_t* rdram) {
         costs.copy_most_ms = std::max(costs.copy_most_ms, copy);
         costs.bytes += history.steps.empty() ? 0 : history.steps.back().size();
         costs.state_bytes += history.last_state.runtime.size() + history.last_state.kept_size;
+        costs.pages += std::exchange(pages_compared, 0);
         if (ms_since(costs.since) > 5000.0) {
-            std::fprintf(stderr, "[rewind] %u copies: settle %.2f ms, copy %.2f ms (most %.2f), %zu KB each, %zu KB of them outside RDRAM; %zu steps, %zu MB\n",
+            std::fprintf(stderr, "[rewind] %u copies: settle %.2f ms, copy %.2f ms (most %.2f), %zu KB each, %zu KB of them outside RDRAM; %zu pages compared; %zu steps, %zu MB\n",
                 costs.copies, costs.settle_ms / costs.copies, costs.copy_ms / costs.copies, costs.copy_most_ms,
-                costs.bytes / costs.copies / 1024, costs.state_bytes / costs.copies / 1024, history.steps.size(), history.size >> 20);
+                costs.bytes / costs.copies / 1024, costs.state_bytes / costs.copies / 1024, costs.pages / costs.copies,
+                history.steps.size(), history.size >> 20);
             costs = Costs();
         }
+    }
+    if (checked) {
+        check_copy();
     }
 }
 
