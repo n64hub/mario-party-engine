@@ -26,7 +26,6 @@
 #include <variant>
 #include <vector>
 
-#include "librecomp/addresses.hpp"
 #include "librecomp/game_state.hpp"
 #include "netplay/menu.h"
 #include "recompinput/recompinput.h"
@@ -40,11 +39,8 @@ namespace {
 
     using Clock = std::chrono::steady_clock;
 
-    // The game's memory, the runtime's handles and the patches, up to where mods start.
-    constexpr size_t RDRAM_SIZE = uint32_t(recomp::mod_rdram_start) - 0x80000000u;
     constexpr size_t PAGE = 4096;
     constexpr size_t PIECE = 64;  // a bit of a page's mask
-    constexpr size_t PAGES = RDRAM_SIZE / PAGE;
 
     // The state outside RDRAM: the runtime's and the processes', and what files keep of a scene (rewind_keep.h).
     struct State {
@@ -68,7 +64,7 @@ namespace {
     };
 
     struct History {
-        std::vector<uint8_t> last;
+        std::vector<uint8_t> last;  // whole pages, more of them as a mod asks for more memory
         State last_state;
         std::deque<Step> steps;
         size_t size = 0;
@@ -114,10 +110,10 @@ namespace {
         recomp::game_state::put_back(from.data() + processes.size);
     }
 
-    // Makes rdram the last copy, and the one before it a step, which history.last_state is still to be moved out of.
+    // Makes rdram, as big as the last copy, the last copy, and the one before it a step, which history.last_state is still to be moved out of.
     void add_step(const uint8_t* rdram) {
         Step step;
-        for (uint32_t page = 0; page < PAGES; page++) {
+        for (uint32_t page = 0; page < history.last.size() / PAGE; page++) {
             const uint8_t* now = rdram + page * PAGE;
             uint8_t* then = history.last.data() + page * PAGE;
             if (std::memcmp(now, then, PAGE) == 0) {
@@ -146,9 +142,12 @@ namespace {
     // Makes the game's state now the last copy.
     void take_copy(void* rdram_) {
         const uint8_t* rdram = static_cast<const uint8_t*>(rdram_);
+        const size_t size = (recomp::game_state::rdram_size() + PAGE - 1) / PAGE * PAGE;
         if (history.last.empty()) {
-            history.last.assign(rdram, rdram + RDRAM_SIZE);
+            history.last.assign(rdram, rdram + size);
         } else {
+            // What it grew by was 0 in the copies before.
+            history.last.resize(std::max(size, history.last.size()));
             add_step(rdram);
         }
         copy_state(history.last_state);
@@ -174,7 +173,7 @@ namespace {
 
     void put_last_back(void* rdram_) {
         uint8_t* rdram = static_cast<uint8_t*>(rdram_);
-        for (uint32_t page = 0; page < PAGES; page++) {
+        for (uint32_t page = 0; page < history.last.size() / PAGE; page++) {
             const uint8_t* then = history.last.data() + page * PAGE;
             if (std::memcmp(rdram + page * PAGE, then, PAGE) != 0) {
                 std::memcpy(rdram + page * PAGE, then, PAGE);
@@ -357,6 +356,7 @@ void mp_rewind::frame(uint8_t* rdram) {
         mp_netplay_menu::note("No state is saved yet.");
     } else if (load) {
         // A step of its own, so that a rewind goes back to before the load.
+        slot.rdram.resize(history.last.size());  // as the last copy grew
         add_step(slot.rdram.data());
         history.last_state = slot.state;
         mp_netplay_menu::note("State loaded.");
