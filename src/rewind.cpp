@@ -98,6 +98,7 @@ namespace {
 
     // The option, set by the menu's thread.
     std::atomic_bool wanted = false;
+    bool forced = false;  // MP_REWIND=1: a test, whatever the option says
 
     uint32_t frames_between = 4;
     size_t most_bytes = size_t(256) << 20;
@@ -291,7 +292,7 @@ namespace {
     const std::string option = "rewind";
 
     void ask_for_next_start() {
-        coroutines::request(wanted.load() && coroutines::supported());
+        coroutines::request((wanted || forced) && coroutines::supported());
     }
 }
 
@@ -329,7 +330,7 @@ void mp_rewind::init() {
     if (on == nullptr || *on != '1' || !coroutines::supported()) {
         return;
     }
-    wanted = true;
+    forced = true;
     ask_for_next_start();
     if (const char* spec = std::getenv("MP_REWIND_TEST"); spec && *spec) {
         char* end = nullptr;
