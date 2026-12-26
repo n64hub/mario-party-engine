@@ -260,6 +260,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   higher in pitch. Two options on the General tab: Fast-Forward Speed, 2x to 5x, and Fast-Forward Button, Hold or
   Toggle (one press on, the next off). Off in an online match and while a menu is open. The input is RecompFrontend's
   `RECOMPINPUT_FAST_FORWARD`.
+- `src/rewind.cpp`, `src/process_rewind.cpp` and `src/rewind_keep.h`: Rewind and Save States, an option of the desktop
+  builds, off by default: a button held takes the game back through its last minutes, and another keeps one moment to
+  return to. With it on, the game's threads and processes are coroutines whose stacks can be copied
+  ([docs/rewind.md](docs/rewind.md)).
 - `src/launcher_background.cpp`: a picture behind the launcher's menu, where RecompFrontend draws a plain dark
   colour, covering the window, with the menu's text outlined so it reads on it. Each game passes its own picture.
 - `src/launcher_rom.cpp`: a ROM given on the command line (`--rom=<path>`), taken as the launcher menu's Select ROM
@@ -312,6 +316,9 @@ Anything else the games share comes here when a change needs it in more than one
 - Fast-Forward: `CMakeLists.txt` sets `RECOMPINPUT_FAST_FORWARD` ON before RecompFrontend, and `src/main/main.cpp` gives
   the runtime `mp_fast_forward::retrace` as its `vi_callback` and plays its sound at `mp_fast_forward::speed()` times
   the game's sample rate (the converter made again when the speed changes, and the samples left counted at that rate).
+- Rewind and Save States: `CMakeLists.txt` sets `RECOMPINPUT_REWIND` ON before RecompFrontend except on the web, and
+  compiles `src/rewind.cpp` and `src/process_rewind.cpp`. `src/game/config.cpp` adds the option (`mp_rewind::add`), and
+  `src/main/main.cpp` calls `mp_rewind::init` after the config is loaded and plays silence while `mp_rewind::rewinding()`.
 - `patches/Makefile` compiles `lib/mario-party-engine/patches/*.c` with the game's own patches, against the game's
   decompilation's headers, its `patches/patches.h` and RT64's `include/` (the extended GBI the camera and background
   draw with).
