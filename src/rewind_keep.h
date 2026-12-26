@@ -8,8 +8,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <memory>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -33,35 +36,90 @@ namespace mp_rewind {
         Kept(const Kept&) = delete;
     };
 
-    // One variable, a container or plain data (an array of it too).
+    // One variable: plain data (an array of it too), a container, or an atomic. A copy is shared with the one before
+    // it while the variable stays the same, as most do for most of a history.
     template <typename T>
     class KeptOne final : public Kept {
     public:
         explicit KeptOne(T& kept) : kept(kept) {}
 
         std::shared_ptr<const void> copy() const override {
-            if constexpr (std::is_trivially_copyable_v<T>) {
-                std::shared_ptr<Bytes> bytes = std::make_shared<Bytes>();
-                std::memcpy(bytes->at, &kept, sizeof(T));
-                return bytes;
-            } else {
-                return std::make_shared<const T>(kept);
+            if (last == nullptr || !same(*last)) {
+                last = take();
             }
+            return last;
         }
 
         void put_back(const void* copy) override {
-            if constexpr (std::is_trivially_copyable_v<T>) {
-                std::memcpy(&kept, static_cast<const Bytes*>(copy)->at, sizeof(T));
+            const Copy& from = *static_cast<const Copy*>(copy);
+            if constexpr (atomic) {
+                kept.store(from.value);
+            } else if constexpr (plain) {
+                std::memcpy(&kept, from.at, sizeof(T));
             } else {
-                kept = *static_cast<const T*>(copy);
+                kept = from.value;
             }
         }
 
     private:
+        template <typename U> struct IsAtomic : std::false_type {};
+        template <typename U> struct IsAtomic<std::atomic<U>> : std::true_type {
+            using Value = U;
+        };
+        static constexpr bool atomic = IsAtomic<T>::value;
+        static constexpr bool plain = !atomic && std::is_trivially_copyable_v<T>;
+
         struct Bytes {
             unsigned char at[sizeof(T)];
         };
+        template <typename U> struct Whole {
+            U value;
+        };
+        static auto copy_type() {
+            if constexpr (atomic) {
+                return std::type_identity<Whole<typename IsAtomic<T>::Value>>();
+            } else if constexpr (plain) {
+                return std::type_identity<Bytes>();
+            } else {
+                return std::type_identity<Whole<T>>();
+            }
+        }
+        using Copy = typename decltype(copy_type())::type;
+
+        std::shared_ptr<const Copy> take() const {
+            if constexpr (atomic) {
+                return std::make_shared<const Copy>(Copy{ kept.load() });
+            } else if constexpr (plain) {
+                std::shared_ptr<Copy> bytes = std::make_shared<Copy>();
+                std::memcpy(bytes->at, &kept, sizeof(T));
+                return bytes;
+            } else {
+                return std::make_shared<const Copy>(Copy{ kept });
+            }
+        }
+
+        // Whether the variable is as `then`; a container whose elements are no plain data counts as changed.
+        bool same(const Copy& then) const {
+            if constexpr (atomic) {
+                return kept.load() == then.value;
+            } else if constexpr (plain) {
+                return std::memcmp(&kept, then.at, sizeof(T)) == 0;
+            } else if constexpr (std::ranges::contiguous_range<const T>) {
+                using Each = std::ranges::range_value_t<const T>;
+                const size_t size = std::ranges::size(kept);
+                if constexpr (std::is_trivially_copyable_v<Each>) {
+                    return size == std::ranges::size(then.value) && (size == 0 ||
+                        std::memcmp(std::ranges::data(kept), std::ranges::data(then.value), size * sizeof(Each)) == 0);
+                } else {
+                    return size == 0 && std::ranges::size(then.value) == 0;
+                }
+            } else {
+                return false;
+            }
+        }
+
         T& kept;
+        mutable std::shared_ptr<const Copy> last;
     };
 
     template <typename... T>
