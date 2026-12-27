@@ -7,7 +7,9 @@
 // The games take a frame every two retraces and count their time in them, so it is the retraces that come faster: each
 // one held asks the runtime to bring the next forward by the part of a retrace that isn't waited (ultramodern::delay_vis,
 // which online play paces its copies with). The game does each frame's work as ever, none skipped, so what happens is
-// what would have happened; a computer that can't draw them that fast runs the game as fast as it can. A game's sound
+// what would have happened; a computer that can't draw them that fast runs the game as fast as it can. RT64 is told the
+// speed (recompui::renderer::set_game_speed), or it would time the frames it interpolates and shows by the console's 30
+// a second while three to five times as many come. A game's sound
 // (its main.cpp) plays as much faster, higher in pitch, or it would fall behind the picture (sound_speed()).
 //
 // Not in an online match, whose copies play at one pace (one turned on before a match is off after it), and not while a
@@ -25,6 +27,7 @@
 #include "recompinput/recompinput.h"
 #include "recompinput/input_state.h"
 #include "recompinput/profiles.h"
+#include "recompui/renderer.h"
 #include "ultramodern/ultramodern.hpp"
 #include "netplay/engine_native.h"
 #include "fast_forward.h"
@@ -161,6 +164,9 @@ void mp_fast_forward::add(recomp::config::Config& general) {
 void mp_fast_forward::retrace() {
     const uint32_t speed = wanted_speed();
     current_speed.store(speed, std::memory_order_relaxed);
+#ifdef RECOMPUI_GAME_SPEED
+    recompui::renderer::set_game_speed(speed);
+#endif
 
     // The rumble keeps the console's time.
     static uint32_t retraces = 0;
