@@ -48,7 +48,8 @@ browser needs Asyncify over the whole recompiled game: a bigger, slower page.
 
 The code is `patches/process.c` (the five patches, on the game's names) and `src/process_threads.cpp` (the natives,
 with a header that says how they hand the baton over). `src/process_coroutines.cpp` holds the same natives on
-coroutines, for a test build only ([netplay-rollback.md](netplay-rollback.md)).
+coroutines, for a test build only ([netplay-rollback.md](netplay-rollback.md)). In a game started with Rewind and Save
+States on, `src/process_rewind.cpp` runs them on the runtime's coroutines ([rewind.md](rewind.md)).
 
 ## What a game needs
 

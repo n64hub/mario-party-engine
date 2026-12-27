@@ -28,6 +28,7 @@
 #include "recomp.h"
 #include "librecomp/addresses.hpp"
 #include "background_colors.h"
+#include "rewind_keep.h"
 
 namespace {
     constexpr int WIDTH = MpBackgroundTile::WIDTH;
@@ -345,6 +346,14 @@ namespace {
             places.clear();
         }
 
+        // For rewind (rewind_keep.h). The places are the keys' again.
+        bool same(const Pictures& other) const {
+            return at == other.at && clock == other.clock && keys == other.keys && used == other.used;
+        }
+        size_t size_outside() const {
+            return places.size() * 40;
+        }
+
         // Where the picture of a key is, and whether it is made.
         std::pair<uint32_t, bool> place(uint64_t key) {
             clock++;
@@ -366,9 +375,13 @@ namespace {
 
     // Only the game's thread draws.
     Pictures pictures;
+    // It says which picture is where in the game's memory.
+    mp_rewind::Keep keep(pictures);
     // The tiles read this frame: each is the neighbor of eight others.
     std::unordered_map<uint32_t, Tile> tiles_read;
     uint32_t tiles_read_frame = 0;
+    // So the frame after a jump back never has the number of the tiles read, which may be another moment's.
+    mp_rewind::Keep keep_frame(tiles_read_frame);
 
     MpBackgroundTile gray_tile;
     bool gray_known = false;
