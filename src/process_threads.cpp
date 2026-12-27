@@ -33,6 +33,9 @@
 // them all, so that a game taking up a snapshot in which the process hasn't started (or is another) starts it afresh,
 // from RDRAM, at its next resume; and mp_prc_end_all(): what recomp_prc_reset does, before a restart of the whole game.
 //
+// A process whose game thread is ended while the process has the baton (ultramodern::thread_terminated thrown in it, as
+// by a restart of the whole game while the process waits in a native) unwinds, and that game thread ends with it.
+//
 // In a game whose own threads are coroutines, so that it can be taken back to where it was, the processes are coroutines
 // too (process_rewind.h), and every native here hands over to those.
 //
@@ -68,6 +71,8 @@ extern thread_local bool is_game_thread;
 namespace {
     constexpr int32_t reason_slept = 1;
     constexpr int32_t reason_ended = 2;
+    // The process's game thread is to end (thread_terminated): never seen by the game.
+    constexpr int32_t reason_terminated = 3;
 
     // The engine's jmp_buf (its setjmp and longjmp): sp, the function, then s0-s7, fp and f20-f31, a word each.
     constexpr int32_t jmp_sp = 0x00;
@@ -203,6 +208,7 @@ namespace {
         ultramodern::set_native_thread_priority(ultramodern::ThreadPriority::High);
         while (true) {
             w->wake.wait();
+            int32_t reason = reason_ended;
             if (!w->killed) {
 #ifdef MP_PROCESS_STATS
                 w->woken = stats_clock::now();
@@ -211,6 +217,8 @@ namespace {
                 try {
                     run_process(w);
                 } catch (prc_exit&) {
+                } catch (ultramodern::thread_terminated&) {
+                    reason = reason_terminated;
                 }
             }
             {
@@ -222,7 +230,7 @@ namespace {
 #ifdef MP_PROCESS_STATS
             stats.running += stats_clock::now() - w->woken;
 #endif
-            w->reason = reason_ended;
+            w->reason = reason;
             w->back.signal();
         }
     }
@@ -243,12 +251,15 @@ namespace {
         return w;
     }
 
-    // Hands the baton to w and waits until it comes back.
+    // Hands the baton to w and waits until it comes back. Throws thread_terminated where that ended the process.
     int32_t run_until_back(Worker* w) {
         w->owner = thread_self;
         w->rounding = get_rounding();
         w->wake.signal();
         w->back.wait();
+        if (w->reason == reason_terminated) {
+            throw ultramodern::thread_terminated{};
+        }
         return w->reason;
     }
 }
