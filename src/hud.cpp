@@ -26,10 +26,15 @@
 //   it eases into the 4:3 middle over its first CARRY pixels, further than the panel if it must: the board carries it
 //   to its 4:3 places, over a character standing in the middle of the screen. Back at rest it is the panel's again.
 //   A game whose hook says where each sprite is on the screen (mp_hud_sprite_at) has every item the board has moved
-//   aligned by that instead: as the panel whose box (its place, a third of the screen wide and PANEL_H tall) it is
-//   nearest, eased into the 4:3 middle over the first CARRY pixels out of that box. So an item flown from one panel to
-//   another (Mario Party 3's Barter Box, its items put in the other player's panel) leaves the one panel where it is
-//   drawn and lands in the other where that is drawn, rather than at its 4:3 place, which is inside it.
+//   aligned by that instead: as the panel whose box (its place, a third of the screen wide and PANEL_H tall) it is in
+//   or within NEAR of, and in the 4:3 middle further from them all.
+// - mp_hud_item_carry where the board starts carrying a player's item, with how far it will: from there to its end the
+//   item's alignment goes evenly from the one its start has to the one its end has, by how much of the way it has
+//   gone, so the straight line the game moves it in is a straight line in any window. By the place it had reached
+//   alone, the alignment bent it: over its first pixels only, or toward another panel it passed (Mario Party 3's
+//   upper left item, drawn back to the right edge over the character). So an item flown from one panel to another
+//   (Mario Party 3's Barter Box, its items put in the other player's panel) leaves the one panel where it is drawn and
+//   lands in the other where that is drawn, rather than at its 4:3 place, which is inside it.
 // - mp_hud_hand_read where the game reads the picture of the hand that carries a player's item, and mp_hud_hand_group
 //   where it next sets a group's picture, the hand's group: that player's hand is drawn with its panel and eased as
 //   far as the item, so it holds the item from where the panel is drawn to over the character. A game's hook calls
@@ -870,6 +875,11 @@ namespace {
     constexpr float CARRY = 48.0f;
     // How tall a panel is, from its place: Mario Party 3's, whose items rest 14 to 24 pixels below it.
     constexpr float PANEL_H = 40.0f;
+    // How far out of a panel's box an item is still drawn with it: Mario Party 3 carries an item given away 6 pixels out
+    // of its panel, and every item it carries over a character or its Barter Box 32 or more.
+    constexpr float NEAR = 16.0f;
+    // How far off the line of its carry an item's place is still on it: the board moves it by whole pixels.
+    constexpr float OFF_LINE = 2.0f;
     // How many of the items the board has moved a panel keeps: Mario Party 3's Barter Box flies three at once.
     constexpr int MOVED = 3;
     // How many groups drawn at a side are kept: a minigame's corner HUD has twenty, five sprites for each player, and
@@ -910,6 +920,15 @@ namespace {
         Known,
     };
 
+    // An item the board has moved, 0 for none, where its group keeps its place, and the line of its last carry, from
+    // and to which place.
+    struct Moved {
+        gpr sprite;
+        gpr place;
+        bool carried;
+        float from_x, from_y, to_x, to_y;
+    };
+
     struct Panel {
         gpr group;
         int32_t members;
@@ -924,15 +943,19 @@ namespace {
         float in;
         // The group of the hand that carries its item, 0 for none, and the item's sprite, 0 until the board first
         // carries it, with where the group keeps its place and its place at rest, and the item's alignment's fraction of
-        // the window when it was last drawn where a game's hook said (NAN until then).
+        // the window when it was last drawn where a game's hook said (NAN until then), with how far it was drawn from
+        // its place.
         gpr hand;
         gpr item;
         gpr item_place;
         float rest_x, rest_y;
         float item_fraction;
-        // The last MOVED items the board has moved, 0 for none.
-        gpr moved[MOVED];
+        float item_off_x, item_off_y;
+        // The last MOVED items the board has moved, and how far the next one it moves is carried (mp_hud_item_carry).
+        Moved moved[MOVED];
         int moved_next;
+        bool carry_next;
+        float carry_x, carry_y;
     };
 
     Panel panels[PANELS];
@@ -1266,25 +1289,15 @@ namespace {
         return std::fmin(std::sqrt(in * in + down * down) / EASE, 1.0f);
     }
 
-    // How far panel's item is carried toward the 4:3 middle, 0 to 1, by how far it is from its rest.
-    float carried(uint8_t* rdram, const Panel& panel) {
-        if (panel.item == 0) {
-            return 0.0f;
-        }
-        float x = mem_f32(rdram, panel.item_place) - panel.rest_x;
-        float y = mem_f32(rdram, panel.item_place + 4) - panel.rest_y;
-        return std::fmin(std::sqrt(x * x + y * y) / CARRY, 1.0f);
-    }
-
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
     float panel_fraction(const Panel& panel, float in) {
         return 0.5f + panel.side * 0.5f * (1.0f - in);
     }
 
-    // The alignment's fraction of the window for an item drawn at x, y on the screen: the fraction of the panel whose
-    // box it is nearest, eased into the middle over the first CARRY pixels out of that box.
+    // The alignment's fraction of the window for an item at rest at x, y on the screen: the fraction of the panel whose
+    // box it is nearest, if it is within NEAR of it, or the middle.
     float item_fraction(uint8_t* rdram, float x, float y) {
-        float nearest = INFINITY;
+        float nearest = NEAR;
         float fraction = 0.5f;
         for (const Panel& panel : panels) {
             if (panel.group == 0) {
@@ -1300,21 +1313,73 @@ namespace {
                 fraction = panel_fraction(panel, panel.in);
             }
         }
-        return 0.5f + (fraction - 0.5f) * (1.0f - std::fmin(nearest / CARRY, 1.0f));
+        return fraction;
     }
 
-    bool was_moved(const Panel& panel, gpr sprite) {
-        for (gpr item : panel.moved) {
-            if (item == sprite) {
-                return true;
+    Moved* moved_item(Panel& panel, gpr sprite) {
+        for (Moved& item : panel.moved) {
+            if ((sprite != 0) && (item.sprite == sprite)) {
+                return &item;
             }
         }
-        return false;
+        return nullptr;
+    }
+
+    // How much of its carry an item at x, y (as its group keeps its place) has gone, 0 to 1, or less than 0 where it is
+    // on none.
+    float carry_gone(const Moved& item, float x, float y) {
+        float way_x = item.to_x - item.from_x;
+        float way_y = item.to_y - item.from_y;
+        float way = way_x * way_x + way_y * way_y;
+        if (!item.carried || !(way > 0.0f)) {
+            return -1.0f;
+        }
+        float gone = ((x - item.from_x) * way_x + (y - item.from_y) * way_y) / way;
+        gone = std::fmin(std::fmax(gone, 0.0f), 1.0f);
+        float off_x = x - (item.from_x + way_x * gone);
+        float off_y = y - (item.from_y + way_y * gone);
+        return (off_x * off_x + off_y * off_y <= OFF_LINE * OFF_LINE) ? gone : -1.0f;
+    }
+
+    // The alignment's fraction of the window for an item the board has moved, at x, y as its group keeps its place and
+    // drawn off_x, off_y from there: on its carry, as much of the way from its start's to its end's as it has gone.
+    float moved_fraction(uint8_t* rdram, const Moved& item, float x, float y, float off_x, float off_y) {
+        float gone = carry_gone(item, x, y);
+        if (gone < 0.0f) {
+            return item_fraction(rdram, x + off_x, y + off_y);
+        }
+        float from = item_fraction(rdram, item.from_x + off_x, item.from_y + off_y);
+        float to = item_fraction(rdram, item.to_x + off_x, item.to_y + off_y);
+        return from + (to - from) * gone;
+    }
+
+    // How far an item at x, y is toward the 4:3 middle, 0 to 1, by how far that is from its rest in panel.
+    float out_of_rest(const Panel& panel, float x, float y) {
+        x -= panel.rest_x;
+        y -= panel.rest_y;
+        return std::fmin(std::sqrt(x * x + y * y) / CARRY, 1.0f);
+    }
+
+    // How far panel's item is carried toward the 4:3 middle, 0 to 1: on its carry, evenly from its start's to its end's.
+    float carried(uint8_t* rdram, Panel& panel) {
+        if (panel.item == 0) {
+            return 0.0f;
+        }
+        float x = mem_f32(rdram, panel.item_place);
+        float y = mem_f32(rdram, panel.item_place + 4);
+        const Moved* item = moved_item(panel, panel.item);
+        float gone = (item != nullptr) ? carry_gone(*item, x, y) : -1.0f;
+        if (gone < 0.0f) {
+            return out_of_rest(panel, x, y);
+        }
+        float from = out_of_rest(panel, item->from_x, item->from_y);
+        return from + (out_of_rest(panel, item->to_x, item->to_y) - from) * gone;
     }
 
     void forget_items(Panel& panel) {
         panel.item = 0;
         panel.item_fraction = NAN;
+        panel.carry_next = false;
         std::memset(panel.moved, 0, sizeof(panel.moved));
     }
 
@@ -1618,19 +1683,44 @@ extern "C" void mp_hud_panel_at(uint8_t* rdram, int32_t player, gpr group, int32
 // mp_hud_item_at(player, sprite, place): the board is about to move player's item, the sprite at sprite, which keeps
 // its place, x and y, in the floats at place.
 extern "C" void mp_hud_item_at(uint8_t* rdram, int32_t player, gpr sprite, gpr place) {
-    if ((player < 0) || (player >= PANELS) || (panels[player].group == 0) || (panels[player].item == sprite)) {
+    if ((player < 0) || (player >= PANELS) || (panels[player].group == 0)) {
         return;
     }
     Panel& panel = panels[player];
-    if (!was_moved(panel, sprite)) {
-        panel.moved[panel.moved_next] = sprite;
+    Moved* item = moved_item(panel, sprite);
+    if (item == nullptr) {
+        item = &panel.moved[panel.moved_next];
+        *item = Moved{ sprite, place };
         panel.moved_next = (panel.moved_next + 1) % MOVED;
+    }
+    if (panel.carry_next) {
+        panel.carry_next = false;
+        item->carried = true;
+        item->from_x = mem_f32(rdram, place);
+        item->from_y = mem_f32(rdram, place + 4);
+        item->to_x = item->from_x + panel.carry_x;
+        item->to_y = item->from_y + panel.carry_y;
+    }
+    if (panel.item == sprite) {
+        return;
     }
     panel.item = sprite;
     panel.item_fraction = NAN;
     panel.item_place = place;
     panel.rest_x = mem_f32(rdram, place);
     panel.rest_y = mem_f32(rdram, place + 4);
+}
+
+// mp_hud_item_carry(player, x, y): the board is about to carry player's item, the next one it moves, x, y from where it
+// is, in a straight line.
+extern "C" void mp_hud_item_carry(uint8_t* rdram, int32_t player, float x, float y) {
+    if ((player < 0) || (player >= PANELS) || (panels[player].group == 0)) {
+        return;
+    }
+    Panel& panel = panels[player];
+    panel.carry_next = true;
+    panel.carry_x = x;
+    panel.carry_y = y;
 }
 
 extern "C" void mp_hud_hand_read(uint8_t* rdram, int32_t player) {
@@ -4112,7 +4202,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
 
     // A panel's sprite follows its corner even while the picture is 4:3, and is aligned only when it isn't. Its item,
     // and the hand that carries it, are as far in as the panel or as far as the item is carried, whichever is further:
-    // or where a game's hook says it is, an item the board has moved as item_fraction says, and the hand as its item.
+    // or where a game's hook says it is, an item the board has moved as moved_fraction says, and the hand as its item.
     bool hand = false;
     int panel = panel_of(rdram, sprite, hand);
     float fraction = 0.5f;
@@ -4122,13 +4212,24 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         if (!hand) {
             owner.in = in;
         }
-        if (at && !hand && was_moved(owner, sprite)) {
-            fraction = item_fraction(rdram, sprite_x, sprite_y);
+        const Moved* item = (at || hand) ? moved_item(owner, hand ? owner.item : sprite) : nullptr;
+        if (at && !hand && (item != nullptr)) {
+            float x = mem_f32(rdram, item->place);
+            float y = mem_f32(rdram, item->place + 4);
+            fraction = moved_fraction(rdram, *item, x, y, sprite_x - x, sprite_y - y);
             if (sprite == owner.item) {
                 owner.item_fraction = fraction;
+                owner.item_off_x = sprite_x - x;
+                owner.item_off_y = sprite_y - y;
             }
         } else if (hand && !std::isnan(owner.item_fraction)) {
+            // By the item's place now, drawn after the hand or before it: a frame behind it, the hand shook around it.
             fraction = owner.item_fraction;
+            float x = mem_f32(rdram, owner.item_place);
+            float y = mem_f32(rdram, owner.item_place + 4);
+            if ((item != nullptr) && (carry_gone(*item, x, y) >= 0.0f)) {
+                fraction = moved_fraction(rdram, *item, x, y, owner.item_off_x, owner.item_off_y);
+            }
         } else if (hand || (sprite == owner.item)) {
             fraction = panel_fraction(owner, std::fmax(in, carried(rdram, owner)));
         } else {
