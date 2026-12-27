@@ -165,18 +165,39 @@ namespace {
         }
     }
 
-    // MP_REWIND_CHECK=1: a test. After each copy, all of RDRAM is compared with it, so a write that written_pages
-    // didn't tell of ends the program.
+    // MP_REWIND_CHECK=1: a test. After each copy, all of RDRAM is compared with it. The renderer may write a frame it drew
+    // meanwhile (render to RAM), so a page that differs is no fault yet: the next copy must be told of it, and a write
+    // it isn't told of ends the program.
     bool checked = false;
+    std::vector<uint32_t> late;  // the pages that differed from the last copy, in order
     void check_copy() {
         const uint8_t* then = history.last.data();
+        uint32_t page = 0;
+        late.clear();
         for (const recomp::game_state::Part& part : parts) {
-            const size_t size = whole_pages(part.size) * PAGE;
-            if (size != 0 && std::memcmp(part.at, then, size) != 0) {
-                std::fprintf(stderr, "[rewind] check: a copy missed a write\n");
+            for (size_t i = 0; i < whole_pages(part.size); i++, page++, then += PAGE) {
+                if (std::memcmp(part.at + i * PAGE, then, PAGE) != 0) {
+                    late.push_back(page);
+                }
+            }
+        }
+        if (!late.empty()) {
+            std::fprintf(stderr, "[rewind] check: %zu pages written since the copy, 0x%X to 0x%X\n",
+                late.size(), late.front(), late.back());
+        }
+    }
+
+    // As the next copy takes up a part, whose first page is `first`: `written` is what it was told, null if nothing.
+    void check_told(const recomp::game_state::Part& part, uint32_t first, const std::vector<uint32_t>* written) {
+        const uint32_t end = first + static_cast<uint32_t>(whole_pages(part.size));
+        for (const uint32_t page : late) {
+            if (page < first || page >= end) {
+                continue;
+            }
+            if (written != nullptr ? std::find(written->begin(), written->end(), page - first) == written->end() : part.still) {
+                std::fprintf(stderr, "[rewind] check: a copy missed a write, of page 0x%X\n", page);
                 std::abort();
             }
-            then += size;
         }
     }
 
@@ -200,6 +221,7 @@ namespace {
         if (!list_parts(static_cast<uint8_t*>(rdram_))) {
             history = History();
             slot = {};
+            late.clear();
         }
         const bool first = history.last.empty();
         // What it grew by was 0 in the copies before.
@@ -211,6 +233,7 @@ namespace {
             // Asked before they are read, the first time too, so that what is written later is told the next time.
             static std::vector<uint32_t> written;
             const bool told = pages != 0 && recomp::game_state::written_pages(part.at, part.size, written);
+            check_told(part, page, told ? &written : nullptr);
             if (first) {
                 std::memcpy(history.last.data() + page * PAGE, part.at, pages * PAGE);
             } else if (told) {
@@ -269,6 +292,7 @@ namespace {
         }
         put_backs++;
         frames_since = 0;
+        late.clear();
     }
 
     // MP_REWIND_TEST=<seconds>:<seed>[:<start>]: a test. Every so often goes back at random, a step a frame or at one jump, and
