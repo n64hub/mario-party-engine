@@ -154,16 +154,15 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   Slots that trade places are told apart by where their parts are, whether they draw one data (Mario Party 3's Vine
   With Me, its vines) or models that only look alike: Ridiculous Relay draws the first enemy on its upper screen
   through the first of a few models loaded apart, so as one went out at the left, the next stood still for a frame.
-  A model whose part numbers the game deals on along it (a rope's) is paired by that deal: at each pull, Mario
-  Party 3's Thwomp Pull drew its ropes dashed in the
-  frame between, or with a piece broken off by the outer Thwomps. A slot whose model was dealt on keeps that model:
-  the ropes start at one knot, and told by its first part alone, a rope went on as its neighbour. The deal needs the
-  queued parts' matrices too (`mp_model_queued_at`, or `mp_model_queued_matrix` for a game whose slots don't tell its
-  camera's way), as do the look-alike models trading places. Every other part keeps its
-  number, however far it went: paired by where they lay, the parts of a model that jumped, slid by or took another
-  pose went on as each other, Mario Party 2's Toad coming apart as he jumped. Nor does a part that moved onto where another still stands
-  take that one's place: the pull's middle Thwomp, lurched onto such a part, was put at its new place while the two
-  beside it went halfway.
+  A model whose part numbers the game deals on along it (a rope's) is paired by that deal: at each pull, Mario Party
+  3's Thwomp Pull drew its ropes dashed in the frame between, or with a piece broken off by the outer Thwomps. A slot
+  whose model was dealt on keeps that model: the ropes start at one knot, and told by its first part alone, a rope
+  went on as its neighbour. The deal needs the queued parts' matrices too (`mp_model_queued_at`, or
+  `mp_model_queued_matrix` for a game whose slots don't tell its camera's way), as do the look-alike models trading
+  places. Every other part keeps its number, however far it went: paired by where they lay, the parts of a model that
+  jumped, slid by or took another pose went on as each other, Mario Party 2's Toad coming apart as he jumped. Nor does
+  a part that moved onto where another still stands take that one's place: the pull's middle Thwomp, lurched onto such
+  a part, was put at its new place while the two beside it went halfway.
   A minigame's own effects, drawn from a table of its own outside the model walk (`mp_effect_push`, `mp_effect_pop`),
   are tagged a slot each, and drawn at their own matrix where a slot is new or handed on to another effect: untagged,
   Coin Block Bash's coins, puffs and shadows were paired with each other as they came and went, a coin drawn huge and
