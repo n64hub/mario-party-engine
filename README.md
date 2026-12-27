@@ -260,7 +260,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
 - `src/fast_forward.cpp`: Fast-Forward, a button to hold that plays the game three times as fast, for what a player has
   seen before (the computer players' turns, the bank, the board's events). The retraces come three times as often
   (`ultramodern::delay_vis`), so the game does all its work and nothing is skipped; its sound plays as much faster,
-  higher in pitch. Two options on the General tab: Fast-Forward Speed, 2x to 5x, and Fast-Forward Button, Hold or
+  higher in pitch. RT64 is told the speed (`recompui::renderer::set_game_speed`, in a RecompFrontend that has it), and
+  spaces the frames it shows and interpolates by it. Two options on the General tab: Fast-Forward Speed, 2x to 5x, and Fast-Forward Button, Hold or
   Toggle (one press on, the next off). Off in an online match and while a menu is open. The input is RecompFrontend's
   `RECOMPINPUT_FAST_FORWARD`.
 - `src/rewind.cpp`, `src/process_rewind.cpp` and `src/rewind_keep.h`: Rewind and Save States, an option of the desktop
