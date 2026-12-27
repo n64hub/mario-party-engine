@@ -148,25 +148,22 @@
 //   between, in three runs at 640x360, the sweep's start drew 51 of 51 and 53 of 54 moving tiles partway, the pan's 44
 //   of 46 (the other two a flag and a line that barely change) and the pullback's 51 of 51, the in-between 0.48 to 0.57
 //   of the way by the whole picture. Past 32 copies, a part is left untagged.
-//   A model's parts are paired by their part numbers, but not where the game drew them in another order: a walked part
-//   that lies more than a fiftieth of its distance from the eye off its own way goes on as the part of its model (and
-//   copy) of the frame before that it lies nearest, within a fiftieth and half as far as off its own way, turned under
-//   75 degrees, the same side out, and not drawn in this frame yet (or drawn as a stray, which gives that ID up); where
-//   none is and its own ID was drawn already, as a number of its copies neither frame drew (went_on_id). And a model
-//   whose numbers the game dealt on along it, each part numbered as the one a few along it was, goes on by that deal:
+//   A model's parts are paired by their part numbers, one whose ID was drawn in the frame already as a number of its
+//   copies neither frame drew (went_on_id), but not where the game dealt the numbers on along the model, each part
+//   numbered as the one a few along it was: a part more than a fiftieth of its distance from the eye off its own way
+//   goes on by that deal.
 //   Mario Party 3's Thwomp Pull draws each of its three ropes, from a Thwomp to the knot the player holds, as 5 parts
 //   of one model, and in about half its frames numbers them from another of the 5 on, 1 to 4 along. As a pull lurches
 //   the ropes (about every 1.15 s), their parts, about 900 units from the eye, step 18 to 31 units, past a fiftieth:
-//   paired by their numbers, the frame between drew each rope dashed, its parts each partway to another's place, and
-//   paired by where they lie, the part by each outer Thwomp went unpaired, drawn at a number neither frame drew, a
-//   piece broken off (n64hub/mario-party-3-recomp#476). So where a model's parts are the one run of numbers from 0 (2
-//   to 64 of them, one copy each) in the frame before and in the queue now, at the matrices its game says
+//   paired by their numbers, the frame between drew each rope dashed, its parts each partway to another's place
+//   (n64hub/mario-party-3-recomp#476). So where a model's parts are the one run of numbers from 0 (2 to 64 of them,
+//   one copy each) in the frame before and in the queue now, at the matrices its game says
 //   (mp_model_queued_at or mp_model_queued_matrix), the turn of its numbers that brings the queued parts nearest where
 //   the frame before drew them is found, once a frame for the model; where a turn other than none brings each within a
 //   tenth of its distance from the eye of that place, and all of them under half as far in all as none does, each part
 //   goes on as the number it was dealt from (dealt_on). On a plan of it (16:9, 1920x1080, dumped at 533x300, 15 s), the
 //   left half's ropes stood in 5 or 6 pieces of their colour in each game frame, and in 12 in the frame between at each
-//   pull by their numbers, 8 by where they lay; dealt on, 5 or 6 as their neighbours.
+//   pull by their numbers; dealt on, 5 or 6 as their neighbours.
 //   Where none leaves a part more than that tenth away, a turn need only bring them under two thirds as far: a pull's
 //   first lurch moved the middle rope's parts 155.7 units in all by its deal and 273.7 by none. Just nearer won't do:
 //   two parts of a model in Dorrie Dip lay 188.0 units off by a deal and 188.1 by none, and were no deal at all.
@@ -176,19 +173,16 @@
 //   paired with another rope's or with nothing. At a pull the frame between drew the middle rope in crooked bits, or a
 //   gap in the left one. At 640x360, 60 frames a second shown, the left half's ropes were in more pieces in the frame
 //   between than in both game frames beside it at 24 lurches of a play, and at none since.
-//   Nor is a part off its own way where all move alike: a camera that slides, or a character that jumps, takes a part in
-//   a frame as far as another part of its model lay, and paired by where they lie, the parts went on as their
-//   neighbours. Mario Party 3's Party Mode hub slides along its castle, a model of many parts in a row: with 60 frames a
-//   second shown, the castle went 10, 0, 0, 9, 9, 0 and 9 pixels a frame (v0.2.125, dumped at 533x300), where it had
-//   gone 5 and 4 (v0.2.124). Mario Party 2's Toad, jumping under a camera at rest as Mario Land's gate opens, and Mario
-//   Party 1's characters, leaving the pipe of its game settings, came apart in the frames between, heads, bodies and
-//   feet at each other's places (n64hub/mario-party-trinity-recomp#334). So the one turn and step that more of the
-//   camera's queued parts made by their own numbers than stood still is found (camera_move), at the matrices its game
-//   says, and where it puts a part is that part's way too. And a model more than half of whose parts made one move by
-//   their own numbers (model_move) went as one: its parts that made it keep their numbers, however far it went, and only
-//   the others are paired by where they lie, that move taken off. The hub goes 5 and 4 pixels a frame again. Of the frames
-//   drawn between game frames that were the same in both dumps, 21 of 345 of Mario Party 1's setup (v0.2.109) differed
-//   from v0.2.107's, which paired no parts by where they lie, and none of 321 have since.
+//   Nor is a part off its own way where all move alike: the one turn and step that more of the camera's queued parts
+//   made by their own numbers than stood still is found (camera_move), at the matrices its game says, and where it puts
+//   a part is that part's way too.
+//   Where no deal is found, a part keeps its number however far it went, and is never paired by where it lies: a camera
+//   that slides, or a character that jumps or takes another pose, takes a part in a frame as far as another part of its
+//   model lay. Paired so, Mario Party 3's Party Mode hub stood still and leapt by turns as it slid, and
+//   Mario Party 2's Toad and Mario Party 1's characters came apart as they jumped (n64hub/mario-party-trinity-recomp#334).
+//   Kept from models that went as one, it still chose wrong each of the 6 times it chose in two plays of Mario Party 2's
+//   Western Land, a foot going on as a hand as a player took another pose, and never once in a play of Thwomp Pull, the
+//   ropes it was made for, which their deals pair.
 // - mp_model_course as a course's draw starts, with the camera, and mp_model_course_end as it returns. A minigame
 //   whose ground is a course of cells (Mario Party 1's Bobsled Run, its walls and track in six models of about a
 //   hundred parts) has the engine draw the cells near each camera's view before the models' walk, each part through one
@@ -1917,12 +1911,6 @@ namespace {
         return (move != nullptr) ? std::fmin(off, off_move(s, origin, *move)) : off;
     }
 
-    // The IDs drawn in the frame that lay more than a fiftieth of their distance from the eye off their own way and went
-    // on from no part of their model, kept as they were the frame before (went_on_id), for a part of their model drawn
-    // after them to go on as.
-    std::unordered_map<uint32_t, Seen> strays;
-    int32_t strays_frame = 0;
-
     // A number of the ID's copies neither the frame nor the frame before drew, or the ID where there is none.
     uint32_t spare_copy(uint32_t id, int32_t frame) {
         for (uint32_t c = COPIES - 1; c > 0; c--) {
@@ -2030,32 +2018,24 @@ namespace {
         return d.dealt;
     }
 
-    // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
-    // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
-    // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
-    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
-    // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
-    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies less than
-    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before. But where
-    // the game dealt its model's part numbers on along it (dealt_on), the ID of the part number it was dealt from, where
-    // that ID is not drawn in this frame yet.
-    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const Pose& now, const float origin[3], int32_t frame,
-                        bool& near_on, uint32_t& strayed) {
+    // A walked part's ID as the part of its model (and copy) it goes on from: its own, but where it lies more than a
+    // fiftieth of its distance from the eye off its own way and the game dealt its model's part numbers on along it
+    // (dealt_on), the ID of the part number it was dealt from, where that ID is not drawn in this frame yet. Where its
+    // own ID was drawn in this frame already, a number of its copies neither frame drew. near_on says whether it lies
+    // less than a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before.
+    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const float origin[3], int32_t frame, bool& near_on) {
         uint32_t chosen = id;
-        strayed = 0;
-        if (strays_frame != frame) {
-            strays.clear();
-            strays_frame = frame;
-        }
         auto own = seen.find(id);
         const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
         const bool own_before = (own != seen.end()) && (own->second.frame == frame - 1);
         const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         const float near = COPY_NEAR * reach + 0.01f;
         float own_off = own_before ? off_from(own->second, origin, nullptr) : -1.0f;
-        const SharedMove* move = (own_taken || (own_off > near)) ? camera_move(rdram, camera_of(id), frame) : nullptr;
-        if (own_before && (move != nullptr)) {
-            own_off = off_from(own->second, origin, move);
+        if (own_off > near) {
+            const SharedMove* move = camera_move(rdram, camera_of(id), frame);
+            if (move != nullptr) {
+                own_off = off_from(own->second, origin, move);
+            }
         }
         near_on = own_before && (own_off <= (BLINK * reach));
         if (own_taken || (own_off > near)) {
@@ -2070,51 +2050,13 @@ namespace {
                     return from;
                 }
             }
-            // A model that went as one, by its own parts' numbers, wasn't drawn in another order, however far it went.
-            const SharedMove* as_one = model_move(rdram, id, place, frame);
-            if (own_before && !own_taken && (as_one != nullptr)) {
-                own_off = std::fmin(own_off, off_move(own->second, origin, *as_one));
-                near_on = near_on || (own_off <= (BLINK * reach));
-                if (own_off <= near) {
-                    parts_drawn_of(id, frame).now.push_back(id);
-                    return id;
-                }
-            }
-            const PartsDrawn& d = parts_drawn_of(id, frame);
-            uint32_t best = 0;
-            float best_off = 0.0f;
-            for (uint32_t other : d.before) {
-                auto it = seen.find(other);
-                if ((other == id) || (it == seen.end())) {
-                    continue;
-                }
-                auto stray = strays.find(other);
-                if ((it->second.frame != frame - 1) &&
-                    ((it->second.frame != frame) || (stray == strays.end()) || (spare_copy(other, frame) == other))) {
-                    continue;
-                }
-                const Seen& s = (it->second.frame == frame) ? stray->second : it->second;
-                float off = (as_one != nullptr) ? off_move(s, origin, *as_one) : off_from(s, origin, move);
-                float axis[3];
-                if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
-                    (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
-                    continue;
-                }
-                if ((best == 0) || (off < best_off)) {
-                    best = other;
-                    best_off = off;
-                }
-            }
-            if (best != 0) {
-                chosen = best;
-                near_on = true;
-                strayed = (seen[best].frame == frame) ? best : 0;
-            }
-            else if (own_taken) {
+            if (own_taken) {
                 chosen = spare_copy(id, frame);
             }
-            else {
-                strays[id] = own->second;
+            else if (!near_on) {
+                // A part of a model that went as one didn't blink, however far the model went.
+                const SharedMove* as_one = model_move(rdram, id, place, frame);
+                near_on = (as_one != nullptr) && (off_move(own->second, origin, *as_one) <= (BLINK * reach));
             }
         }
         parts_drawn_of(chosen, frame).now.push_back(chosen);
@@ -3732,27 +3674,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         id |= (uint32_t)copy << COPY_SHIFT;
         if (!is_loose(id)) {
             bool near_on = false;
-            uint32_t strayed = 0;
-            id = went_on_id(rdram, id, place, now, origin, frame, near_on, strayed);
-            if (strayed != 0) {
-                // The stray drawn as the ID already gives it up: drawn as a number of its copies neither frame drew,
-                // which RT64 pairs with nothing, its ID as it was the frame before.
-                uint32_t spare = spare_copy(strayed, frame);
-                seen[spare] = seen[strayed];
-                seen[strayed] = strays[strayed];
-                strays.erase(strayed);
-                for (uint32_t& drawn : parts_drawn_of(spare, frame).now) {
-                    drawn = (drawn == strayed) ? spare : drawn;
-                }
-                for (size_t i = 0; (placed_frame == frame) && (i < placed_count); i++) {
-                    if (placed[i].id == strayed) {
-                        placed[i].id = spare;
-                        placed[i].stepped = false;
-                        regroup(rdram, placed[i], drawn_kept(placed[i], camera_of(spare)),
-                                turning_camera[camera_of(spare)]);
-                    }
-                }
-            }
+            id = went_on_id(rdram, id, place, origin, frame, near_on);
             // One less than a blink off the way its ID was drawn the frame before didn't blink: its copy's number was told
             // against where the game drew its part number, which another part of its model may have gone on as (a rope's
             // last node setting off as the game deals its part numbers on along the rope).
