@@ -1917,12 +1917,6 @@ namespace {
         return (move != nullptr) ? std::fmin(off, off_move(s, origin, *move)) : off;
     }
 
-    // The IDs drawn in the frame that lay more than a fiftieth of their distance from the eye off their own way and went
-    // on from no part of their model, kept as they were the frame before (went_on_id), for a part of their model drawn
-    // after them to go on as.
-    std::unordered_map<uint32_t, Seen> strays;
-    int32_t strays_frame = 0;
-
     // A number of the ID's copies neither the frame nor the frame before drew, or the ID where there is none.
     uint32_t spare_copy(uint32_t id, int32_t frame) {
         for (uint32_t c = COPIES - 1; c > 0; c--) {
@@ -2030,54 +2024,24 @@ namespace {
         return d.dealt;
     }
 
-    // How far a part queued at a place (its origin now, own its ID's as drawn the frame before) moved from the other part
-    // of its model and copy since then, both by their own numbers: the length of the change of the way from the one to
-    // the other. other_id's part is found where this draw's queue has it, at the matrix its game says (was: as it was
-    // drawn the frame before), or -1 where it isn't queued.
-    float moved_apart(uint8_t* rdram, int32_t place, const Seen& own, const float origin[3], uint32_t other_id,
-                      const Seen& was) {
-        const uint32_t other = (queued[place] & ~(uint32_t)(PARTS - 1)) | (other_id & (uint32_t)(PARTS - 1));
-        for (int32_t q = 0; q < queued_end; q++) {
-            if ((queued_at[q].queueing != queueing) || (queued_at[q].mtx == 0) || (queued[q] != other) ||
-                (queued_rank[q] != queued_rank[place])) {
-                continue;
-            }
-            float d = 0.0f;
-            for (int c = 0; c < 3; c++) {
-                const float apart = (origin[c] - own.origin[c]) - (element(rdram, queued_at[q].mtx, 12 + c) - was.origin[c]);
-                d += apart * apart;
-            }
-            return std::sqrt(d);
-        }
-        return -1.0f;
-    }
-
-    // A walked part's ID as the part of its model (and copy) it goes on from, where the game drew the model's parts in
-    // another order (the header says how): where it lies more than a fiftieth of its distance from the eye off its own
-    // way, the ID of the part of the frame before it lies nearest, within a fiftieth and half as far as off its own way,
-    // turned less than 75 degrees from it, the same side out, and not drawn in this frame yet, or drawn as a stray
-    // (strays), which strayed then names, its ID for the part drawn as it to give up. Where its own ID was drawn in this
-    // frame already and none such is, a number of its copies neither frame drew. near_on says whether it lies less than
-    // a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before. But where
-    // the game dealt its model's part numbers on along it (dealt_on), the ID of the part number it was dealt from, where
-    // that ID is not drawn in this frame yet.
-    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const Pose& now, const float origin[3], int32_t frame,
-                        bool& near_on, uint32_t& strayed) {
+    // A walked part's ID as the part of its model (and copy) it goes on from: its own, but where it lies more than a
+    // fiftieth of its distance from the eye off its own way and the game dealt its model's part numbers on along it
+    // (dealt_on), the ID of the part number it was dealt from, where that ID is not drawn in this frame yet. Where its
+    // own ID was drawn in this frame already, a number of its copies neither frame drew. near_on says whether it lies
+    // less than a blink (a tenth of its distance from the eye) off the way of the ID it is given from the frame before.
+    uint32_t went_on_id(uint8_t* rdram, uint32_t id, int32_t place, const float origin[3], int32_t frame, bool& near_on) {
         uint32_t chosen = id;
-        strayed = 0;
-        if (strays_frame != frame) {
-            strays.clear();
-            strays_frame = frame;
-        }
         auto own = seen.find(id);
         const bool own_taken = (own != seen.end()) && (own->second.frame == frame);
         const bool own_before = (own != seen.end()) && (own->second.frame == frame - 1);
         const float reach = std::sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
         const float near = COPY_NEAR * reach + 0.01f;
         float own_off = own_before ? off_from(own->second, origin, nullptr) : -1.0f;
-        const SharedMove* move = (own_taken || (own_off > near)) ? camera_move(rdram, camera_of(id), frame) : nullptr;
-        if (own_before && (move != nullptr)) {
-            own_off = off_from(own->second, origin, move);
+        if (own_off > near) {
+            const SharedMove* move = camera_move(rdram, camera_of(id), frame);
+            if (move != nullptr) {
+                own_off = off_from(own->second, origin, move);
+            }
         }
         near_on = own_before && (own_off <= (BLINK * reach));
         if (own_taken || (own_off > near)) {
@@ -2092,56 +2056,13 @@ namespace {
                     return from;
                 }
             }
-            // A model that went as one, by its own parts' numbers, wasn't drawn in another order, however far it went.
-            const SharedMove* as_one = model_move(rdram, id, place, frame);
-            if (own_before && !own_taken && (as_one != nullptr)) {
-                own_off = std::fmin(own_off, off_move(own->second, origin, *as_one));
-                near_on = near_on || (own_off <= (BLINK * reach));
-                if (own_off <= near) {
-                    parts_drawn_of(id, frame).now.push_back(id);
-                    return id;
-                }
-            }
-            const PartsDrawn& d = parts_drawn_of(id, frame);
-            uint32_t best = 0;
-            float best_off = 0.0f;
-            for (uint32_t other : d.before) {
-                auto it = seen.find(other);
-                if ((other == id) || (it == seen.end())) {
-                    continue;
-                }
-                auto stray = strays.find(other);
-                if ((it->second.frame != frame - 1) &&
-                    ((it->second.frame != frame) || (stray == strays.end()) || (spare_copy(other, frame) == other))) {
-                    continue;
-                }
-                const Seen& s = (it->second.frame == frame) ? stray->second : it->second;
-                float off = (as_one != nullptr) ? off_move(s, origin, *as_one) : off_from(s, origin, move);
-                float axis[3];
-                if ((off > near) || (own_before && ((off * 2.0f) > own_off)) || (now.sign == 0) ||
-                    (s.pose.sign != now.sign) || (turn_between(s.pose, now, axis) < TURN_TRACE)) {
-                    continue;
-                }
-                // Two parts that moved together weren't drawn in another order (the header says why).
-                const float apart = own_before ? moved_apart(rdram, place, own->second, origin, other, s) : -1.0f;
-                if ((apart >= 0.0f) && ((apart * 2.0f) <= own_off)) {
-                    continue;
-                }
-                if ((best == 0) || (off < best_off)) {
-                    best = other;
-                    best_off = off;
-                }
-            }
-            if (best != 0) {
-                chosen = best;
-                near_on = true;
-                strayed = (seen[best].frame == frame) ? best : 0;
-            }
-            else if (own_taken) {
+            if (own_taken) {
                 chosen = spare_copy(id, frame);
             }
-            else {
-                strays[id] = own->second;
+            else if (!near_on) {
+                // A part of a model that went as one didn't blink, however far the model went.
+                const SharedMove* as_one = model_move(rdram, id, place, frame);
+                near_on = (as_one != nullptr) && (off_move(own->second, origin, *as_one) <= (BLINK * reach));
             }
         }
         parts_drawn_of(chosen, frame).now.push_back(chosen);
@@ -3759,27 +3680,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
         id |= (uint32_t)copy << COPY_SHIFT;
         if (!is_loose(id)) {
             bool near_on = false;
-            uint32_t strayed = 0;
-            id = went_on_id(rdram, id, place, now, origin, frame, near_on, strayed);
-            if (strayed != 0) {
-                // The stray drawn as the ID already gives it up: drawn as a number of its copies neither frame drew,
-                // which RT64 pairs with nothing, its ID as it was the frame before.
-                uint32_t spare = spare_copy(strayed, frame);
-                seen[spare] = seen[strayed];
-                seen[strayed] = strays[strayed];
-                strays.erase(strayed);
-                for (uint32_t& drawn : parts_drawn_of(spare, frame).now) {
-                    drawn = (drawn == strayed) ? spare : drawn;
-                }
-                for (size_t i = 0; (placed_frame == frame) && (i < placed_count); i++) {
-                    if (placed[i].id == strayed) {
-                        placed[i].id = spare;
-                        placed[i].stepped = false;
-                        regroup(rdram, placed[i], drawn_kept(placed[i], camera_of(spare)),
-                                turning_camera[camera_of(spare)]);
-                    }
-                }
-            }
+            id = went_on_id(rdram, id, place, origin, frame, near_on);
             // One less than a blink off the way its ID was drawn the frame before didn't blink: its copy's number was told
             // against where the game drew its part number, which another part of its model may have gone on as (a rope's
             // last node setting off as the game deals its part numbers on along the rope).
