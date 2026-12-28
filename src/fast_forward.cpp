@@ -1,16 +1,22 @@
 // Fast-Forward, the same in every game: while a player holds its button (the pad's right shoulder button or Tab, unless
 // they bind another on the Controls tab), the game runs three times as fast, for the parts a player has seen before: the
-// computer players' turns, the bank, the board's events. Let go, it is back at the console's speed. Two options on the
+// computer players' turns, the bank, the board's events. Let go, it is back at the console's speed. Options on the
 // General tab change that: Fast-Forward Speed, from two to five times, and Fast-Forward Button, whose Toggle turns it on
-// at one press and off at the next, for a whole turn or more without a finger on the button.
+// at one press and off at the next, for a whole turn or more without a finger on the button. Fast-Forward Volume is the
+// sound's while it is on.
 //
 // The games take a frame every two retraces and count their time in them, so it is the retraces that come faster: each
 // one held asks the runtime to bring the next forward by the part of a retrace that isn't waited (ultramodern::delay_vis,
 // which online play paces its copies with). The game does each frame's work as ever, none skipped, so what happens is
 // what would have happened; a computer that can't draw them that fast runs the game as fast as it can. RT64 is told the
 // speed (recompui::renderer::set_game_speed), or it would time the frames it interpolates and shows by the console's 30
-// a second while three to five times as many come. A game's sound
-// (its main.cpp) plays as much faster, higher in pitch, or it would fall behind the picture (sound_speed()).
+// a second while three to five times as many come.
+//
+// The sound keeps the console's speed. A game's sound thread makes a retrace's worth at each retrace, music and effects
+// together, so at three times the retraces it made three times the sound, which had to be played three times as fast,
+// high and shrill. Its us.toml hook has it leave out the retraces that come before the clock's next sixtieth of a second
+// (mp_fast_forward_sound_due): the music goes on as it was, and an effect starts when the faster game asks for it and
+// sounds as it always does. What the game itself waits for in its sound (a song's end) takes that sound's own time.
 //
 // Not in an online match, whose copies play at one pace (one turned on before a match is off after it), and not while a
 // menu is open, as no button reaches the game; one turned on goes on when the menu closes.
@@ -63,7 +69,11 @@ namespace {
     const std::string button_option = "fast_forward_button";
     constexpr Button default_button = Button::Hold;
 
-    // The options, set by the menu's thread and read by the VI thread.
+    const std::string volume_option = "fast_forward_volume";
+    constexpr double default_volume = 100.0;
+
+    // The options, set by the menu's thread and read by the VI thread, the volume by the thread that queues the sound.
+    std::atomic<float> sound_volume = float(default_volume / 100.0);
     std::atomic<uint32_t> fast_speed = static_cast<uint32_t>(default_speed);
     std::atomic<bool> button_toggles = default_button == Button::Toggle;
 
@@ -146,6 +156,14 @@ void mp_fast_forward::add(recomp::config::Config& general) {
         button_options,
         default_button
     );
+    general.add_percent_number_option(
+        volume_option,
+        "Fast-Forward Volume",
+        "How loud the game is while it is faster, as a part of the main volume on the Sound tab."
+        "<br/>"
+        "Its music and sounds keep their normal speed. At 0% it is silent until it is back at the normal speed.",
+        default_volume
+    );
     general.add_option_change_callback(speed_option,
         [](ConfigValueVariant cur_value, ConfigValueVariant, OptionChangeContext change_context) {
             if (change_context != OptionChangeContext::Temporary) {
@@ -157,6 +175,12 @@ void mp_fast_forward::add(recomp::config::Config& general) {
             if (change_context != OptionChangeContext::Temporary) {
                 button_toggles.store(static_cast<Button>(std::get<uint32_t>(cur_value)) == Button::Toggle,
                     std::memory_order_relaxed);
+            }
+        });
+    general.add_option_change_callback(volume_option,
+        [](ConfigValueVariant cur_value, ConfigValueVariant, OptionChangeContext change_context) {
+            if (change_context != OptionChangeContext::Temporary) {
+                sound_volume.store(float(std::get<double>(cur_value) / 100.0), std::memory_order_relaxed);
             }
         });
 }
@@ -196,11 +220,49 @@ uint32_t mp_fast_forward::speed() {
     return current_speed.load(std::memory_order_relaxed);
 }
 
-// The game makes its sound a retrace at a time, and the retraces come a little under that many times as fast, or well under
-// on a busy computer or a page. Played at the full speed all the same, the sound ran out between buffers, a short silence
-// many times a second. So with less than enough queued it plays slower, down to the console's speed, and settles where
-// it is played as fast as it is made. What is queued is averaged over some buffers, or the pitch would waver with each
-// one. Enough is more than a game keeps at the console's speed: a retrace that comes late is several of the game's own.
+extern "C" int mp_fast_forward_sound_due(void) {
+    using clock = std::chrono::steady_clock;
+    constexpr clock::duration retrace_length = std::chrono::microseconds(1000000 / 60);
+    // The game's sound thread's alone.
+    static clock::time_point due;
+
+    const clock::time_point now = clock::now();
+    const uint32_t cur_speed = mp_fast_forward::speed();
+    if (cur_speed == 1) {
+        due = now + retrace_length;
+        return 1;
+    }
+    // The retrace nearest the time it is due, not the first one after it, which would come late by up to a whole one.
+    if (now + retrace_length / (2 * cur_speed) < due) {
+        return 0;
+    }
+    // Ones that come late are made up for by the next, but no more than two of them: a longer stop is over.
+    due = std::max(due + retrace_length, now - 2 * retrace_length);
+    return 1;
+}
+
+void mp_fast_forward::scale_sound(float* samples, size_t frames, size_t channels) {
+    static float last_volume = 1.0f;
+    const float volume = speed() == 1 ? 1.0f : sound_volume.load(std::memory_order_relaxed);
+    if (volume == 1.0f && last_volume == 1.0f) {
+        return;
+    }
+    // A step from one volume to the other would be heard as a click.
+    for (size_t i = 0; i < frames; i++) {
+        const float cur_volume = last_volume + (volume - last_volume) * float(i + 1) / float(frames);
+        for (size_t channel = 0; channel < channels; channel++) {
+            samples[i * channels + channel] *= cur_volume;
+        }
+    }
+    last_volume = volume;
+}
+
+// For a game without the hook. The game makes its sound a retrace at a time, and the retraces come a little under that
+// many times as fast, or well under on a busy computer or a page. Played at the full speed all the same, the sound ran
+// out between buffers, a short silence many times a second. So with less than enough queued it plays slower, down to
+// the console's speed, and settles where it is played as fast as it is made. What is queued is averaged over some
+// buffers, or the pitch would waver with each one. Enough is more than a game keeps at the console's speed: a retrace
+// that comes late is several of the game's own.
 float mp_fast_forward::sound_speed(uint64_t queued_microseconds) {
     constexpr float enough_microseconds = 60000.0f;
     constexpr float new_share = 0.1f;
