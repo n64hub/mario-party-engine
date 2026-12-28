@@ -42,7 +42,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   black behind them (board_back_begin_blended), so that they blend over the frame before's picture and come to their
   full brightness as on a console, rather than drawn dim over black around the game's own opaque picture. A tile can be
   drawn from a 32-bit picture of it (board_back_tile_around), which Background Colors makes.
-- `src/hud.cpp`: a board's HUD past 4:3, the four players' panels drawn at the window's left and right edges (with
+- `src/hud.cpp`: a board's HUD past 4:3, the four players' panels drawn at the window's left and right edges, sliding to
+  the 4:3 middle in a straight line as they gather round a minigame's VS badge (with
   their items, those drawn as triangles too, the hand that carries one out and an item flown to another panel, each in
   the straight line the board moves it in, which a game's hook gives with `mp_hud_item_carry`), and a
   picture as wide as the screen (a minigame's sky) stretched over the window wherever the game puts it, through hooks
