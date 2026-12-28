@@ -4326,6 +4326,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // which RT64 adds back as it does: from the left edge, the 4:3 middle's left edge, or the right edge less the
     // screen's width. In a picture that stops short of the window's edges, the same fraction of the picture, from the
     // window's centre (where a rectangle's x is from the centre).
+    // What a panel owns is aligned to the edge at its side wherever it is (one in the middle to the centre), and the
+    // offset takes it the rest of the way: in the frames between the game's own RT64 draws a rectangle, its offset with
+    // it, between where it was and where it is, but takes the origin from the newest frame. With the origin following the
+    // fraction, a sliding panel was nearly at the next frame's x there and only part of the way to its y, and shook
+    // sideways as it slid.
+    float wide = SCREEN_H * picture_aspect();
     float half = picture_short_half();
     uint16_t origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * fraction);
     int32_t offset = -(int32_t)((origin * SCREEN_W * 4) / G_EX_ORIGIN_RIGHT);
@@ -4337,13 +4343,14 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float moved = (split_middle - HALF) * (aspect / (4.0f / 3.0f) - 1.0f);
         origin = G_EX_ORIGIN_CENTER;
         offset = (int32_t)std::lround((moved - HALF) * 4.0f);
-    } else if (half > 0.0f) {
-        origin = G_EX_ORIGIN_CENTER;
-        offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
+    } else if ((half > 0.0f) || (panel >= 0)) {
+        float from = (half > 0.0f) ? 0.5f : (panels[panel].side + 1) / 2.0f;
+        float across = (half > 0.0f) ? half * 2.0f : wide;
+        origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
+        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
     }
     // A rectangle drawn at x is at the window's x origin's fraction of it plus x plus the offset, so in the screen's
     // pixels, from the 4:3 middle's left edge, the window's own left edge less (wide - SCREEN_W) / 2.
-    float wide = SCREEN_H * picture_aspect();
     sprite_shift = wide * origin / G_EX_ORIGIN_RIGHT + offset / 4.0f - (wide - SCREEN_W) / 2.0f;
     GfxCommand commands[8];
     gEXEnable(&commands[0]);
