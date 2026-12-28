@@ -1360,19 +1360,23 @@ namespace {
 
     // The bits of the pair key that the tiles of panel's sprites, drawn now, have turned: its player's (KEY_PLAYER), so
     // RT64 pairs none of them with another panel's, and KEY_PANEL, the other way from the last game frame's in one its
-    // place moved more than PANEL_LEAP in, so RT64 pairs none of them at all and draws the whole panel where the game
-    // put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64 paired a panel's face and
-    // back with their own of the frame before but not its digits, too small to be the same ones moved that far, and in
-    // the frames between the digits were ahead of their panel, at the window's edge. Mario Party's, dropping out faster
-    // and faster, had an X ahead of its number and a digit missing at under 32. The slides that glide are slower: Mario
-    // Party 3's come in at 13 and gather at 7. By its place, the same for all its sprites in a game frame, whichever is
-    // drawn first.
+    // place moved more than PANEL_LEAP (PANEL_LEAP_Y up or down) in, so RT64 pairs none of them at all and draws the
+    // whole panel where the game put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64
+    // paired a panel's face and back with their own of the frame before but not its digits, too small to be the same
+    // ones moved that far, and in the frames between the digits were ahead of their panel, at the window's edge. Mario
+    // Party's, dropping out faster and faster, had an X ahead of its number and a digit missing at under 32. The slides
+    // that glide are slower: Mario Party 3's come in at 13 and gather at 7. Up and down the limit is less than half the
+    // 16 pixels between a panel's two rows, which draw the same X: moved farther, the X of one row was nearest to where
+    // the other's had been and RT64 paired it with that, so as Mario Party 3's panels changed places from top to bottom
+    // before a 2 vs 2 game, at 8 to 16 pixels a game frame, both X's were drawn half a row below their numbers in the
+    // frames between. By its place, the same for all its sprites in a game frame, whichever is drawn first.
     uint32_t panel_key(uint8_t* rdram, Panel& panel) {
         constexpr float PANEL_LEAP = 16.0f;
+        constexpr float PANEL_LEAP_Y = 7.5f;
         float x = mem_f32(rdram, panel.place);
         float y = mem_f32(rdram, panel.place + 4);
         // Not so from a place not known yet (NAN).
-        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP)) {
+        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP_Y)) {
             panel.leapt_flipped = !panel.leapt_flipped;
         }
         panel.leapt_x = x;
