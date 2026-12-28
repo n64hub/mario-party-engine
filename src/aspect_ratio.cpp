@@ -63,11 +63,9 @@ extern "C" float mp_picture_widening() {
     return mp_display_list::picture_aspect() / (4.0f / 3.0f);
 }
 
-// mp_hud_share(): how far toward the window's sides RT64 draws what is placed from an origin (G_EX_ORIGIN_*) under the
-// HUD placement, from 0, all at the window's centre, to 1, at its sides: its extAspectPercentage, which the runtime sets
-// from the HUD placement (Original none, 16:9 as far as 16:9's sides, Full the window's). For a game's patch to pass to
-// camera_view_hud_share.
-extern "C" void mp_hud_share(uint8_t* rdram, recomp_context* ctx) {
+// RT64's extAspectPercentage, which the runtime sets from the HUD placement (Original none, 16:9 as far as 16:9's sides,
+// Full the window's).
+float mp_display_list::hud_share() {
     constexpr float ORIGINAL = 4.0f / 3.0f;
     const float past = mp_display_list::picture_aspect() - ORIGINAL;
     float share = 0.0f;
@@ -85,5 +83,10 @@ extern "C" void mp_hud_share(uint8_t* rdram, recomp_context* ctx) {
     default:
         break;
     }
-    _return(ctx, share);
+    return share;
+}
+
+// mp_hud_share(): mp_display_list::hud_share, for a game's patch to pass to camera_view_hud_share.
+extern "C" void mp_hud_share(uint8_t* rdram, recomp_context* ctx) {
+    _return(ctx, mp_display_list::hud_share());
 }
