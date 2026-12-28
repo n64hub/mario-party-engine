@@ -2160,6 +2160,11 @@ extern "C" void mp_hud_sprite_groups(uint8_t* rdram, gpr groups, int32_t count, 
 namespace {
     // Where the sprite being drawn starts in the display list, from mp_hud_sprite_start, for join_strips: 0 for none.
     gpr sprite_start = 0;
+    // Where the sprite's own commands start: sprite_start, past the commands it opened with there (open_emit). What
+    // reads or turns the sprite's commands as it ends goes from here: RT64's extended commands have plain numbers where
+    // a command's code is, and a gathered panel's alignment at the right in a 32:9 window, 0xF5xx, was taken for a
+    // gDPSetTile and turned as one (unpair_rescaled), its strips drawn 512 pixels too wide, to the window's side.
+    gpr sprite_body = 0;
     // The sprite being drawn, from mp_hud_sprite_start, for unpair_rescaled.
     gpr sprite_drawn = 0;
     // The key of the picture mp_hud_strips_picture_start started, for unpair_rescaled at mp_hud_view_picture_end: 0 for
@@ -4013,6 +4018,9 @@ static void open_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int c
     }
     emit(rdram, gfx, commands, count);
     sprite_open_end = (int32_t)MEM_W(0, gfx);
+    if (at == sprite_body) {
+        sprite_body = sprite_open_end;
+    }
 }
 
 // Writes the commands a sprite closes with, or, for one that drew nothing, takes back those it opened with instead: the
@@ -4088,6 +4096,7 @@ static bool reaches_past_4x3(float x, float width) {
 extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     put_back_fields(rdram);
     sprite_start = (int32_t)MEM_W(0, gfx);
+    sprite_body = sprite_start;
     sprite_open_gfx = 0;
     sprite_drawn = sprite;
     // A sprite that glided in its last draw (mp_hud_sprite_fraction) is placed between whole pixels in this one.
@@ -6519,12 +6528,13 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         put_back_fields(rdram);
         // Joined first, as every sprite is (see the header): zoom_to_sides zooms the joins with the strips, so they
         // still meet.
-        join_strips(rdram, gfx, sprite_start, sprite_drawn);
-        join_triangle_strips(rdram, gfx, sprite_start);
-        zoom_to_sides(rdram, gfx, sprite_start, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
+        join_strips(rdram, gfx, sprite_body, sprite_drawn);
+        join_triangle_strips(rdram, gfx, sprite_body);
+        zoom_to_sides(rdram, gfx, sprite_body, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
         sprite_zoom = 0.0f;
         sprite_open_gfx = 0;
         sprite_start = 0;
+        sprite_body = 0;
         sprite_drawn = 0;
         return;
     }
@@ -6533,37 +6543,37 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     sprite_empty = (sprite_open_gfx == gfx) && ((gpr)(int32_t)MEM_W(0, gfx) == sprite_open_end);
     turned_end(rdram, gfx);
     sprite_open_gfx = 0;
-    join_strips(rdram, gfx, sprite_start, sprite_drawn, false, sprite_picture);
-    join_triangle_strips(rdram, gfx, sprite_start);
-    nudge_sprite(rdram, gfx, sprite_start, sprite_drawn);
+    join_strips(rdram, gfx, sprite_body, sprite_drawn, false, sprite_picture);
+    join_triangle_strips(rdram, gfx, sprite_body);
+    nudge_sprite(rdram, gfx, sprite_body, sprite_drawn);
     sprite_gliding = false;
-    if (lower_sprite(rdram, gfx, sprite_start, sprite_drawn)) {
+    if (lower_sprite(rdram, gfx, sprite_body, sprite_drawn)) {
         GfxCommand commands[1];
         gEXForceUpscale2D(&commands[0], 0);
         emit(rdram, gfx, commands, 1);
     }
     if (sprite_unpairing) {
         sprite_unpairing = false;
-        own_sprite(rdram, gfx, sprite_start, sprite_drawn);
+        own_sprite(rdram, gfx, sprite_body, sprite_drawn);
     }
     // A sprite of a window whose tints moved, in the game frame a cursor leapt in, is unpaired by their flip alone: both
     // flip the same bits.
     if (sprite_leapt) {
         sprite_leapt = false;
         if (!(sprite_step_moved && leap_turned)) {
-            unpair_leapt(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+            unpair_leapt(rdram, sprite_body, (gpr)(int32_t)MEM_W(0, gfx));
         }
     }
     if (sprite_stepped) {
         sprite_stepped = false;
-        unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+        unpair_stepped(rdram, sprite_body, (gpr)(int32_t)MEM_W(0, gfx));
     }
     if (sprite_panel_key != 0) {
         const uint32_t key = sprite_panel_key;
         sprite_panel_key = 0;
         const gpr end = (gpr)(int32_t)MEM_W(0, gfx);
-        if ((sprite_start != 0) && (end > sprite_start) && ((end - sprite_start) / 8 <= MOVED_COMMANDS)) {
-            flip_drawn_tiles(rdram, sprite_start, end, key);
+        if ((sprite_body != 0) && (end > sprite_body) && ((end - sprite_body) / 8 <= MOVED_COMMANDS)) {
+            flip_drawn_tiles(rdram, sprite_body, end, key);
         }
     }
     sprite_step_moved = false;
@@ -6578,6 +6588,7 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     gpr drawn_from = sprite_start;
     const bool drawn_nudged = nudges.find(sprite_drawn) != nudges.end();
     sprite_start = 0;
+    sprite_body = 0;
     sprite_drawn = 0;
     sprite_reach_pending = false;
     sprite_boxed = false;
