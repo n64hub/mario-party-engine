@@ -28,6 +28,8 @@
 //   numbers in a straight line inside the window. One that leaves past 4:3's edge is pushed out as it goes, so that
 //   wholly past 4:3's edge it is wholly past the window's (panel_left): the boards keep their panels parked 90 to 120
 //   pixels past 4:3's edges, which a 32:9 window reaches.
+//   In a game frame it moves far in, all of it is unpaired from the frame before (panel_leapt), so it stays whole in
+//   the frames between too.
 // - mp_hud_item_at where the board carries the item out of a player's panel (to over the character as it is used, a
 //   short way out, or back in), before each move, with the item's sprite (a member of the panel's group) and where it
 //   keeps its place in the group (two floats, x and y). Its place at the first carry since the panel's group was set
@@ -954,6 +956,10 @@ namespace {
         // Its place when its first sprite was last drawn, once a frame, the line of its last slide, and how far it was
         // last eased in.
         float last_x, last_y;
+        // Its place in the last game frame any of its sprites was drawn, and whether its sprites' tiles are turned
+        // (panel_leapt).
+        float leapt_x, leapt_y;
+        bool leapt_flipped;
         Line slide;
         float in;
         // The group of the hand that carries its item, 0 for none, and the item's sprite, 0 until the board first
@@ -1152,6 +1158,8 @@ namespace {
     bool leap_was = false;
     bool leap_turned = false;
     bool leap_drawn = true;
+    // Whether the sprite being drawn is a panel's whose tiles are turned (panel_leapt).
+    bool sprite_panel_leapt = false;
     // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
     // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
     // generation above it, a new one each time the sprite is drawn at least TURNED_JUMP pixels from where it was drawn
@@ -1340,6 +1348,25 @@ namespace {
         }
         float from = out_of_corner(panel, panel.slide.from_x, panel.slide.from_y);
         return from + (out_of_corner(panel, to_x, to_y) - from) * gone;
+    }
+
+    // Whether panel's sprites, drawn now, have their tiles turned (KEY_PANEL): the other way from the last game frame's
+    // in one its place moved more than PANEL_LEAP in, so RT64 pairs none of them and draws the whole panel where the
+    // game put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64 paired a panel's face and
+    // back with their own of the frame before but not its digits, too small to be the same ones moved that far, and in
+    // the frames between the digits were ahead of their panel, at the window's edge. By its place, the same for all its
+    // sprites in a game frame, whichever is drawn first.
+    bool panel_leapt(uint8_t* rdram, Panel& panel) {
+        constexpr float PANEL_LEAP = 32.0f;
+        float x = mem_f32(rdram, panel.place);
+        float y = mem_f32(rdram, panel.place + 4);
+        // Not so from a place not known yet (NAN).
+        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP)) {
+            panel.leapt_flipped = !panel.leapt_flipped;
+        }
+        panel.leapt_x = x;
+        panel.leapt_y = y;
+        return panel.leapt_flipped;
     }
 
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
@@ -1729,6 +1756,7 @@ extern "C" void mp_hud_panel_at(uint8_t* rdram, int32_t player, gpr group, int32
     panel.side = (middle < SCREEN_W / 3) ? -1 : (middle > SCREEN_W * 2 / 3) ? 1 : 0;
     panel.corner = ((middle < 0) || (middle > SCREEN_W)) ? Corner::Stop : Corner::Next;
     panel.last_x = panel.last_y = NAN;
+    panel.leapt_x = panel.leapt_y = NAN;
     panel.slide = Line{ NAN, NAN, NAN, NAN };
 }
 
@@ -2395,14 +2423,15 @@ namespace {
     // console reads nothing from. RT64 (N64Recomp-browser v0.350.0 on) pairs a texture rectangle with none of another
     // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws.
     // Each kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's,
-    // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), and a split screen's lower
-    // piece's.
+    // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), a split screen's lower
+    // piece's, and a panel's leap's (panel_leapt).
     // They said it in fields the console reads nothing from as the tile stood: a mirror bit without a mask and the
     // palette until v0.333.0, then a mask of 10 (1024 texels) with the clamp bit. RT64 left each out of what it compares
     // in turn, as tiles that sample the same (v0.333.0, v0.341.0), and paired again everything they unpaired.
     constexpr uint32_t KEY_TURNED = 1u << 27;
     constexpr uint32_t KEY_LEAPT = 1u << 28;
     constexpr uint32_t KEY_LOWER = 1u << 29;
+    constexpr uint32_t KEY_PANEL = 1u << 30;
 
     // The pair key of a sprite paired only with itself (own_sprite), from its pairing (1 to PAIRINGS - 1), which the
     // bits above are turned in like any other. The key's 5 bits hold 31 besides 0, so two pairings 31 apart have the
@@ -4076,6 +4105,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
     sprite_leapt = false;
+    sprite_panel_leapt = false;
     leap_drawn = true;
     if (leap_unpairing) {
         if (leap_seen.insert(sprite).second) {
@@ -4268,6 +4298,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float in = eased_in(rdram, owner, sprite);
         if (!hand) {
             owner.in = in;
+            sprite_panel_leapt = panel_leapt(rdram, owner);
         }
         const Moved* item = (at || hand) ? moved_item(owner, hand ? owner.item : sprite) : nullptr;
         if (at && !hand && (item != nullptr)) {
@@ -6515,6 +6546,13 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_stepped) {
         sprite_stepped = false;
         unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+    }
+    if (sprite_panel_leapt) {
+        sprite_panel_leapt = false;
+        const gpr end = (gpr)(int32_t)MEM_W(0, gfx);
+        if ((sprite_start != 0) && (end > sprite_start) && ((end - sprite_start) / 8 <= MOVED_COMMANDS)) {
+            flip_drawn_tiles(rdram, sprite_start, end, KEY_PANEL);
+        }
     }
     sprite_step_moved = false;
     lift_end(rdram, gfx);
