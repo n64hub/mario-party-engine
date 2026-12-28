@@ -22,6 +22,16 @@
 //   any window: eased over the slide's first pixels alone, a panel ran sideways first and then turned to the middle.
 //   Its corner is its place the next time it is drawn, or for a place off the screen, where it first stops on the
 //   screen.
+//   A panel is drawn whole wherever the window shows it, as a sprite reaching past 4:3 is (below): its rectangles are
+//   moved right by mp_hud_sprite_reach and aligned as far back, under a scissor of the whole window. The game cut its
+//   sprites off at 4:3's edges, or dropped them there, so the four panels flying out after VS lost their faces or their
+//   numbers in a straight line inside the window. One that leaves past 4:3's edge is pushed out as it goes, so that
+//   wholly past 4:3's edge it is wholly past the window's (panel_left): the boards keep their panels parked 90 to 120
+//   pixels past 4:3's edges, which a 32:9 window reaches.
+//   In a game frame it moves far in, all of it is unpaired from the frame before (panel_key), so it stays whole in
+//   the frames between too. And it is paired with none of another player's, which draw the same back and digits: two
+//   that swap places before a 2 vs 2 game had moved far where the other two had not, and as all four then flew out, one
+//   panel's back was drawn halfway to the one under it, away from its numbers.
 // - mp_hud_item_at where the board carries the item out of a player's panel (to over the character as it is used, a
 //   short way out, or back in), before each move, with the item's sprite (a member of the panel's group) and where it
 //   keeps its place in the group (two floats, x and y). Its place at the first carry since the panel's group was set
@@ -948,6 +958,10 @@ namespace {
         // Its place when its first sprite was last drawn, once a frame, the line of its last slide, and how far it was
         // last eased in.
         float last_x, last_y;
+        // Its place in the last game frame any of its sprites was drawn, and whether its sprites' tiles are turned
+        // (panel_key).
+        float leapt_x, leapt_y;
+        bool leapt_flipped;
         Line slide;
         float in;
         // The group of the hand that carries its item, 0 for none, and the item's sprite, 0 until the board first
@@ -1146,6 +1160,8 @@ namespace {
     bool leap_was = false;
     bool leap_turned = false;
     bool leap_drawn = true;
+    // For a panel's sprite being drawn, the bits of its tiles' pair key that are turned (panel_key), or 0.
+    uint32_t sprite_panel_key = 0;
     // A sprite drawn through a matrix (turned or flipped), grouped under an ID of its own by its address (see the
     // header): the IDs start at TURNED_ID_BASE, the sprite's address in words in the low TURNED_ADDRESS_BITS, and a
     // generation above it, a new one each time the sprite is drawn at least TURNED_JUMP pixels from where it was drawn
@@ -1170,6 +1186,11 @@ namespace {
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
+    // For a panel's, the alignment it started: where its gEXSetRectAlign is in the display list, its origin and its
+    // offset (reach_align writes it again for one mp_hud_sprite_reach moves).
+    gpr sprite_align = 0;
+    uint16_t sprite_origin = 0;
+    int32_t sprite_offset = 0;
     // How wide the next sprite is on the screen, from mp_hud_sprite_width, and whether the one being drawn is a picture
     // as wide as the screen, with an aspect of its own until its end.
     float sprite_width = 0.0f;
@@ -1331,9 +1352,45 @@ namespace {
         return from + (out_of_corner(panel, to_x, to_y) - from) * gone;
     }
 
+    // A panel's bits of a tile's pair key (below, KEY_TURNED and its kin): its player's number, of two bits from
+    // KEY_PLAYER, and whether it leapt.
+    constexpr uint32_t KEY_PLAYER = 1u << 29;
+    constexpr uint32_t KEY_PANEL = 1u << 31;
+    static_assert(PANELS <= 4);
+
+    // The bits of the pair key that the tiles of panel's sprites, drawn now, have turned: its player's (KEY_PLAYER), so
+    // RT64 pairs none of them with another panel's, and KEY_PANEL, the other way from the last game frame's in one its
+    // place moved more than PANEL_LEAP in, so RT64 pairs none of them at all and draws the whole panel where the game
+    // put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64 paired a panel's face and
+    // back with their own of the frame before but not its digits, too small to be the same ones moved that far, and in
+    // the frames between the digits were ahead of their panel, at the window's edge. Mario Party's, dropping out faster
+    // and faster, had an X ahead of its number and a digit missing at under 32. The slides that glide are slower: Mario
+    // Party 3's come in at 13 and gather at 7. By its place, the same for all its sprites in a game frame, whichever is
+    // drawn first.
+    uint32_t panel_key(uint8_t* rdram, Panel& panel) {
+        constexpr float PANEL_LEAP = 16.0f;
+        float x = mem_f32(rdram, panel.place);
+        float y = mem_f32(rdram, panel.place + 4);
+        // Not so from a place not known yet (NAN).
+        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP)) {
+            panel.leapt_flipped = !panel.leapt_flipped;
+        }
+        panel.leapt_x = x;
+        panel.leapt_y = y;
+        return (uint32_t)(&panel - panels) * KEY_PLAYER | (panel.leapt_flipped ? KEY_PANEL : 0);
+    }
+
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
     float panel_fraction(const Panel& panel, float in) {
         return 0.5f + panel.side * 0.5f * (1.0f - in);
+    }
+
+    // How much of panel is past 4:3's edge at its side, 0 to 1.
+    float panel_left(uint8_t* rdram, const Panel& panel) {
+        constexpr float WIDE = PANEL_HALF * 2.0f;
+        float x = mem_f32(rdram, panel.place);
+        float past = (panel.side < 0) ? -x : (panel.side > 0) ? (x + WIDE - SCREEN_W) : 0.0f;
+        return std::fmin(std::fmax(past / WIDE, 0.0f), 1.0f);
     }
 
     // The alignment's fraction of the window for an item at rest at x, y on the screen: the fraction of the panel whose
@@ -1710,6 +1767,7 @@ extern "C" void mp_hud_panel_at(uint8_t* rdram, int32_t player, gpr group, int32
     panel.side = (middle < SCREEN_W / 3) ? -1 : (middle > SCREEN_W * 2 / 3) ? 1 : 0;
     panel.corner = ((middle < 0) || (middle > SCREEN_W)) ? Corner::Stop : Corner::Next;
     panel.last_x = panel.last_y = NAN;
+    panel.leapt_x = panel.leapt_y = NAN;
     panel.slide = Line{ NAN, NAN, NAN, NAN };
 }
 
@@ -2376,8 +2434,9 @@ namespace {
     // console reads nothing from. RT64 (N64Recomp-browser v0.350.0 on) pairs a texture rectangle with none of another
     // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws.
     // Each kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's,
-    // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), and a split screen's lower
-    // piece's.
+    // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), a split screen's lower
+    // piece's, and a panel's (KEY_PANEL and KEY_PLAYER, by panel_key; no panel is part of a split screen's scene, whose
+    // bit is one of the two its player takes).
     // They said it in fields the console reads nothing from as the tile stood: a mirror bit without a mask and the
     // palette until v0.333.0, then a mask of 10 (1024 texels) with the clamp bit. RT64 left each out of what it compares
     // in turn, as tiles that sample the same (v0.333.0, v0.341.0), and paired again everything they unpaired.
@@ -3968,15 +4027,20 @@ static void close_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int 
     emit(rdram, gfx, commands, count);
 }
 
+// The sprite being drawn reaches: how far mp_hud_sprite_reach moves its x.
+static void reach_far() {
+    sprite_reaching = true;
+    const int32_t reach = reach_past_4x3();
+    sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+}
+
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
 // reaches past 4:3 and REACH_SPARE more, so the game's own code doesn't cut it off at 4:3's edges, nor drop it at the
 // window's. The scissor is placed from the screen's centre (scissor_whole_window), since one aligned to the window's
 // edges reaches only the HUD's aspect's: Mini-Game Land's apples, in a 17:9 window, were cut off at 16:9's edges. Any
 // scissor the game sets itself while it draws is still aligned to the window's edges.
 static void reach_start(uint8_t* rdram, gpr gfx) {
-    sprite_reaching = true;
-    const int32_t reach = reach_past_4x3();
-    sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+    reach_far();
     // A window's sprite keeps the scissor to its tints it opened with.
     if (sprite_clipped) {
         return;
@@ -4052,6 +4116,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     sprite_unpairing = sprite_unpair_moved;
     sprite_unpair_moved = false;
     sprite_leapt = false;
+    sprite_panel_key = 0;
     leap_drawn = true;
     if (leap_unpairing) {
         if (leap_seen.insert(sprite).second) {
@@ -4244,6 +4309,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float in = eased_in(rdram, owner, sprite);
         if (!hand) {
             owner.in = in;
+            sprite_panel_key = panel_key(rdram, owner);
         }
         const Moved* item = (at || hand) ? moved_item(owner, hand ? owner.item : sprite) : nullptr;
         if (at && !hand && (item != nullptr)) {
@@ -4350,7 +4416,14 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float from = (half > 0.0f) ? 0.5f : (panels[panel].side + 1) / 2.0f;
         float across = (half > 0.0f) ? half * 2.0f : wide;
         origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
-        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
+        float out = 0.0f;
+        // What is drawn with the panel, not an item or a hand on its way from it, leaves with it: the rest of the way
+        // from where the fraction has it to as far out as the window reaches past 4:3.
+        if ((panel >= 0) && (fraction == panel_fraction(panels[panel], panels[panel].in))) {
+            const float edge = (float)(panels[panel].side * reach_past_4x3());
+            out = (edge - (fraction - 0.5f) * (across - SCREEN_W)) * panel_left(rdram, panels[panel]);
+        }
+        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W + out) * 4.0f);
     } else if (over_bar) {
         // The bar under it is stretched over the whole window, past the origins (wide) in one wider than 16:9: the rest
         // of the way out is the offset's. Without it Bobsled Run's flag stood short of the bar's goal there.
@@ -4363,9 +4436,18 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], origin, origin, offset, 0, offset, 0);
     scissor_to_window(&commands[3]);
-    if (split || over_bar) {
-        // A piece's middle, or the bar's end, is as far out as the window is wide, and the window's edges a scissor
-        // aligns to are the HUD's (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's,
+    if ((panel >= 0) && !sprite_clipped) {
+        // Drawn whole (see the header). Its alignment is written again where mp_hud_sprite_reach moves it, rather than
+        // another after it: a game's display list has little room (sprite_reach_pending).
+        reach_far();
+        sprite_align = (gpr)(int32_t)MEM_W(0, gfx) + 8;
+        sprite_origin = origin;
+        sprite_offset = offset;
+    }
+    // A picture that stops short of the window's edges has its panels cut no further out than the HUD's.
+    if (split || over_bar || ((panel >= 0) && (half <= 0.0f))) {
+        // A piece's middle, the bar's end, or a panel on its way out, is as far out as the window is wide, and the
+        // window's edges a scissor aligns to are the HUD's (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's,
         // over their faces.
         scissor_whole_window(&commands[6]);
         open_emit(rdram, gfx, commands, 8);
@@ -4415,6 +4497,17 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
 
 // The rectangles of a sprite moved right by sprite_reach, drawn as far back left.
 static void reach_align(uint8_t* rdram, gpr gfx) {
+    // A panel's keeps its origin, its own alignment written again.
+    if (sprite_aligned) {
+        const int32_t back = sprite_offset - sprite_reach * 4;
+        GfxCommand commands[2];
+        gEXSetRectAlign(commands, sprite_origin, sprite_origin, back, 0, back, 0);
+        for (int i = 0; i < 2; i++) {
+            MEM_W(i * 8, sprite_align) = commands[i].values.word0;
+            MEM_W(i * 8 + 4, sprite_align) = commands[i].values.word1;
+        }
+        return;
+    }
     // A rectangle drawn at x is at x plus the offset, back by as far as it was moved, with no origin: where the game put
     // it, as a sprite that doesn't reach is drawn. RT64 puts a rectangle aligned to an origin on the grid of the
     // console's pixels from the window's left edge, which 4:3's left edge is off at 16:9 (a third of a pixel at 720p):
@@ -6400,20 +6493,23 @@ extern "C" void mp_hud_sprite_list(uint8_t* rdram, gpr list, int32_t bytes, int3
 }
 
 // The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
-// commands at commands, for one it moved). How many commands it wrote.
+// commands at commands, for one it moved or a panel's). How many commands it wrote.
 static int reach_end(uint8_t* rdram, GfxCommand* commands) {
     bool moved = sprite_reaching && (sprite_moved != 0);
+    bool aligned = sprite_aligned;
     sprite_reaching = false;
-    if (!moved) {
-        return 0;
-    }
-    if (sprite_moved_float) {
+    sprite_aligned = false;
+    sprite_shift = 0.0f;
+    if (moved && sprite_moved_float) {
         MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
         sprite_moved_float = false;
-    } else {
+    } else if (moved) {
         MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
     }
     sprite_moved = 0;
+    if (!moved && !aligned) {
+        return 0;
+    }
     gEXSetRectAlign(commands, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
     return 2;
 }
@@ -6461,6 +6557,14 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
     if (sprite_stepped) {
         sprite_stepped = false;
         unpair_stepped(rdram, sprite_start, (gpr)(int32_t)MEM_W(0, gfx));
+    }
+    if (sprite_panel_key != 0) {
+        const uint32_t key = sprite_panel_key;
+        sprite_panel_key = 0;
+        const gpr end = (gpr)(int32_t)MEM_W(0, gfx);
+        if ((sprite_start != 0) && (end > sprite_start) && ((end - sprite_start) / 8 <= MOVED_COMMANDS)) {
+            flip_drawn_tiles(rdram, sprite_start, end, key);
+        }
     }
     sprite_step_moved = false;
     lift_end(rdram, gfx);
