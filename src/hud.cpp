@@ -4351,6 +4351,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float across = (half > 0.0f) ? half * 2.0f : wide;
         origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
         offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
+    } else if (over_bar) {
+        // The bar under it is stretched over the whole window, past the origins (wide) in one wider than 16:9: the rest
+        // of the way out is the offset's. Without it Bobsled Run's flag stood short of the bar's goal there.
+        offset += (int32_t)std::lround((fraction - 0.5f) * (SCREEN_H * picture_aspect() - wide) * 4.0f);
     }
     // A rectangle drawn at x is at the origin's fraction of wide plus x plus the offset, so in the screen's pixels, from
     // the 4:3 middle's left edge, that less (wide - SCREEN_W) / 2.
@@ -4359,9 +4363,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], origin, origin, offset, 0, offset, 0);
     scissor_to_window(&commands[3]);
-    if (split) {
-        // A piece's middle is as far out as the window is wide, and the window's edges a scissor aligns to are the HUD's
-        // (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's, over their faces.
+    if (split || over_bar) {
+        // A piece's middle, or the bar's end, is as far out as the window is wide, and the window's edges a scissor
+        // aligns to are the HUD's (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's,
+        // over their faces.
         scissor_whole_window(&commands[6]);
         open_emit(rdram, gfx, commands, 8);
         return;
