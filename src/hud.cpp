@@ -15,10 +15,13 @@
 //   panel is drawn at the side its place is on, and a panel in the middle third stays in the middle. The board then
 //   slides a panel by that place without the call: the place it set is the panel's corner, where the panel is drawn
 //   from the window's edge, as it is further out (sliding in from off the screen). Moved in or down from there (a
-//   minigame's teams in rows round the VS badge, a little in from the corners and lower), it eases into the 4:3 middle
-//   over its first EASE pixels, the alignment a fraction of the window between its edge and its middle, so it slides as
-//   it does in 4:3. Its corner is its place the next time it is drawn, or for a place off the screen, where it first
-//   stops on the screen.
+//   minigame's teams in rows round the VS badge, a little in from the corners and lower), it is drawn in the 4:3 middle,
+//   the alignment a fraction of the window between its edge and its middle. The board keeps where a slide ends in the
+//   two floats after the place, and the alignment goes evenly from the one the slide's start has to the one its end
+//   has, by how much of the way the panel has gone, so the straight line the game slides it in is a straight line in
+//   any window: eased over the slide's first pixels alone, a panel ran sideways first and then turned to the middle.
+//   Its corner is its place the next time it is drawn, or for a place off the screen, where it first stops on the
+//   screen.
 // - mp_hud_item_at where the board carries the item out of a player's panel (to over the character as it is used, a
 //   short way out, or back in), before each move, with the item's sprite (a member of the panel's group) and where it
 //   keeps its place in the group (two floats, x and y). Its place at the first carry since the panel's group was set
@@ -920,13 +923,17 @@ namespace {
         Known,
     };
 
-    // An item the board has moved, 0 for none, where its group keeps its place, and the line of its last carry, from
-    // and to which place.
+    // The straight line the board moves something in, from and to which place.
+    struct Line {
+        float from_x, from_y, to_x, to_y;
+    };
+
+    // An item the board has moved, 0 for none, where its group keeps its place, and the line of its last carry.
     struct Moved {
         gpr sprite;
         gpr place;
         bool carried;
-        float from_x, from_y, to_x, to_y;
+        Line line;
     };
 
     struct Panel {
@@ -938,8 +945,10 @@ namespace {
         int side;
         Corner corner;
         float corner_x, corner_y;
-        // Its place when its first sprite was last drawn, once a frame, and how far it was last eased in.
+        // Its place when its first sprite was last drawn, once a frame, the line of its last slide, and how far it was
+        // last eased in.
         float last_x, last_y;
+        Line slide;
         float in;
         // The group of the hand that carries its item, 0 for none, and the item's sprite, 0 until the board first
         // carries it, with where the group keeps its place and its place at rest, and the item's alignment's fraction of
@@ -1265,12 +1274,42 @@ namespace {
         return value;
     }
 
-    // How far panel is from the window's edge toward the 4:3 middle, 0 to 1, by where the game has moved it from its
-    // corner, and its corner found as Corner says.
+    // How much of line something at x, y has gone, 0 to 1, or less than 0 where it is not on it.
+    float gone_along(const Line& line, float x, float y) {
+        float way_x = line.to_x - line.from_x;
+        float way_y = line.to_y - line.from_y;
+        float way = way_x * way_x + way_y * way_y;
+        if (!(way > 0.0f)) {
+            return -1.0f;
+        }
+        float gone = ((x - line.from_x) * way_x + (y - line.from_y) * way_y) / way;
+        gone = std::fmin(std::fmax(gone, 0.0f), 1.0f);
+        float off_x = x - (line.from_x + way_x * gone);
+        float off_y = y - (line.from_y + way_y * gone);
+        return (off_x * off_x + off_y * off_y <= OFF_LINE * OFF_LINE) ? gone : -1.0f;
+    }
+
+    // How far panel at rest at x, y is from the window's edge toward the 4:3 middle, 0 to 1, by how far that is from its
+    // corner.
+    float out_of_corner(const Panel& panel, float x, float y) {
+        float in = std::fmax((panel.corner_x - x) * panel.side, 0.0f);
+        float down = y - panel.corner_y;
+        return std::fmin(std::sqrt(in * in + down * down) / EASE, 1.0f);
+    }
+
+    // How far panel is from the window's edge toward the 4:3 middle, 0 to 1: on its slide, evenly from its start's to
+    // its end's. And its corner found as Corner says.
     float eased_in(uint8_t* rdram, Panel& panel, gpr sprite) {
         gpr first = (gpr)(int32_t)MEM_W(panel.members, panel.group);
         float x = mem_f32(rdram, panel.place);
         float y = mem_f32(rdram, panel.place + 4);
+        // Where the board slides it to, in the two floats after its place: a slide starts where it was last drawn.
+        float to_x = mem_f32(rdram, panel.place + 8);
+        float to_y = mem_f32(rdram, panel.place + 12);
+        if ((to_x != panel.slide.to_x) || (to_y != panel.slide.to_y)) {
+            bool drawn = !std::isnan(panel.last_x);
+            panel.slide = Line{ drawn ? panel.last_x : x, drawn ? panel.last_y : y, to_x, to_y };
+        }
         bool stopped = (sprite == first) && (x == panel.last_x) && (y == panel.last_y);
         if ((panel.corner == Corner::Next) || ((panel.corner == Corner::Stop) && stopped && (x >= 0) && (x <= SCREEN_W))) {
             panel.corner = Corner::Known;
@@ -1284,9 +1323,12 @@ namespace {
         if ((panel.corner != Corner::Known) || panels_kept) {
             return 0.0f;
         }
-        float in = std::fmax((panel.corner_x - x) * panel.side, 0.0f);
-        float down = y - panel.corner_y;
-        return std::fmin(std::sqrt(in * in + down * down) / EASE, 1.0f);
+        float gone = gone_along(panel.slide, x, y);
+        if (gone < 0.0f) {
+            return out_of_corner(panel, x, y);
+        }
+        float from = out_of_corner(panel, panel.slide.from_x, panel.slide.from_y);
+        return from + (out_of_corner(panel, to_x, to_y) - from) * gone;
     }
 
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
@@ -1328,17 +1370,7 @@ namespace {
     // How much of its carry an item at x, y (as its group keeps its place) has gone, 0 to 1, or less than 0 where it is
     // on none.
     float carry_gone(const Moved& item, float x, float y) {
-        float way_x = item.to_x - item.from_x;
-        float way_y = item.to_y - item.from_y;
-        float way = way_x * way_x + way_y * way_y;
-        if (!item.carried || !(way > 0.0f)) {
-            return -1.0f;
-        }
-        float gone = ((x - item.from_x) * way_x + (y - item.from_y) * way_y) / way;
-        gone = std::fmin(std::fmax(gone, 0.0f), 1.0f);
-        float off_x = x - (item.from_x + way_x * gone);
-        float off_y = y - (item.from_y + way_y * gone);
-        return (off_x * off_x + off_y * off_y <= OFF_LINE * OFF_LINE) ? gone : -1.0f;
+        return item.carried ? gone_along(item.line, x, y) : -1.0f;
     }
 
     // The alignment's fraction of the window for an item the board has moved, at x, y as its group keeps its place and
@@ -1348,8 +1380,8 @@ namespace {
         if (gone < 0.0f) {
             return item_fraction(rdram, x + off_x, y + off_y);
         }
-        float from = item_fraction(rdram, item.from_x + off_x, item.from_y + off_y);
-        float to = item_fraction(rdram, item.to_x + off_x, item.to_y + off_y);
+        float from = item_fraction(rdram, item.line.from_x + off_x, item.line.from_y + off_y);
+        float to = item_fraction(rdram, item.line.to_x + off_x, item.line.to_y + off_y);
         return from + (to - from) * gone;
     }
 
@@ -1372,8 +1404,8 @@ namespace {
         if (gone < 0.0f) {
             return out_of_rest(panel, x, y);
         }
-        float from = out_of_rest(panel, item->from_x, item->from_y);
-        return from + (out_of_rest(panel, item->to_x, item->to_y) - from) * gone;
+        float from = out_of_rest(panel, item->line.from_x, item->line.from_y);
+        return from + (out_of_rest(panel, item->line.to_x, item->line.to_y) - from) * gone;
     }
 
     void forget_items(Panel& panel) {
@@ -1678,6 +1710,7 @@ extern "C" void mp_hud_panel_at(uint8_t* rdram, int32_t player, gpr group, int32
     panel.side = (middle < SCREEN_W / 3) ? -1 : (middle > SCREEN_W * 2 / 3) ? 1 : 0;
     panel.corner = ((middle < 0) || (middle > SCREEN_W)) ? Corner::Stop : Corner::Next;
     panel.last_x = panel.last_y = NAN;
+    panel.slide = Line{ NAN, NAN, NAN, NAN };
 }
 
 // mp_hud_item_at(player, sprite, place): the board is about to move player's item, the sprite at sprite, which keeps
@@ -1696,10 +1729,10 @@ extern "C" void mp_hud_item_at(uint8_t* rdram, int32_t player, gpr sprite, gpr p
     if (panel.carry_next) {
         panel.carry_next = false;
         item->carried = true;
-        item->from_x = mem_f32(rdram, place);
-        item->from_y = mem_f32(rdram, place + 4);
-        item->to_x = item->from_x + panel.carry_x;
-        item->to_y = item->from_y + panel.carry_y;
+        item->line.from_x = mem_f32(rdram, place);
+        item->line.from_y = mem_f32(rdram, place + 4);
+        item->line.to_x = item->line.from_x + panel.carry_x;
+        item->line.to_y = item->line.from_y + panel.carry_y;
     }
     if (panel.item == sprite) {
         return;
@@ -4293,6 +4326,12 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // which RT64 adds back as it does: from the left edge, the 4:3 middle's left edge, or the right edge less the
     // screen's width. In a picture that stops short of the window's edges, the same fraction of the picture, from the
     // window's centre (where a rectangle's x is from the centre).
+    // What a panel owns is aligned to the edge at its side wherever it is (one in the middle to the centre), and the
+    // offset takes it the rest of the way: in the frames between the game's own RT64 draws a rectangle, its offset with
+    // it, between where it was and where it is, but takes the origin from the newest frame. With the origin following the
+    // fraction, a sliding panel was nearly at the next frame's x there and only part of the way to its y, and shook
+    // sideways as it slid.
+    float wide = SCREEN_H * picture_aspect();
     float half = picture_short_half();
     uint16_t origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * fraction);
     int32_t offset = -(int32_t)((origin * SCREEN_W * 4) / G_EX_ORIGIN_RIGHT);
@@ -4304,13 +4343,14 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float moved = (split_middle - HALF) * (aspect / (4.0f / 3.0f) - 1.0f);
         origin = G_EX_ORIGIN_CENTER;
         offset = (int32_t)std::lround((moved - HALF) * 4.0f);
-    } else if (half > 0.0f) {
-        origin = G_EX_ORIGIN_CENTER;
-        offset = (int32_t)std::lround(((fraction - 0.5f) * 2.0f * half - fraction * SCREEN_W) * 4.0f);
+    } else if ((half > 0.0f) || (panel >= 0)) {
+        float from = (half > 0.0f) ? 0.5f : (panels[panel].side + 1) / 2.0f;
+        float across = (half > 0.0f) ? half * 2.0f : wide;
+        origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
+        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
     }
     // A rectangle drawn at x is at the window's x origin's fraction of it plus x plus the offset, so in the screen's
     // pixels, from the 4:3 middle's left edge, the window's own left edge less (wide - SCREEN_W) / 2.
-    float wide = SCREEN_H * picture_aspect();
     sprite_shift = wide * origin / G_EX_ORIGIN_RIGHT + offset / 4.0f - (wide - SCREEN_W) / 2.0f;
     GfxCommand commands[8];
     gEXEnable(&commands[0]);
