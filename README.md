@@ -262,8 +262,10 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
 - `src/fast_forward.cpp`: Fast-Forward, a button to hold that plays the game three times as fast, for what a player
   has seen before (the computer players' turns, the bank, the board's events). The retraces come three times as often
   (`ultramodern::delay_vis`), so the game does all its work and nothing is skipped; its sound thread makes sound at
-  the console's pace all the same (`mp_fast_forward_sound_due`), so music and effects keep their speed and pitch. RT64 is told the speed (`recompui::renderer::set_game_speed`, in a RecompFrontend that has it), and
-  spaces the frames it shows and interpolates by it. Three options on the General tab: Fast-Forward Speed, 2x to 5x,
+  the console's pace all the same (`mp_fast_forward_sound_due`), so music and effects keep their speed and pitch. A
+  song's fade, which a scene change waits for, is as short as the faster game expects (`mp_fast_forward_fade_frames`).
+  RT64 is told the speed (`recompui::renderer::set_game_speed`, in a RecompFrontend that has it), and spaces the frames
+  it shows and interpolates by it. Three options on the General tab: Fast-Forward Speed, 2x to 5x,
   Fast-Forward Button, Hold or Toggle (one press on, the next off), and Fast-Forward Volume, 0 to 100% of the main volume. Off in an online match and while a menu is open.
   The input is RecompFrontend's `RECOMPINPUT_FAST_FORWARD`.
 - `src/rewind.cpp`, `src/process_rewind.cpp` and `src/rewind_keep.h`: Rewind and Save States, an option of the desktop
@@ -322,7 +324,8 @@ Anything else the games share comes here when a change needs it in more than one
 - Fast-Forward: `CMakeLists.txt` sets `RECOMPINPUT_FAST_FORWARD` ON before RecompFrontend, and `src/main/main.cpp` gives
   the runtime `mp_fast_forward::retrace` as its `vi_callback` and passes the samples it queues through
   `mp_fast_forward::scale_sound`. `us.toml` hooks the sound thread's loop where it tests the message it took (1, a
-  retrace): when `mp_fast_forward_sound_due` says no, the message becomes 0, which the loop passes over.
+  retrace): when `mp_fast_forward_sound_due` says no, the message becomes 0, which the loop passes over. Another hook,
+  at the start of the sound library's fade function, gives its length through `mp_fast_forward_fade_frames`.
 - Rewind and Save States: `CMakeLists.txt` sets `RECOMPINPUT_REWIND` ON before RecompFrontend except on the web, and
   compiles `src/rewind.cpp` and `src/process_rewind.cpp`. `src/game/config.cpp` adds the option (`mp_rewind::add`), and
   `src/main/main.cpp` calls `mp_rewind::init` after the config is loaded and plays silence while `mp_rewind::rewinding()`.

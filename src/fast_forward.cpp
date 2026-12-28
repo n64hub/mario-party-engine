@@ -16,7 +16,8 @@
 // together, so at three times the retraces it made three times the sound, which had to be played three times as fast,
 // high and shrill. Its us.toml hook has it leave out the retraces that come before the clock's next sixtieth of a second
 // (mp_fast_forward_sound_due): the music goes on as it was, and an effect starts when the faster game asks for it and
-// sounds as it always does. What the game itself waits for in its sound (a song's end) takes that sound's own time.
+// sounds as it always does. A song's fade is the exception: a scene change waits for it, a second and more, so its length
+// is the faster game's (mp_fast_forward_fade_frames). A song the game plays to its end takes that song's own time.
 //
 // Not in an online match, whose copies play at one pace (one turned on before a match is off after it), and not while a
 // menu is open, as no button reaches the game; one turned on goes on when the menu closes.
@@ -239,6 +240,11 @@ extern "C" int mp_fast_forward_sound_due(void) {
     // Ones that come late are made up for by the next, but no more than two of them: a longer stop is over.
     due = std::max(due + retrace_length, now - 2 * retrace_length);
     return 1;
+}
+
+extern "C" int mp_fast_forward_fade_frames(int frames) {
+    // A length of 0 or less is the game's own, for at once.
+    return frames <= 1 ? frames : std::max(frames / int(mp_fast_forward::speed()), 1);
 }
 
 void mp_fast_forward::scale_sound(float* samples, size_t frames, size_t channels) {

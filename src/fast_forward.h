@@ -31,3 +31,8 @@ namespace mp_fast_forward {
 // about 60 retraces a second of the clock, so that the sound keeps its own speed, pitch and loudness. A game's us.toml
 // hook asks it once each retrace its sound thread takes.
 extern "C" int mp_fast_forward_sound_due(void);
+
+// The length of a song's fade, in the sound's retraces, for the one the game asks for: a part of it while the game is
+// faster, so that what waits for the fade (a scene change) takes as many of the game's frames as ever. A game's us.toml
+// hook puts it in the place of the length its library's fade function takes.
+extern "C" int mp_fast_forward_fade_frames(int frames);
