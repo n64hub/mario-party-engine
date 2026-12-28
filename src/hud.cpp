@@ -4331,7 +4331,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // it, between where it was and where it is, but takes the origin from the newest frame. With the origin following the
     // fraction, a sliding panel was nearly at the next frame's x there and only part of the way to its y, and shook
     // sideways as it slid.
-    float wide = SCREEN_H * picture_aspect();
+    // RT64 places the origins as far out as the HUD placement has them (hud_share), 16:9's sides by default, so the way
+    // between them is that wide, not the window: by the window's, the gathered panels of one wider than 16:9 went past
+    // their places and over each other.
+    float wide = SCREEN_W + (SCREEN_H * picture_aspect() - SCREEN_W) * hud_share();
     float half = picture_short_half();
     uint16_t origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * fraction);
     int32_t offset = -(int32_t)((origin * SCREEN_W * 4) / G_EX_ORIGIN_RIGHT);
@@ -4349,8 +4352,8 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
         offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
     }
-    // A rectangle drawn at x is at the window's x origin's fraction of it plus x plus the offset, so in the screen's
-    // pixels, from the 4:3 middle's left edge, the window's own left edge less (wide - SCREEN_W) / 2.
+    // A rectangle drawn at x is at the origin's fraction of wide plus x plus the offset, so in the screen's pixels, from
+    // the 4:3 middle's left edge, that less (wide - SCREEN_W) / 2.
     sprite_shift = wide * origin / G_EX_ORIGIN_RIGHT + offset / 4.0f - (wide - SCREEN_W) / 2.0f;
     GfxCommand commands[8];
     gEXEnable(&commands[0]);
