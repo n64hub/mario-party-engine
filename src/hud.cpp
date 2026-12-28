@@ -22,6 +22,12 @@
 //   any window: eased over the slide's first pixels alone, a panel ran sideways first and then turned to the middle.
 //   Its corner is its place the next time it is drawn, or for a place off the screen, where it first stops on the
 //   screen.
+//   A panel is drawn whole wherever the window shows it, as a sprite reaching past 4:3 is (below): its rectangles are
+//   moved right by mp_hud_sprite_reach and aligned as far back, under a scissor of the whole window. The game cut its
+//   sprites off at 4:3's edges, or dropped them there, so the four panels flying out after VS lost their faces or their
+//   numbers in a straight line inside the window. One that leaves past 4:3's edge is pushed out as it goes, so that
+//   wholly past 4:3's edge it is wholly past the window's (panel_left): the boards keep their panels parked 90 to 120
+//   pixels past 4:3's edges, which a 32:9 window reaches.
 // - mp_hud_item_at where the board carries the item out of a player's panel (to over the character as it is used, a
 //   short way out, or back in), before each move, with the item's sprite (a member of the panel's group) and where it
 //   keeps its place in the group (two floats, x and y). Its place at the first carry since the panel's group was set
@@ -1170,6 +1176,11 @@ namespace {
     // Whether the sprite being drawn started an alignment, and how far that moves its rectangles, in the screen's pixels.
     bool sprite_aligned = false;
     float sprite_shift = 0.0f;
+    // For a panel's, the alignment it started: where its gEXSetRectAlign is in the display list, its origin and its
+    // offset (reach_align writes it again for one mp_hud_sprite_reach moves).
+    gpr sprite_align = 0;
+    uint16_t sprite_origin = 0;
+    int32_t sprite_offset = 0;
     // How wide the next sprite is on the screen, from mp_hud_sprite_width, and whether the one being drawn is a picture
     // as wide as the screen, with an aspect of its own until its end.
     float sprite_width = 0.0f;
@@ -1334,6 +1345,14 @@ namespace {
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
     float panel_fraction(const Panel& panel, float in) {
         return 0.5f + panel.side * 0.5f * (1.0f - in);
+    }
+
+    // How much of panel is past 4:3's edge at its side, 0 to 1.
+    float panel_left(uint8_t* rdram, const Panel& panel) {
+        constexpr float WIDE = PANEL_HALF * 2.0f;
+        float x = mem_f32(rdram, panel.place);
+        float past = (panel.side < 0) ? -x : (panel.side > 0) ? (x + WIDE - SCREEN_W) : 0.0f;
+        return std::fmin(std::fmax(past / WIDE, 0.0f), 1.0f);
     }
 
     // The alignment's fraction of the window for an item at rest at x, y on the screen: the fraction of the panel whose
@@ -3968,15 +3987,20 @@ static void close_emit(uint8_t* rdram, gpr gfx, const GfxCommand* commands, int 
     emit(rdram, gfx, commands, count);
 }
 
+// The sprite being drawn reaches: how far mp_hud_sprite_reach moves its x.
+static void reach_far() {
+    sprite_reaching = true;
+    const int32_t reach = reach_past_4x3();
+    sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+}
+
 // A sprite drawn where it is, under a scissor of the whole window, mp_hud_sprite_reach moving its x as far as the window
 // reaches past 4:3 and REACH_SPARE more, so the game's own code doesn't cut it off at 4:3's edges, nor drop it at the
 // window's. The scissor is placed from the screen's centre (scissor_whole_window), since one aligned to the window's
 // edges reaches only the HUD's aspect's: Mini-Game Land's apples, in a 17:9 window, were cut off at 16:9's edges. Any
 // scissor the game sets itself while it draws is still aligned to the window's edges.
 static void reach_start(uint8_t* rdram, gpr gfx) {
-    sprite_reaching = true;
-    const int32_t reach = reach_past_4x3();
-    sprite_reach = (reach > 0) ? std::min(reach + REACH_SPARE, REACH_MOST) : 0;
+    reach_far();
     // A window's sprite keeps the scissor to its tints it opened with.
     if (sprite_clipped) {
         return;
@@ -4350,7 +4374,14 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float from = (half > 0.0f) ? 0.5f : (panels[panel].side + 1) / 2.0f;
         float across = (half > 0.0f) ? half * 2.0f : wide;
         origin = (uint16_t)std::lround(G_EX_ORIGIN_RIGHT * from);
-        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W) * 4.0f);
+        float out = 0.0f;
+        // What is drawn with the panel, not an item or a hand on its way from it, leaves with it: the rest of the way
+        // from where the fraction has it to as far out as the window reaches past 4:3.
+        if ((panel >= 0) && (fraction == panel_fraction(panels[panel], panels[panel].in))) {
+            const float edge = (float)(panels[panel].side * reach_past_4x3());
+            out = (edge - (fraction - 0.5f) * (across - SCREEN_W)) * panel_left(rdram, panels[panel]);
+        }
+        offset = (int32_t)std::lround(((fraction - from) * (across - SCREEN_W) - from * SCREEN_W + out) * 4.0f);
     } else if (over_bar) {
         // The bar under it is stretched over the whole window, past the origins (wide) in one wider than 16:9: the rest
         // of the way out is the offset's. Without it Bobsled Run's flag stood short of the bar's goal there.
@@ -4363,9 +4394,18 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], origin, origin, offset, 0, offset, 0);
     scissor_to_window(&commands[3]);
-    if (split || over_bar) {
-        // A piece's middle, or the bar's end, is as far out as the window is wide, and the window's edges a scissor
-        // aligns to are the HUD's (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's,
+    if ((panel >= 0) && !sprite_clipped) {
+        // Drawn whole (see the header). Its alignment is written again where mp_hud_sprite_reach moves it, rather than
+        // another after it: a game's display list has little room (sprite_reach_pending).
+        reach_far();
+        sprite_align = (gpr)(int32_t)MEM_W(0, gfx) + 8;
+        sprite_origin = origin;
+        sprite_offset = offset;
+    }
+    // A picture that stops short of the window's edges has its panels cut no further out than the HUD's.
+    if (split || over_bar || ((panel >= 0) && (half <= 0.0f))) {
+        // A piece's middle, the bar's end, or a panel on its way out, is as far out as the window is wide, and the
+        // window's edges a scissor aligns to are the HUD's (scissor_whole_window): in a 32:9 window Face Lift's hands were cut in half at 16:9's,
         // over their faces.
         scissor_whole_window(&commands[6]);
         open_emit(rdram, gfx, commands, 8);
@@ -4415,6 +4455,17 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
 
 // The rectangles of a sprite moved right by sprite_reach, drawn as far back left.
 static void reach_align(uint8_t* rdram, gpr gfx) {
+    // A panel's keeps its origin, its own alignment written again.
+    if (sprite_aligned) {
+        const int32_t back = sprite_offset - sprite_reach * 4;
+        GfxCommand commands[2];
+        gEXSetRectAlign(commands, sprite_origin, sprite_origin, back, 0, back, 0);
+        for (int i = 0; i < 2; i++) {
+            MEM_W(i * 8, sprite_align) = commands[i].values.word0;
+            MEM_W(i * 8 + 4, sprite_align) = commands[i].values.word1;
+        }
+        return;
+    }
     // A rectangle drawn at x is at x plus the offset, back by as far as it was moved, with no origin: where the game put
     // it, as a sprite that doesn't reach is drawn. RT64 puts a rectangle aligned to an origin on the grid of the
     // console's pixels from the window's left edge, which 4:3's left edge is off at 16:9 (a third of a pixel at 720p):
@@ -6400,20 +6451,23 @@ extern "C" void mp_hud_sprite_list(uint8_t* rdram, gpr list, int32_t bytes, int3
 }
 
 // The end of a reaching sprite: the x mp_hud_sprite_reach moved put back, and its rectangles' alignment with it (two
-// commands at commands, for one it moved). How many commands it wrote.
+// commands at commands, for one it moved or a panel's). How many commands it wrote.
 static int reach_end(uint8_t* rdram, GfxCommand* commands) {
     bool moved = sprite_reaching && (sprite_moved != 0);
+    bool aligned = sprite_aligned;
     sprite_reaching = false;
-    if (!moved) {
-        return 0;
-    }
-    if (sprite_moved_float) {
+    sprite_aligned = false;
+    sprite_shift = 0.0f;
+    if (moved && sprite_moved_float) {
         MEM_W(0, sprite_moved) = (int32_t)sprite_moved_word;
         sprite_moved_float = false;
-    } else {
+    } else if (moved) {
         MEM_H(0, sprite_moved) = (int16_t)(MEM_H(0, sprite_moved) - sprite_reach);
     }
     sprite_moved = 0;
+    if (!moved && !aligned) {
+        return 0;
+    }
     gEXSetRectAlign(commands, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, 0, 0, 0, 0);
     return 2;
 }
