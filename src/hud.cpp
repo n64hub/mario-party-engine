@@ -1354,10 +1354,12 @@ namespace {
     // in one its place moved more than PANEL_LEAP in, so RT64 pairs none of them and draws the whole panel where the
     // game put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64 paired a panel's face and
     // back with their own of the frame before but not its digits, too small to be the same ones moved that far, and in
-    // the frames between the digits were ahead of their panel, at the window's edge. By its place, the same for all its
-    // sprites in a game frame, whichever is drawn first.
+    // the frames between the digits were ahead of their panel, at the window's edge. Mario Party's, dropping out faster
+    // and faster, had an X ahead of its number and a digit missing at under 32. The slides that glide are slower: Mario
+    // Party 3's come in at 13 and gather at 7. By its place, the same for all its sprites in a game frame, whichever is
+    // drawn first.
     bool panel_leapt(uint8_t* rdram, Panel& panel) {
-        constexpr float PANEL_LEAP = 32.0f;
+        constexpr float PANEL_LEAP = 16.0f;
         float x = mem_f32(rdram, panel.place);
         float y = mem_f32(rdram, panel.place + 4);
         // Not so from a place not known yet (NAN).
