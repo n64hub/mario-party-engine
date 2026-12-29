@@ -34,7 +34,8 @@
 //   projection and viewport put back, which RT64 counts as a new projection, a sideways wipe's triangle of no area
 //   again (camera_view_span), so the 3D the game draws after the map keeps the window's viewport under the wipe.
 // - board_back_area: the part of the map the game's patch picks the tiles of, under the picture at this frame's view and
-//   every view RT64 draws between the last frame's and it.
+//   every view RT64 draws between the last frame's and it. board_back_side: how far past 4:3 that picture goes. Every
+//   window took a 21:9 picture's tiles, so a 32:9 one was black past them, a tenth of its width at a side.
 // - board_back_view: the 320x240 picture's projection, kept to its aspect (G_EX_ASPECT_ADJUST, so that the window's
 //   sides show more of the map, not a stretched 4:3), and the scroll and zoom as a matrix. RT64 draws frames between the
 //   game's at the display's rate by interpolating matrices, and never moves a rectangle, so drawn as rectangles the
@@ -51,8 +52,8 @@
 // - board_back_quad: a texture the game loaded, as a textured quad at its place on the map.
 // - board_back_archive: where a tile in one of a game's slots past its own is read to and decompressed from, its own
 //   buffer rather than the game's heap, which the game sized for the tiles it draws under 4:3. Held to a few tiles past
-//   4:3 on their way at a time on the heap, the tiles a wider picture needs at once on a cut or a zoom out (most of the
-//   88 past 4:3 when the board's camera zooms out from a close-up, as Mario Party 2's does from Pirate Land's ship)
+//   4:3 on their way at a time on the heap, the tiles a wider picture needs at once on a cut or a zoom out (most of
+//   21:9's 88 when the board's camera zooms out from a close-up, as Mario Party 2's does from Pirate Land's ship)
 //   came a few a frame, and the window's sides were black for 1-3 frames until they had.
 //
 // A tile is 6 KB of 16-bit texels, more than TMEM's 4 KB, so it is loaded in two parts. Bilinear filtering (Mario
@@ -260,6 +261,29 @@ void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 a
         area[2] = (last[2] > area[2]) ? last[2] : area[2];
         area[3] = (last[3] > area[3]) ? last[3] : area[3];
     }
+}
+
+// A 21:9 picture's side and a 32:9 one's, in the game's pixels: 120 times the shape less 160, rounded up.
+#define LEAST_SIDE 120.0f
+#define MOST_SIDE 267.0f
+
+f32 board_back_side(f32 aspect) {
+    f32 side = SCREEN_H / 2 * aspect - SCREEN_W / 2;
+
+    if (side < LEAST_SIDE) {
+        side = LEAST_SIDE;
+    }
+    if (side > MOST_SIDE) {
+        side = MOST_SIDE;
+    }
+    return side;
+}
+
+s32 board_back_columns(f32 side) {
+    // The picture's width, a pan's most (CUT_X), and the part of a tile its left edge may fall past the first column's.
+    s32 pixels = SCREEN_W + (s32)(2.0f * side) + 1 + CUT_X + TILE_WIDTH - 1;
+
+    return (pixels + TILE_WIDTH - 1) / TILE_WIDTH;
 }
 
 static Gfx** begin(Gfx** game_gfx, s32 see_through) {
