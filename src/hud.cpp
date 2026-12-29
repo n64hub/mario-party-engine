@@ -1352,36 +1352,59 @@ namespace {
         return from + (out_of_corner(panel, to_x, to_y) - from) * gone;
     }
 
-    // A panel's bits of a tile's pair key (below, KEY_TURNED and its kin): its player's number, of two bits from
-    // KEY_PLAYER, and whether it leapt.
+    // This sprite's number among the members of the sprite group at group, their addresses at members bytes into it, or
+    // -1 for none of them.
+    int member_of(uint8_t* rdram, gpr group, int32_t members, gpr sprite) {
+        uint16_t count = MEM_HU(GROUP_COUNT, group);
+        for (uint16_t m = 0; m < count; m++) {
+            if ((gpr)(int32_t)MEM_W(members + m * 4, group) == sprite) {
+                return m;
+            }
+        }
+        return -1;
+    }
+
+    // Whether the sprite group at group, its members' addresses at members bytes into it, has this sprite as a member.
+    bool has_member(uint8_t* rdram, gpr group, int32_t members, gpr sprite) {
+        return member_of(rdram, group, members, sprite) >= 0;
+    }
+
+    // A panel's bits of a tile's pair key (below, KEY_TURNED and its kin): its sprite's number, of two bits from
+    // KEY_MEMBER, its player's, of two from KEY_PLAYER, and whether it leapt.
+    constexpr uint32_t KEY_MEMBER = 1u << 27;
     constexpr uint32_t KEY_PLAYER = 1u << 29;
     constexpr uint32_t KEY_PANEL = 1u << 31;
     static_assert(PANELS <= 4);
 
-    // The bits of the pair key that the tiles of panel's sprites, drawn now, have turned: its player's (KEY_PLAYER), so
-    // RT64 pairs none of them with another panel's, and KEY_PANEL, the other way from the last game frame's in one its
-    // place moved more than PANEL_LEAP (PANEL_LEAP_Y up or down) in, so RT64 pairs none of them at all and draws the
-    // whole panel where the game put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64
-    // paired a panel's face and back with their own of the frame before but not its digits, too small to be the same
-    // ones moved that far, and in the frames between the digits were ahead of their panel, at the window's edge. Mario
-    // Party's, dropping out faster and faster, had an X ahead of its number and a digit missing at under 32. The slides
-    // that glide are slower: Mario Party 3's come in at 13 and gather at 7. Up and down the limit is less than half the
-    // 16 pixels between a panel's two rows, which draw the same X: moved farther, the X of one row was nearest to where
-    // the other's had been and RT64 paired it with that, so as Mario Party 3's panels changed places from top to bottom
-    // before a 2 vs 2 game, at 8 to 16 pixels a game frame, both X's were drawn half a row below their numbers in the
-    // frames between. By its place, the same for all its sprites in a game frame, whichever is drawn first.
-    uint32_t panel_key(uint8_t* rdram, Panel& panel) {
+    // The bits of the pair key that the tiles of sprite, one of panel's drawn now, have turned: its player's
+    // (KEY_PLAYER), so RT64 pairs none of them with another panel's; its number among the panel's members, by its last
+    // two bits (KEY_MEMBER), so none with the panel's others; and KEY_PANEL, the other way from the last game frame's in
+    // one its place moved more than PANEL_LEAP in, so RT64 pairs none of them at all and draws the whole panel where the
+    // game put it. Mario Party 3's leave at about 100 pixels a game frame once VS is up: RT64 paired a panel's face and
+    // back with their own of the frame before but not its digits, too small to be the same ones moved that far, and in
+    // the frames between the digits were ahead of their panel, at the window's edge. Mario Party's, dropping out faster
+    // and faster, had an X ahead of its number and a digit missing at under 32. The slides that glide are slower: Mario
+    // Party 3's come in at 13 and gather at 7. By its place, the same for all its sprites in a game frame, whichever is
+    // drawn first.
+    // The number, since a panel draws the same X before its stars and its coins, and often a digit twice, and RT64 pairs
+    // one of several that look alike only within its longer side, with the nearest, while it pairs one alone of its look
+    // up to four times that far. As Mario Party 3's panels changed places before a 2 vs 2 game, at up to 16 pixels a
+    // game frame, in the frames between a panel going down had both X's half a row below their numbers, each paired with
+    // the other row's, 16 pixels away, and one going across had its X's and its two 1s, unpaired, ahead of the rest of
+    // it. In Mario Party 2 and 3 the digits and X's are five members in a row, so only the first and the last of those share
+    // a number.
+    uint32_t panel_key(uint8_t* rdram, Panel& panel, gpr sprite) {
         constexpr float PANEL_LEAP = 16.0f;
-        constexpr float PANEL_LEAP_Y = 7.5f;
         float x = mem_f32(rdram, panel.place);
         float y = mem_f32(rdram, panel.place + 4);
         // Not so from a place not known yet (NAN).
-        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP_Y)) {
+        if ((std::fabs(x - panel.leapt_x) > PANEL_LEAP) || (std::fabs(y - panel.leapt_y) > PANEL_LEAP)) {
             panel.leapt_flipped = !panel.leapt_flipped;
         }
         panel.leapt_x = x;
         panel.leapt_y = y;
-        return (uint32_t)(&panel - panels) * KEY_PLAYER | (panel.leapt_flipped ? KEY_PANEL : 0);
+        uint32_t member = (uint32_t)std::max(member_of(rdram, panel.group, panel.members, sprite), 0);
+        return (uint32_t)(&panel - panels) * KEY_PLAYER | (member % 4) * KEY_MEMBER | (panel.leapt_flipped ? KEY_PANEL : 0);
     }
 
     // The alignment's fraction of the window for panel eased in this far: from its edge (0 or 1) to the middle (half).
@@ -1474,17 +1497,6 @@ namespace {
         panel.item_fraction = NAN;
         panel.carry_next = false;
         std::memset(panel.moved, 0, sizeof(panel.moved));
-    }
-
-    // Whether the sprite group at group, its members' addresses at members bytes into it, has this sprite as a member.
-    bool has_member(uint8_t* rdram, gpr group, int32_t members, gpr sprite) {
-        uint16_t count = MEM_HU(GROUP_COUNT, group);
-        for (uint16_t m = 0; m < count; m++) {
-            if ((gpr)(int32_t)MEM_W(members + m * 4, group) == sprite) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // Whether one of the messages' groups has this sprite as a member.
@@ -2444,8 +2456,8 @@ namespace {
     // key, so turning a bit of it unpairs the rectangle from those of the frame before and changes nothing it draws.
     // Each kind of unpairing turns a bit of its own, so two of one sprite in a game frame never cancel: a sprite's,
     // scene's or tint's (unpair_tile), a leap's or a window's step's (flip_drawn_tiles), a split screen's lower
-    // piece's, and a panel's (KEY_PANEL and KEY_PLAYER, by panel_key; no panel is part of a split screen's scene, whose
-    // bit is one of the two its player takes).
+    // piece's, and a panel's (by panel_key, all five bits: no panel is part of a split screen's scene, and one of its
+    // sprites that is unpaired as well takes the number of another of its members, still not its own).
     // They said it in fields the console reads nothing from as the tile stood: a mirror bit without a mask and the
     // palette until v0.333.0, then a mask of 10 (1024 texels) with the clamp bit. RT64 left each out of what it compares
     // in turn, as tiles that sample the same (v0.333.0, v0.341.0), and paired again everything they unpaired.
@@ -4322,7 +4334,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         float in = eased_in(rdram, owner, sprite);
         if (!hand) {
             owner.in = in;
-            sprite_panel_key = panel_key(rdram, owner);
+            sprite_panel_key = panel_key(rdram, owner, sprite);
         }
         const Moved* item = (at || hand) ? moved_item(owner, hand ? owner.item : sprite) : nullptr;
         if (at && !hand && (item != nullptr)) {
