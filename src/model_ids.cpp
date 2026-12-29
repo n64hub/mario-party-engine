@@ -546,7 +546,8 @@
 // partway, and the room and the computer's stem, their origin 224 units from the eye, under it, leapt 0.14 of that and
 // were put at their new place, so the stem stood in front of the panel for the frame between. As one is told as for a
 // part put back (went_with_part, below). A block of Awful Tower swapped or moved down goes against all that its view
-// scrolls, and still leaps.
+// scrolls, and still leaps: on a play of it (16:9, 21 s of climbing) no part went with another so. In the Data Room all
+// 28 parts are drawn partway as the camera sets off, and the stem is in no frame.
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
