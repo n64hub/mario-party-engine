@@ -467,7 +467,8 @@
 // view, and the game swaps two blocks of one look in a frame (one went 1,060 units, 0.09 of its 12,000 from the
 // eye) or moves one down its tower; interpolated outright, the frame between drew both halfway, a block hanging where
 // none stands (n64hub/mario-party-3-recomp#223). Its camera's own motion moves no part by a twentieth of its distance,
-// nor onto another's place. On the same play of the minigame (16:9, 640x360, 82 s), 8 frames between were unlike both
+// nor onto another's place (one whose origin is near the eye it may, and such a part goes with the others: below). On
+// the same play of the minigame (16:9, 640x360, 82 s), 8 frames between were unlike both
 // their neighbours, 2 of them in the climb with blocks out of place in two towers; after, 3, none in the climb (one as
 // the towers are dealt out before it starts, and two of the wipe at its end, as before). Where the camera turned, a
 // part that leapt is still interpolated outright, as a turn moves far parts as far; but not one that leapt 0.8 of its
@@ -538,6 +539,14 @@
 // 0.09 of the distance. On a play of it (16:9, 87 s), no part sprang where its camera stood still, and 16 set off
 // there, whole models going on at 37.67 units a frame from rest, 0.03 of their distance, each drawn partway for its
 // first step where it held still before; no frame between was unlike both its neighbours.
+// But a part that leapt as one with another model's part of its camera, one drawn partway, is drawn partway with it: the
+// camera moved them both. How far a part leapt is told against its origin's distance from the eye, and a room's models
+// have theirs at the room's middle, wherever what they draw is. Mario Party 3's Data Room sets its camera off from rest
+// toward the green computer at 31 units a frame: the computer's panel, 680 units from the eye, set off and was drawn
+// partway, and the room and the computer's stem, their origin 224 units from the eye, under it, leapt 0.14 of that and
+// were put at their new place, so the stem stood in front of the panel for the frame between. As one is told as for a
+// part put back (went_with_part, below). A block of Awful Tower swapped or moved down goes against all that its view
+// scrolls, and still leaps.
 // A part whose move since the frame before is that of a part of its model (and copy) drawn before it, where that
 // part's matrix of the frame before and its matrix now carry the part's origin to within 5 units of where it is, jumped
 // as that part did, so a model that only grew, shrank or turned is put at its new place, or drawn partway, whole.
@@ -1304,6 +1313,17 @@ namespace {
             }
         }
         return false;
+    }
+
+    // Whether a part leapt (or was flung, or sprang), told against its distance from the eye alone.
+    bool leapt_off(const Placed& p) {
+        return (p.jumped == LEAPT) || (p.jumped == FLUNG) || (p.jumped == SPRANG);
+    }
+    // Whether a part that leapt was moved by its camera, as another model's part by, which is drawn partway (the header
+    // says why).
+    bool leapt_with(const Placed& by, const Placed& part) {
+        return leapt_off(part) && part.stepped && !by.own && ((by.jumped == STILL) || (by.jumped == STARTED)) &&
+               went_with_part(by, part);
     }
 
     // Whether two origins are one place: within a hundredth of their distance from the eye (or share of it).
@@ -3863,6 +3883,24 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
             here.own = true;
             here.spreads = true;
             keep = false;
+        }
+    }
+
+    // A part that leapt as one with another model's part drawn partway is drawn partway too, whichever of the two is
+    // drawn first (the header says why).
+    for (size_t i = 0; keep && paired && (i < others); i++) {
+        Placed& other = placed[i];
+        if (!other.keep) {
+            continue;
+        }
+        if (leapt_with(other, here)) {
+            here.jumped = STARTED;
+            here.jumped_before = STARTED;
+        }
+        else if (leapt_with(here, other)) {
+            other.jumped = STARTED;
+            other.jumped_before = STARTED;
+            regroup(rdram, other, drawn_kept(other, camera), turning_camera[camera]);
         }
     }
 
