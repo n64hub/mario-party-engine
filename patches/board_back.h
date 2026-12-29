@@ -14,8 +14,9 @@
 //     ...for each tile: board_back_tile (or the game's texture load, then board_back_quad)...
 //     board_back_end(gfx);
 
-// The most commands and corners a frame's tiles may take: up to 40 commands and 16 corners a tile, for the 176 tiles
-// Mario Party 3 draws while one bank of them fades into another.
+// The most commands and corners a frame's tiles may take: up to 40 commands and 16 corners a tile, for the 164 tiles
+// Mario Party 3 draws at the most, a 32:9 picture's 128 (BOARD_BACK_COLUMNS of 8) while one bank of 36 fades into
+// another.
 #define BOARD_BACK_COMMANDS 8192
 #define BOARD_BACK_CORNERS 3072
 
@@ -25,6 +26,14 @@
 // which must be the same whatever the window's shape (online play, docs/netplay.md), and the last frame's view is the
 // last one given here, not board_back_view's.
 void board_back_area(f32 left, f32 top, f32 scale, s32 mirrored, f32 side, f32 area[4]);
+// The side board_back_area takes for a window of shape aspect, its width over its height: as far past 320 as the window
+// shows, a 21:9 picture's 120 at the least and a 32:9 one's 267 at the most (a window wider still is black past it). And
+// the columns of tiles that cover a picture with that side at a scale of 1 or more wherever a tile's edge falls in it,
+// and the frame before's a pan away: 11 up to 21:9, BOARD_BACK_COLUMNS at 32:9. The tiles picked are the game's state,
+// so aspect is the shape the game plays by (mp_play_aspect_ratio), which every copy in a match agreed, never the window's.
+#define BOARD_BACK_COLUMNS 16
+f32 board_back_side(f32 aspect);
+s32 board_back_columns(f32 side);
 Gfx** board_back_begin(Gfx** game_gfx);
 // board_back_begin for tiles the game draws see-through (its alpha under 255): no black behind them, so that they blend
 // over the picture the frame before left, as on a console, and black only past the map's sides.
@@ -62,7 +71,7 @@ void board_back_end(Gfx** gfx);
 // fewer than BOARD_BACK_ARCHIVES), in place of the game's heap, which it sized for the tiles under 4:3: a cut or a zoom
 // out needs most of the tiles past 4:3 at once, and held to a few at a time on the heap they came over several frames,
 // with black at the window's side until they had. NULL for bytes larger than a tile's texels, which take the heap.
-#define BOARD_BACK_ARCHIVES 88
+#define BOARD_BACK_ARCHIVES 128
 void* board_back_archive(s32 extra, u32 size);
 // Whether a slot's bytes are board_back_archive's, which the game's heap never frees.
 s32 board_back_own_archive(void* bytes);

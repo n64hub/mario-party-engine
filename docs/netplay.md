@@ -347,10 +347,11 @@ shape, so a game that doesn't play online builds unchanged.
 | src/hud.cpp (the sides' zoom, `picture_short_half`, `zoom_to_sides`, the front pictures, a reaching sprite's move) and src/wipe.cpp | picture | The HUD's and the wipes' commands in the frame's display list, rewritten on the way to RT64. |
 | `mp_aspect_ratio`, `mp_picture_widening` (src/aspect_ratio.cpp) | picture | The window's own, for a game's draw-only readers. |
 
-**A board's tiles.** A wider window does not make the tile picker reserve more tiles: `board_back_area` always picks
-under a 21:9 picture (the game's `WIDE_SIDE`, 120 pixels past each side of 320), and the extra slots
-(`board_back_archive`) are the same at every shape. Two things still made the tiles picked, and so the order the
-game's heap takes them in, follow the window:
+**A board's tiles.** The tiles picked decide what the game's heap takes and in which order, so they follow the play
+aspect, never the window's: a game's patch passes `mp_play_aspect_ratio()` to `board_back_side`, which gives
+`board_back_area` a 21:9 picture's side (120 pixels past each side of 320) up to that shape and as far as the picture
+goes past it, 32:9's 267 at the most. The extra slots (`board_back_archive`) are the same at every shape. Two things
+still made the tiles picked follow the window:
 
 - the board camera's clamp, which is the game's play reader (below);
 - the last frame's view, which `board_back_area` adds to this one's while the map pans. It took the view the game's
@@ -396,6 +397,8 @@ to `mp_play_aspect_ratio`:
   rewriters.
 - **All three**: Message Box Text (`recomp_window_text_clean`, src/window_text.cpp) hides a box's text by writing its
   sprites' attributes in RDRAM, so it is one of the settings a match checks in every game.
+- **All three** pick a board's tiles by `board_back_side` of the play aspect (background.c, and Mario Party 3's
+  duel_background.c): see A board's tiles.
 
 ### The desync checker
 
