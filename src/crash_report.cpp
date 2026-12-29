@@ -1,4 +1,6 @@
-// A report of a crash in a Windows build. A fault (an access violation, an illegal instruction, a stack overflow...),
+// A report of a crash in a desktop build: Windows's here, Linux's and macOS's after it.
+//
+// Windows: a fault (an access violation, an illegal instruction, a stack overflow...),
 // an abort, a C++ exception no one catches, a bad argument to the C runtime, or an error the game found itself and
 // ended on (mp_crash_report::fail, its message in the report and the box) writes two files into the folder the game
 // gave install (its config folder), each named for the time it crashed:
@@ -13,8 +15,7 @@
 // Then a box names the two files and the game ends.
 //
 // Without it a crash ended a Windows build with no word at all: Windows's own report collection held the window,
-// frozen, for a few seconds, and then it closed, and nothing was written that said where. Linux and macOS builds have
-// crash_trace.cpp's trace in stderr.
+// frozen, for a few seconds, and then it closed, and nothing was written that said where.
 //
 // The thread that crashed does nothing but hand its exception to a thread started at install, which writes both files
 // and shows the box, and then ends the game: a thread that overflowed its stack has none left to write with, and one
@@ -23,8 +24,95 @@
 // faults on a broken stack keeps both. A crash while a report is written (in that thread or another) ends the game at
 // once. dbghelp.dll is loaded at install, so a game links nothing new. Nothing happens under a debugger: Windows hands
 // it the exception instead.
+//
+// Linux and macOS: a fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an abort (fail's, and an uncaught C++ exception's) writes
+// crash-<time>.txt into the same folder: the game and its version, the system's, the signal, the address and the thread,
+// the module and offset it was at, the game's state as above, the native stack as module+offset, and where each of its
+// modules was loaded. The same text goes to stderr, where it was all a crash left before (a player who starts the game
+// from Steam Deck's Game Mode sees no stderr, and had nothing to send). Then the game dies of the same signal, as it would
+// have: no box, and no dump beside the system's own core dump. The offsets are read with the same build's program, which
+// a Release build keeps its symbols in: addr2line -f -C -e MarioParty3Recompiled 0x<offset>, or `nm -C --defined-only`
+// sorted for a function addr2line has no line for. Tools that run the game look for the "Crash:" line in stderr.
+//
+// The handlers are set as the program starts (a static object's constructor), for each of those signals no one handles
+// yet, so a crash before install is in stderr too. They run on the stack of the thread that crashed, the one that started
+// the program on a stack of its own (sigaltstack), so an overflow of that one is reported too. The handler allocates
+// nothing: it writes with write(2) from buffers of its own, and works the time out itself, since localtime takes a lock
+// the crash may have left held.
 
 #include "crash_report.h"
+
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+#define MP_CRASH_SIGNALS
+#endif
+
+#if defined(_WIN32) || defined(MP_CRASH_SIGNALS)
+
+#if defined(_WIN32)
+#define NL "\r\n"
+#else
+#define NL "\n"
+#endif
+
+namespace {
+
+// Writes to the report, each system's own.
+void put(const char* fmt, ...);
+
+// The game's RAM as recompiled code reads it: a word at a time in the host's order, so a halfword's address is xored.
+uint32_t game_word(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const uint32_t*>(rdram + (vram - 0x80000000u));
+}
+
+int16_t game_half(const uint8_t* rdram, uint32_t vram) {
+    return *reinterpret_cast<const int16_t*>(rdram + ((vram - 0x80000000u) ^ 2));
+}
+
+bool in_game_ram(uint32_t vram, uint32_t size) {
+    return vram >= 0x80000000u && vram - 0x80000000u + size <= mp_crash_report::game_memory_size;
+}
+
+void write_game_state() {
+    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
+    if (rdram == nullptr) {
+        return;
+    }
+    put(NL "Game:" NL);
+#if defined(_WIN32)
+    put("Its RAM (0x80000000 on, 0x%llx bytes) is in the minidump at 0x%llx." NL,
+        static_cast<unsigned long long>(mp_crash_report::game_memory_size),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rdram)));
+#endif
+    put("Process resumed last: 0x%08lx, started at 0x%08lx." NL,
+        static_cast<unsigned long>(mp_crash_report::game.process.load(std::memory_order_relaxed)),
+        static_cast<unsigned long>(mp_crash_report::game.process_entry.load(std::memory_order_relaxed)));
+    uint32_t scene = mp_crash_report::game.scene.load(std::memory_order_relaxed);
+    const char* name = mp_crash_report::game.name.load(std::memory_order_relaxed);
+    if (name != nullptr) {
+        put("Running: %s" NL, name);
+    }
+    if (in_game_ram(scene, 4)) {
+        put("Scene (overlay): 0x%02lx" NL, static_cast<unsigned long>(game_word(rdram, scene)));
+    }
+    uint32_t history = mp_crash_report::game.history.load(std::memory_order_relaxed);
+    uint32_t index = mp_crash_report::game.history_index.load(std::memory_order_relaxed);
+    int count = mp_crash_report::game.history_count.load(std::memory_order_relaxed);
+    if (count <= 0 || !in_game_ram(history, 8u * count) || !in_game_ram(index & ~3u, 4)) {
+        return;
+    }
+    int newest = game_half(rdram, index);
+    put("Scene history (overlay/event/stat), oldest first:");
+    for (int i = 0; i <= newest && i < count; i++) {
+        uint32_t entry = history + 8u * i;
+        put(" 0x%02lx/%d/%d", static_cast<unsigned long>(game_word(rdram, entry)), game_half(rdram, entry + 4),
+            game_half(rdram, entry + 6));
+    }
+    put(NL);
+}
+
+} // namespace
+
+#endif
 
 #if defined(_WIN32)
 
@@ -208,55 +296,6 @@ void write_stack(const CONTEXT* faulted) {
 #endif
 }
 
-// The game's RAM as recompiled code reads it: a word at a time in the host's order, so a halfword's address is xored.
-uint32_t game_word(const uint8_t* rdram, uint32_t vram) {
-    return *reinterpret_cast<const uint32_t*>(rdram + (vram - 0x80000000u));
-}
-
-int16_t game_half(const uint8_t* rdram, uint32_t vram) {
-    return *reinterpret_cast<const int16_t*>(rdram + ((vram - 0x80000000u) ^ 2));
-}
-
-bool in_game_ram(uint32_t vram, uint32_t size) {
-    return vram >= 0x80000000u && vram - 0x80000000u + size <= mp_crash_report::game_memory_size;
-}
-
-void write_game_state() {
-    const uint8_t* rdram = mp_crash_report::game.rdram.load(std::memory_order_relaxed);
-    if (rdram == nullptr) {
-        return;
-    }
-    put("\r\nGame:\r\n");
-    put("Its RAM (0x80000000 on, 0x%llx bytes) is in the minidump at 0x%llx.\r\n",
-        static_cast<unsigned long long>(mp_crash_report::game_memory_size),
-        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rdram)));
-    put("Process resumed last: 0x%08lx, started at 0x%08lx.\r\n",
-        static_cast<unsigned long>(mp_crash_report::game.process.load(std::memory_order_relaxed)),
-        static_cast<unsigned long>(mp_crash_report::game.process_entry.load(std::memory_order_relaxed)));
-    uint32_t scene = mp_crash_report::game.scene.load(std::memory_order_relaxed);
-    const char* name = mp_crash_report::game.name.load(std::memory_order_relaxed);
-    if (name != nullptr) {
-        put("Running: %s\r\n", name);
-    }
-    if (in_game_ram(scene, 4)) {
-        put("Scene (overlay): 0x%02lx\r\n", static_cast<unsigned long>(game_word(rdram, scene)));
-    }
-    uint32_t history = mp_crash_report::game.history.load(std::memory_order_relaxed);
-    uint32_t index = mp_crash_report::game.history_index.load(std::memory_order_relaxed);
-    int count = mp_crash_report::game.history_count.load(std::memory_order_relaxed);
-    if (count <= 0 || !in_game_ram(history, 8u * count) || !in_game_ram(index & ~3u, 4)) {
-        return;
-    }
-    int newest = game_half(rdram, index);
-    put("Scene history (overlay/event/stat), oldest first:");
-    for (int i = 0; i <= newest && i < count; i++) {
-        uint32_t entry = history + 8u * i;
-        put(" 0x%02lx/%d/%d", static_cast<unsigned long>(game_word(rdram, entry)), game_half(rdram, entry + 4),
-            game_half(rdram, entry + 6));
-    }
-    put("\r\n");
-}
-
 // Hands MiniDumpWriteDump the game's RAM as one more range to hold, once.
 BOOL CALLBACK dump_callback(void*, const PMINIDUMP_CALLBACK_INPUT input, PMINIDUMP_CALLBACK_OUTPUT output) {
     static bool given = false;
@@ -419,6 +458,317 @@ void mp_crash_report::install(const std::filesystem::path& dir, std::string_view
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     _set_invalid_parameter_handler(on_invalid_parameter);
     std::set_terminate([] { on_abort(SIGABRT); });
+}
+
+#elif defined(MP_CRASH_SIGNALS)
+
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#endif
+
+namespace {
+
+constexpr int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+
+char folder[1024]; // empty until install, and then there is no file
+char program[256];
+long utc_offset = 0; // local time's, in seconds, at install
+// The first message given mp_crash_report::fail.
+char failure[1024];
+std::atomic<bool> failing{ false };
+
+std::atomic<pthread_t> reporter{}; // the thread whose crash is being reported
+int file = -1;
+
+void write_all(int fd, const char* s, size_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, s, n);
+        if (w < 0 && errno == EINTR) {
+            continue;
+        }
+        if (w <= 0) {
+            return;
+        }
+        s += w;
+        n -= static_cast<size_t>(w);
+    }
+}
+
+// To the file, when there is one, and to stderr.
+void put(const char* fmt, ...) {
+    char buf[1400];
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (n <= 0) {
+        return;
+    }
+    size_t len = static_cast<size_t>(n) < sizeof(buf) ? static_cast<size_t>(n) : sizeof(buf) - 1;
+    if (file >= 0) {
+        write_all(file, buf, len);
+    }
+    write_all(STDERR_FILENO, buf, len);
+}
+
+const char* signal_name(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGBUS: return "SIGBUS";
+        case SIGILL: return "SIGILL";
+        case SIGFPE: return "SIGFPE";
+        case SIGABRT: return "SIGABRT";
+        default: return "signal";
+    }
+}
+
+// A module's file name without its folder, which can hold the player's own name.
+const char* module_name(const Dl_info& dl) {
+    const char* base = strrchr(dl.dli_fname, '/');
+    return base ? base + 1 : dl.dli_fname;
+}
+
+bool module_of(const void* address, Dl_info& dl) {
+    return dladdr(address, &dl) != 0 && dl.dli_fname != nullptr;
+}
+
+// "module+0xoffset (symbol)" for an address, the symbol when the module exports one, or the bare address outside every
+// module.
+void put_where(const void* address) {
+    Dl_info dl;
+    if (!module_of(address, dl)) {
+        put("0x%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address)));
+        return;
+    }
+    put("%s+0x%llx", module_name(dl), static_cast<unsigned long long>(
+        reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(dl.dli_fbase)));
+    if (dl.dli_sname != nullptr) {
+        put(" (%s)", dl.dli_sname);
+    }
+}
+
+// Where the signal stopped the thread, when this knows how to read it (at is 0 after a call through a null pointer).
+struct Stopped {
+    bool known = false;
+    const void* at = nullptr;
+    // The return address as a function begins, which is where a call to an address with no code left it.
+    const void* caller = nullptr;
+};
+
+Stopped stopped_at(const void* context) {
+#if defined(__linux__) && defined(__x86_64__)
+    const greg_t* regs = static_cast<const ucontext_t*>(context)->uc_mcontext.gregs;
+    const void* at = reinterpret_cast<const void*>(regs[REG_RIP]);
+    Dl_info dl;
+    // The stack is read only then: with a stack overflow there is nothing at its pointer.
+    const void* caller = module_of(at, dl) ? nullptr : *reinterpret_cast<const void* const*>(regs[REG_RSP]);
+    return { true, at, caller };
+#elif defined(__linux__) && defined(__aarch64__)
+    const mcontext_t& regs = static_cast<const ucontext_t*>(context)->uc_mcontext;
+    return { true, reinterpret_cast<const void*>(regs.pc), reinterpret_cast<const void*>(regs.regs[30]) };
+#else
+    (void)context;
+    return {};
+#endif
+}
+
+// Makes the file and writes the report's first lines, which name the game: without install there is neither.
+void open_report(char* path, size_t size) {
+    path[0] = '\0';
+    if (folder[0] == '\0') {
+        return;
+    }
+    using namespace std::chrono;
+    const sys_seconds now{ seconds{ time(nullptr) + utc_offset } };
+    const sys_days today = floor<days>(now);
+    const year_month_day date{ today };
+    const hh_mm_ss clock{ now - today };
+    const int year = static_cast<int>(date.year());
+    const unsigned month = static_cast<unsigned>(date.month());
+    const unsigned day = static_cast<unsigned>(date.day());
+    const int hour = static_cast<int>(clock.hours().count());
+    const int minute = static_cast<int>(clock.minutes().count());
+    const int second = static_cast<int>(clock.seconds().count());
+
+    snprintf(path, size, "%s/crash-%04d-%02u-%02u-%02d%02d%02d.txt", folder, year, month, day, hour, minute, second);
+    mkdir(folder, 0755);
+    file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    put("%s crashed on %04d-%02u-%02u at %02d:%02d:%02d.\n", program, year, month, day, hour, minute, second);
+    utsname os;
+    if (uname(&os) == 0) {
+        put("%s %s %s\n", os.sysname, os.release, os.machine);
+    }
+    put("\n");
+}
+
+void write_stack(const Stopped& stopped) {
+    void* frames[64];
+    int count = backtrace(frames, 64);
+    // The handler's own frames come first: the stack starts at the instruction the signal stopped.
+    int first = 0;
+    while (first < count && frames[first] != stopped.at) {
+        first++;
+    }
+    put("\nStack (innermost first):\n");
+    if (first == count) {
+        // No walk goes through an address with no code, so its caller is all there is. Where even the address isn't
+        // known, the handler's frames stay.
+        first = 0;
+        if (stopped.known) {
+            frames[0] = const_cast<void*>(stopped.at);
+            frames[1] = const_cast<void*>(stopped.caller);
+            count = 2;
+        }
+    }
+    for (int i = first; i < count; i++) {
+        put("  %2d ", i - first);
+        put_where(frames[i]);
+        put("\n");
+    }
+
+    put("\nModules:\n");
+    for (int i = first; i < count; i++) {
+        Dl_info dl;
+        if (!module_of(frames[i], dl)) {
+            continue;
+        }
+        bool seen = false;
+        for (int j = first; j < i && !seen; j++) {
+            Dl_info prev;
+            seen = module_of(frames[j], prev) && prev.dli_fbase == dl.dli_fbase;
+        }
+        if (!seen) {
+            put("  %s at 0x%llx\n", module_name(dl),
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(dl.dli_fbase)));
+        }
+    }
+}
+
+void on_crash(int sig, siginfo_t* info, void* context) {
+    pthread_t other{};
+    if (!reporter.compare_exchange_strong(other, pthread_self())) {
+        if (pthread_equal(other, pthread_self())) {
+            signal(sig, SIG_DFL); // a fault in the report itself: die of it, with what is written
+            return;
+        }
+        // Another thread's crash is being reported, and that thread ends the game.
+        for (;;) {
+            pause();
+        }
+    }
+    // A report that hangs on a lock the crash left held ends the game all the same, and a stderr nobody reads any more
+    // doesn't end it before the file is written.
+    signal(SIGALRM, SIG_DFL);
+    alarm(20);
+    signal(SIGPIPE, SIG_IGN);
+
+    static char path[sizeof(folder) + 64];
+    open_report(path, sizeof(path));
+
+    put("Crash: %s (signal %d, code %d)", signal_name(sig), sig, info->si_code);
+    if (info->si_code > 0) { // a fault, not a signal sent
+        put(" at address 0x%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(info->si_addr)));
+    }
+#if defined(__linux__)
+    char name[17] = {};
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    put(" in thread \"%s\" (tid %ld)", name, static_cast<long>(syscall(SYS_gettid)));
+#endif
+    put("\n");
+    if (failing.load()) {
+        put("Error: %s\n", failure);
+    }
+    const Stopped stopped = stopped_at(context);
+    if (stopped.known) {
+        put("It was at ");
+        put_where(stopped.at);
+        put("\n");
+    }
+
+    // The stack last: a walk that faults on a broken stack keeps the rest.
+    write_game_state();
+    write_stack(stopped);
+    if (file >= 0) {
+        close(file);
+        file = -1;
+        put("Crash: this report is in %s\n", path);
+    }
+
+    // The default action, for what follows: the signal again as this returns (a fault runs the instruction that faulted
+    // again) or as it is raised here (an abort, or a signal sent, which returning would go on from).
+    signal(sig, SIG_DFL);
+    if (info->si_code <= 0 || sig == SIGABRT) {
+        raise(sig);
+    }
+}
+
+struct Handlers {
+    Handlers() {
+        // The first call loads libgcc, which the handler's must not.
+        void* warm[1];
+        backtrace(warm, 1);
+
+        static char alt_stack[64 * 1024];
+        stack_t ss{};
+        ss.ss_sp = alt_stack;
+        ss.ss_size = sizeof(alt_stack);
+        ss.ss_flags = 0;
+        sigaltstack(&ss, nullptr);
+
+        for (int sig : signals) {
+            struct sigaction old{};
+            if (sigaction(sig, nullptr, &old) != 0 || (old.sa_flags & SA_SIGINFO) || old.sa_handler != SIG_DFL) {
+                continue; // someone handles it already (a debugger's or a sanitizer's own)
+            }
+            struct sigaction sa{};
+            sa.sa_sigaction = on_crash;
+            sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+            sigemptyset(&sa.sa_mask);
+            sigaction(sig, &sa, nullptr);
+        }
+    }
+};
+
+Handlers handlers;
+
+} // namespace
+
+void mp_crash_report::fail(const char* message) {
+    fprintf(stderr, "%s\n", message);
+    fflush(stderr);
+    static std::atomic<bool> first{ true };
+    if (first.exchange(false)) {
+        snprintf(failure, sizeof(failure), "%s", message);
+        failing = true;
+    }
+    std::abort();
+}
+
+void mp_crash_report::install(const std::filesystem::path& dir, std::string_view name) {
+    snprintf(program, sizeof(program), "%.*s", static_cast<int>(name.size()), name.data());
+    time_t now = time(nullptr);
+    tm local{};
+    if (localtime_r(&now, &local) != nullptr) {
+        utc_offset = local.tm_gmtoff;
+    }
+    snprintf(folder, sizeof(folder), "%s", dir.c_str());
 }
 
 #else

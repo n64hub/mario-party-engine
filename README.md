@@ -279,18 +279,20 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   `recomplauncher.json`, which passes `--rom={input:game}`) starts the game with it and the menu offers Start Game.
   A wrong file is refused with its reason on stderr. A game calls `mp_launcher_rom::import(argc, argv, game_id)` in
   its main once it has registered its games.
-- `src/crash_trace.cpp`: a crash's trace in a Linux or macOS build. A fault (SIGSEGV, SIGBUS, SIGILL, SIGFPE) or an
-  abort prints a `Crash:` line to stderr with the signal, the address and the thread, then the native stack's frames
-  (module and offset, for `addr2line` on the same build's binary), and dies of the same signal. It installs itself
-  as the program starts; a game only compiles it. Nothing happens on Windows or in a browser.
-- `src/crash_report.cpp`: a crash's report in a Windows build. A fault, an abort, an uncaught C++ exception, a bad
-  argument to the C runtime, or an error the program finds and ends on (`mp_crash_report::fail(message)`, the message
-  in the report and the box, and no destructors run; outside Windows it goes to stderr and the program aborts) writes `crash-<time>.txt` (the game and version, Windows's build, the exception, the
-  faulting module and offset, the thread, and its native stack as module+offset) and `crash-<time>.dmp` (a minidump
-  for WinDbg or Visual Studio with the release's .pdb) into the folder the game names, shows a box naming both files,
-  and ends the game. Without it a Windows build froze for a few seconds and closed with no word. A game calls
-  `mp_crash_report::install(folder, "<name> v<version>")` once in its main, as soon as it knows its config folder.
-  Nothing happens outside Windows.
+- `src/crash_report.cpp`: a crash's report in a desktop build. A fault, an abort, an uncaught C++ exception or an error
+  the program finds and ends on (`mp_crash_report::fail(message)`, the message in the report, and no destructors run)
+  writes `crash-<time>.txt` into the folder the game names: the game and version, the system's, the exception or signal,
+  the faulting module and offset, the thread, its native stack as module+offset, and the game's scene and the scenes it
+  came through. A game calls `mp_crash_report::install(folder, "<name> v<version>")` once in its main, as soon as it
+  knows its config folder.
+  - Windows: a bad argument to the C runtime is reported too, `crash-<time>.dmp` is written beside the text (a minidump
+    for WinDbg or Visual Studio with the release's .pdb, the game's RAM in it), and a box names both files. Without it a
+    Windows build froze for a few seconds and closed with no word.
+  - Linux and macOS: the same text goes to stderr, its `Crash:` line naming the signal, the address and the thread, and
+    the game dies of the same signal. The offsets are for `addr2line` on the same build's program. The handlers are set
+    as the program starts, so a crash before `install` is in stderr too.
+
+  Nothing happens in a browser.
 - `tools/gen_syms.py`: writes a game's `syms/` (the symbols N64Recomp reads) from its decompilation's ELF; the game's
   `tools/gen_syms.sh` runs it.
 
@@ -305,8 +307,7 @@ Anything else the games share comes here when a change needs it in more than one
   `src/model_textures.cpp`, `src/input_lag.cpp`, `src/console_grain.cpp`, `src/texture_filter.cpp`,
   `src/background_colors.cpp`, `src/background_tiles.cpp`, `src/default_controls.cpp`,
   `src/fast_forward.cpp`, `src/launcher_background.cpp`,
-  `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM), `src/crash_trace.cpp` and
-  `src/crash_report.cpp` into
+  `src/launcher_rom.cpp` (a game whose `recomplauncher.json` passes the ROM) and `src/crash_report.cpp` into
   the game, with RT64's `include/` on its path. Its `src/main/main.cpp` calls `mp_crash_report::install` with its
   config folder. The game's `src/game/config.cpp` adds the board's options to its
   General tab (`mp_board_options::add`) and Character Models after them (`mp_character_models::add`), then Message Box
