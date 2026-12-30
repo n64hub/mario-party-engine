@@ -2997,7 +2997,13 @@ Config config_from_env(std::string& error) {
     return c;
 }
 
-bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }
+bool online_menu_on() {
+#ifdef __EMSCRIPTEN__
+    return env("MPNET_ONLINE") == "1";  // not played between two real browsers yet
+#else
+    return env("MPNET_ONLINE") != "0";
+#endif
+}
 
 // ---- a save with a program's own files after it ----
 

@@ -230,10 +230,11 @@ void show_home(const std::string& why) {
     p.code_in = nullptr;
     p.shape.clear();
 
-    text(p.body, "Online", theme::Typography::Header1);
+    text(p.body, "Online (Experimental)", theme::Typography::Header1);
     text(p.body,
          "Play with friends on other computers. Each needs this same game, with the same mods and settings: the room "
-         "checks that before the match starts.",
+         "checks that before the match starts. Online play is new, so expect a fault now and then. The computers link "
+         "straight to each other, so play with people you trust with your internet address.",
          theme::Typography::Body);
     p.name_in = field(p.body, "Your name", p.saved.name, 320.0f);
 
@@ -623,7 +624,7 @@ void overlay_show() {
 }  // namespace
 
 void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id) {
-    if (!mp_netplay::registered() || !netplay::online_menu_on()) return;  // hidden from players for now
+    if (!mp_netplay::registered() || !netplay::online_menu_on()) return;
     Page& p = page();
     p.game_id = std::move(game_id);
     p.mod_game_id = std::move(mod_game_id);
@@ -638,7 +639,7 @@ void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::str
 #ifdef __EMSCRIPTEN__
     if (!p.codes.host || !p.codes.join) return;  // a page has no other way to play online
 #endif
-    menu->add_option("Online", open_page);
+    menu->add_option("Online (Experimental)", open_page);
 }
 
 void set_room_codes(RoomCodes codes) { page().codes = std::move(codes); }

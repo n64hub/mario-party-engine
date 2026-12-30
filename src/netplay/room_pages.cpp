@@ -222,7 +222,7 @@ RoomPage RoomPages::build() const {
 
 void RoomPages::build_home(RoomPage& p) const {
     p.title = "Online";
-    p.lines = {why.empty() ? "Play with friends on other computers." : why};
+    p.lines = {why.empty() ? "Play with friends on other computers. Experimental." : why};
     p.choices = {{HOST, "Host a Room"}, {JOIN, "Join a Room"}};
     p.choices.push_back({NAME, "Name: " + (name.empty() ? std::string("Player") : name)});
     p.choices.push_back({CLOSE, "Back"});

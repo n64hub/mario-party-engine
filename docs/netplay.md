@@ -258,10 +258,16 @@ zeroing and the test tools are his; the credit lines in each file say which part
   the start, so two guests are taken to be as far apart as the farther of them is from the host; a pair farther apart,
   or one that goes through the host, is caught up by the first window's timing. Every seat starts at the highest of these, so the first frames are the same
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
-  30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
-  the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
-  to a delay that fits the network, not the drop), down by the whole frames it had to spare after 8 windows in a row
-  with more than a frame to spare at every copy, and only from windows after the last change took hold. A seat
+  30 frames); the host moves each seat's delay to what those windows needed. A window needed the delay it had, less
+  what its reports had to spare or more what the latest was late (beyond what the copy is ahead of the others, the
+  pace's business). The delay goes up to what all but the worst of the last 20 windows needed, half the delay again at
+  most at a time (so a player who drops for a few seconds comes back to a delay that fits the network, not the drop),
+  and comes down to what all but the worst of the last 40 needed, after 8 windows at least, or 2 with four frames or
+  more to spare. Only windows after the last change took hold count. The worst one is left out because a single packet
+  the network held up is a hitch that is over before the delay could change, while a longer delay is felt in every
+  press after it; a second one within the 20 is the network's way, and the delay stays up for it. Before, it went up
+  for each late packet and down again after 8 quiet windows: between two PCs on two home lines (8 ms, a packet now and
+  then 50-120 ms late) that was 97 changes in 10 minutes. A seat
   moves up by repeating its last report for the frames in between, and down by leaving out a report the same as the
   one before it, so no button is lost. `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto,
   the least that does not stall.
@@ -445,11 +451,11 @@ recording: replay with the same ones.
 ### Running it
 
 Nothing in a release starts netplay by itself: with no `MPNET_*` variable set the native does nothing, and a player
-sees no Online menu (The Online menu, below). For a test, set these before the game starts:
+is online only through the Online menu (below). For a test, set these before the game starts:
 
 | Variable | Meaning |
 | --- | --- |
-| `MPNET_ONLINE=1` | show the Online menu (a tester's switch: hidden without it, and with any other value) |
+| `MPNET_ONLINE=0` | hide the Online menu (a web page hides it unless this is `1`) |
 | `MPNET_HOST=<port>` | host on this UDP port |
 | `MPNET_JOIN=<host:port>` | join a host |
 | `MPNET_REPLAY=<file>` | play a recording back |
@@ -516,24 +522,11 @@ the save (`set_extra_save`, Saves over the network).
 
 ### The Online menu
 
-**Hidden from players until online play is tested.** Every build is the same, but the menu shows only when a tester
-sets `MPNET_ONLINE=1` before the game starts (`netplay::online_menu_on`, asked by `mp_netplay_menu::add_option`):
-
-- **Windows:** a `.bat` file beside the game's `.exe`, started instead of the game:
-
-  ```bat
-  @echo off
-  set MPNET_ONLINE=1
-  start "" "%~dp0<the game>.exe"
-  ```
-
-  or a user environment variable (Settings, "Edit environment variables for your account": `MPNET_ONLINE`, value
-  `1`; or `setx MPNET_ONLINE 1` in a terminal), which every game started afterwards sees.
-- **Linux:** `MPNET_ONLINE=1 ./<the game>` (or `export MPNET_ONLINE=1` in the shell that starts it).
-
-Each game's release card that adds online play ships it this way, off. Turning it on for everybody is amazingalek's
-call once online play is tested; that is a card of its own, which removes the switch. The test knobs under Running it
-(`MPNET_HOST`, `MPNET_JOIN`, ...) need no switch: they are the testers' and the harness's.
+**On for every player, and called experimental.** The start menu's entry and its page say "Online (Experimental)": the
+word comes off when enough people have played it. `MPNET_ONLINE=0` hides it (`netplay::online_menu_on`, asked by
+`mp_netplay_menu::add_option`). On a web page it is the other way round: hidden unless the address has
+`?MPNET_ONLINE=1`, until it has been played between real browsers. The test knobs under Running it (`MPNET_HOST`,
+`MPNET_JOIN`, ...) ask no switch: they are the testers' and the harness's.
 
 `src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
 outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
@@ -585,7 +578,7 @@ ${MP_NETPLAY_SOURCES})`; a game's own list misses the next file added here, and 
 `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl `udp.cpp` and `mailbox.cpp` also
 name their library to the linker, so a program linking another game's netplay objects without that game's CMake still
 links. A program that doesn't register
-shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
+shows no Online, nor does one with `MPNET_ONLINE=0` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.
 
@@ -607,7 +600,7 @@ game. `RoomPage::version` goes up when anything on the page changes (another pla
 only then, and `screen` when it is another page.
 
 - The game shows its Online only when `mp_netplay_menu::game_pages_on()`: where the start menu shows one
-  (`MPNET_ONLINE=1`) and there are room codes. The pages are `mp_netplay_menu::game_pages()`: this game's, with the
+  (above) and there are room codes. The pages are `mp_netplay_menu::game_pages()`: this game's, with the
   room codes, the check and the name the start menu's Online uses, so a player there and one in the game's own menu
   can share a room.
 - A hosted room's code is put on the clipboard, and Join starts with a code found there, so a code from a chat needs no
@@ -696,8 +689,8 @@ difference with repair off restarts both from the turn save, that a guest with a
 that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
 all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
 the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
-a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: no Online
-with `MPNET_ONLINE` unset, `0` or anything but `1`). Engine CI builds and runs both on Linux and Windows (`ctest`).
+a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: on,
+unless `MPNET_ONLINE` is `0`). Engine CI builds and runs both on Linux and Windows (`ctest`).
 `engine_native.cpp`, `menu.cpp` and `room_overlay.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
 build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
 `src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
