@@ -67,6 +67,11 @@
 //   rather than over 4:3's (Mario Party's Face Lift, each player's hand and score over their own face's quarter).
 //   mp_hud_split_member does it for one member of a group whose members are over different pieces (Mario Party 2's
 //   Dungeon Dash, each team's stick prompt).
+// - mp_hud_slide_group where a game has made a sprite group it slides in from past the screen's left or right edge to
+//   rest in the middle, with the x it comes to rest at: in a wider window it is drawn further out, by as far as the
+//   window reaches past 4:3 where it is wholly past 4:3's edge and less the nearer it is to where it rests, so it comes
+//   in at the window's edge and slides evenly to its place. Drawn at the game's own x, the title of Mario Party's
+//   Peach's Birthday Cake, 284 wide, appeared 50 pixels inside a 16:9 window's left edge.
 // - mp_hud_side_span_start and mp_hud_side_span_end around a stretch of a function that draws a HUD box in its own code
 //   (texture and fill rectangles through the display list's pointer), with the side of the window it goes to: while the
 //   scene around it is zoomed out to the window's sides, the box is drawn at that side's edge, as far in from it as it
@@ -396,17 +401,25 @@
 //   put them on its grid of the console's pixels, which 4:3's left edge is off at 16:9: it is drawn where it was, and
 //   cut off at the window's edge, not 4:3's. mp_hud_sprite_reach_float does the same for a game whose sprite's x is a
 //   float (Mario Party 2's SprDisp, whose PutSprite cuts a rectangle off at x 0 too: Game Setup's cards, sliding in
-//   from past the screen's left edge, were cut off at 4:3's). PutSprite cuts a rectangle off at y 0 the same way, and a
-//   sprite drawn in strips (a texture rectangle a few rows each) cut there changes from one game frame to the next: the
-//   strip at the cut shorter each frame, and the ones under it joined (join_strips) at rows that move with it, so RT64
-//   paired none of them across the game frames (matchRectScrolls pairs a rect with one of the same size and texels).
+//   from past the screen's left edge, were cut off at 4:3's). One further left than that is moved right by its width
+//   more (reach_whole), so the game cuts nothing off it anywhere in the window. A strip the game cuts is as wide as
+//   what is left of it, so where a sprite's left edge came past the cut its strips went from cut to whole, their two
+//   edges moving by different amounts, and RT64 paired none of them (matchRectScrolls): the title of Mario Party's
+//   Peach's Birthday Cake, wider than the window reaches past 4:3, stood still for a frame partway through its slide.
+//   In a 4:3 window too, which cuts such a sprite where the game does.
+//   PutSprite cuts a rectangle off at y 0 the same way, and a sprite drawn in strips (a texture rectangle a few rows
+//   each) cut there changes from one game frame to the next: the strip at the cut shorter each frame, and the ones
+//   under it joined (join_strips) at rows that move with it, so RT64 paired none of them across the game frames
+//   (matchRectScrolls pairs a rect with one of the same size and texels).
 //   mp_hud_sprite_lift_float, from the hook after mp_hud_sprite_reach_float, moves such a sprite (drawn as rectangles,
 //   up to the screen's height tall, starting above its top and reaching into it) down by whole pixels till its top is
 //   in the screen (its y, a float at the address given, its centre, put back by mp_hud_sprite_end), and aligns its
 //   rectangles as far back up (gEXSetRectAlign, x as mp_hud_sprite_reach_float aligned it): drawn where it was, whole,
 //   and cut off at the window's top edge by its scissor. Mario Party 2's Mario Land menu slides its wooden sign up past
 //   the screen's top, 15 strips 10 rows each, and the frames between the game's drew it torn into strips, stretched
-//   rows and gaps. mp_hud_sprite_left and mp_hud_sprite_right, from a game's hook where the sprite manager drops a
+//   rows and gaps. mp_hud_sprite_lift, after mp_hud_sprite_reach, does the same for a game whose sprite's y is an s16
+//   (Mario Party's func_80068410): the shooting star over the title of its Eternal Star, falling in from past the
+//   screen's top, moved once a game frame. mp_hud_sprite_left and mp_hud_sprite_right, from a game's hook where the sprite manager drops a
 //   sprite wholly off the screen (its left past 320, its right before 0), say where the window's edges are in the
 //   sprite's x, moved or not, so one in the window's sides is drawn: in an online match the play window's, which every
 //   copy shares, since what the game drops stays in its memory.
@@ -878,6 +891,8 @@ namespace {
     constexpr int TINTS = 4;
     // The most members a group of the sprite manager's table is taken to have, past which its address isn't a group's.
     constexpr uint16_t GROUP_MOST = 256;
+    // How many groups that slide in are kept (mp_hud_slide_group): a title's few.
+    constexpr int SLIDES = 4;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
@@ -889,6 +904,8 @@ namespace {
     // while the rest slide. Mini-Game Land's tree room turns its trees up to 45 pixels a game frame, and an apple is 24
     // wide.
     constexpr int32_t REACH_SPARE = 64;
+    // The last whole pixel a texture rectangle's x (10.2) holds.
+    constexpr int32_t RECT_MOST = 1023;
     // How many sprites mp_hud_sprite_unpair_moved marked keep reaching once back inside 4:3 (sprite_reach_kept), until
     // the sprite manager starts again: each adds up to 18 commands to the game's display list in every game frame it is
     // drawn, and a game's own list has room for a few hundred more, not one per sprite of a scene.
@@ -1018,6 +1035,14 @@ namespace {
     Split splits[SIDES];
     int32_t split_members = 0;
     int splits_next = 0;
+    // The groups that slide in from past the screen's edge (mp_hud_slide_group), 0 for none, with the x they rest at.
+    struct Slide {
+        gpr group;
+        float rest;
+    };
+    Slide slides[SLIDES];
+    int32_t slide_members = 0;
+    int slides_next = 0;
     // A bar across the screen (mp_hud_bar): its pieces' groups, 0 for none, and their pictures' data, and the rows of the
     // screen over it, from bar_top up to bar_bottom.
     struct BarPiece {
@@ -1038,19 +1063,23 @@ namespace {
     // float x (put back as it was, not less as far, which a float's rounding could leave a little off).
     bool sprite_reaching = false;
     int32_t sprite_reach = 0;
+    // How much further right than the game puts it the sprite being drawn is drawn, in quarter pixels (left less than 0):
+    // a sliding group's (mp_hud_slide_group), else 0.
+    int32_t sprite_out = 0;
     gpr sprite_moved = 0;
     bool sprite_moved_float = false;
     uint32_t sprite_moved_word = 0;
     // A sprite in the 4:3 middle (not a message's letter) whose reach waits on its x, from mp_hud_sprite_reach, and how
-    // wide it is: it reaches only if it reaches past 4:3's edges. A sprite reaching adds up to 16 commands to the game's
-    // display list, which the game sizes for its own (Mario Party's boards 4,096 commands, 32 KB): every sprite in the
-    // middle reaching ran it past its end into the game's heap, which crashed the game as a board's minigame roulette
-    // came up in a window wider than 4:3.
+    // wide the sprite being drawn is, 0 for not said: it reaches only if it reaches past 4:3's edges. A sprite reaching
+    // adds up to 16 commands to the game's display list, which the game sizes for its own (Mario Party's boards 4,096
+    // commands, 32 KB): every sprite in the middle reaching ran it past its end into the game's heap, which crashed the
+    // game as a board's minigame roulette came up in a window wider than 4:3.
     bool sprite_reach_pending = false;
     float sprite_reach_width = 0.0f;
-    // A sprite mp_hud_sprite_lift_float moved down so the game draws it whole: where its y is (0 for none), and the
-    // word there before.
+    // A sprite mp_hud_sprite_lift or mp_hud_sprite_lift_float moved down so the game draws it whole: where its y is (0
+    // for none), whether that is a float rather than an s16, and what was there before.
     gpr sprite_lifted = 0;
+    bool sprite_lifted_float = false;
     uint32_t sprite_lifted_word = 0;
     // The sprites (by address) that reached past 4:3's edges the last time they were drawn: one reaches once more after
     // it is back inside, since RT64 draws the frames between two game frames under the later one's scissor, and a
@@ -1297,7 +1326,8 @@ namespace {
 
     // What outlives a frame: the scene's settings, and what the game told of its groups and sprites.
     mp_rewind::Keep keep(
-        panels, sides, side_members, sides_next, splits, split_members, splits_next, bar, bar_top, bar_bottom, bar_float,
+        panels, sides, side_members, sides_next, splits, split_members, splits_next, slides, slide_members, slides_next,
+        bar, bar_top, bar_bottom, bar_float,
         messages, message_members, messages_next, windows, windows_next, hand_read, picture_tint,
         sprite_drawn_past, sprite_reach_kept, nudges, lowered, zooms,
         picture_widest, picture_4x3, picture_sides, front_pictures, panels_kept,
@@ -1751,6 +1781,27 @@ namespace {
         return std::min(std::max(reach, 0), REACH_MOST);
     }
 
+    // How much further right than x, its middle, the sprite being drawn is drawn, in quarter pixels: 0 but for one of a
+    // sliding group (mp_hud_slide_group), width wide on the screen, not at rest.
+    int32_t slide_out(uint8_t* rdram, gpr sprite, float x, float width) {
+        for (const Slide& known : slides) {
+            if ((known.group == 0) || !has_member(rdram, known.group, slide_members, sprite)) {
+                continue;
+            }
+            // How far it has to go, as a share of the way from wholly past the edge it comes from.
+            const float left = x - known.rest;
+            const float way = ((left < 0.0f) ? known.rest : (SCREEN_W - known.rest)) + width / 2.0f;
+            return (way > 0.0f) ? (int32_t)std::lround(left / way * (float)reach_past_4x3() * 4.0f) : 0;
+        }
+        return 0;
+    }
+
+    // How far right of the x they are drawn at the rectangles of a sprite moved right by sprite_reach are to be, in
+    // quarter pixels: as far back left, and out by sprite_out.
+    int32_t reach_back() {
+        return -sprite_reach * 4 + sprite_out;
+    }
+
     // As reach_past_4x3, by the aspect the game plays by (mp_display_list::play_aspect) rather than the window's: what
     // a sprite past 4:3 is kept or dropped by stays in the game's memory (mp_hud_sprite_left).
     int32_t play_reach_past_4x3() {
@@ -1985,6 +2036,33 @@ extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, 
     slot->middle = (float)middle;
 }
 
+// mp_hud_slide_group(group, members, rest): the group at group, its members' addresses at members bytes into it, slides
+// in from past the screen's left or right edge to rest with its middle at x rest: see the header. Until the group is
+// killed; called again for a group, it takes the new rest.
+extern "C" void mp_hud_slide_group(uint8_t* rdram, gpr group, int32_t members, int32_t rest) {
+    slide_members = members;
+    if (group == 0) {
+        return;
+    }
+    Slide* slot = nullptr;
+    for (Slide& known : slides) {
+        if (known.group == group) {
+            slot = &known;
+        }
+    }
+    for (Slide& known : slides) {
+        if ((slot == nullptr) && (known.group == 0)) {
+            slot = &known;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &slides[slides_next];
+        slides_next = (slides_next + 1) % SLIDES;
+    }
+    slot->group = group;
+    slot->rest = (float)rest;
+}
+
 // mp_hud_bar(ids, count, basic, groups, members, top, bottom): count of the game's basic sprites, their indexes at ids
 // (as mp_hud_side_sprites reads them), are the pieces of a bar across the screen, whose sprites are over it from row top
 // of the screen up to bottom. Every sprite drawn from one of the pieces' pictures (the bar's other tiles, the same
@@ -2065,6 +2143,11 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             known.group = 0;
         }
     }
+    for (Slide& known : slides) {
+        if (known.group == group) {
+            known.group = 0;
+        }
+    }
     for (BarPiece& piece : bar) {
         if (piece.group == group) {
             piece.group = 0;
@@ -2090,6 +2173,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(messages, 0, sizeof(messages));
     std::memset(sides, 0, sizeof(sides));
     std::memset(splits, 0, sizeof(splits));
+    std::memset(slides, 0, sizeof(slides));
     std::memset(bar, 0, sizeof(bar));
     for (Window& window : windows) {
         window = Window();
@@ -2204,8 +2288,9 @@ namespace {
     gpr strips_key = 0;
 
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
-    // picture), how they lay (strip_layout), whether its tiles are turned (unpair_tile), and whether it was an
-    // overlapped picture growing or shrinking (each strip a line under the next, with no joins).
+    // picture), how they lay (strip_layout; starts and ends, by each strip's first texel alone and by its last), whether
+    // its tiles are turned (unpair_tile), whether it was an overlapped picture growing or shrinking (each strip a line
+    // under the next, with no joins), and whether a strip was at the screen's left or top edge.
     // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
     // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
     // where that corner is and its edges (quarter pixels).
@@ -2221,6 +2306,8 @@ namespace {
         uint64_t placed, layout;
         bool grown = false;
         std::vector<Laid> lying;
+        uint64_t starts = 0, ends = 0;
+        bool at_edge = false;
     };
 
     // By the sprite's address.
@@ -2628,8 +2715,10 @@ namespace {
     // another texel each game frame while it still meets the next strip at the same one. Mario Party 3's Ridiculous
     // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
     // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
-    // (n64hub/mario-party-3-recomp#467).
-    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+    // (n64hub/mario-party-3-recomp#467). With starts or ends every strip counts the texel at that corner, wherever it is.
+    enum class Counted { by_edge, starts, ends };
+    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins,
+                          Counted counted = Counted::by_edge) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
@@ -2637,8 +2726,10 @@ namespace {
             }
             const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            int32_t s = (strip.xl == 0) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
-            int32_t t = (strip.yl == 0) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
+            bool far_s = (counted == Counted::ends) || ((counted == Counted::by_edge) && (strip.xl == 0));
+            bool far_t = (counted == Counted::ends) || ((counted == Counted::by_edge) && (strip.yl == 0));
+            int32_t s = far_s ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
+            int32_t t = far_t ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
             for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
             }
@@ -2757,8 +2848,14 @@ namespace {
     // lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
     // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
-    // strip_layout's). Nor is one kept, whose joins join_strips found to lie as the last time and draws over its strips
-    // laid whole (layout and joins say how they lie without them, for the next time): see the header.
+    // strip_layout's). Nor is one at the screen's left or top edge in one game frame and not in the other whose every
+    // strip starts, or ends, at the texel it did (starts and ends): strip_layout counts those there by another corner
+    // than elsewhere, so it lay otherwise by that alone. Mario Party's Eternal Star drops a star onto its title from
+    // over the screen, 64 pixels a game frame, Donkey Kong's Jungle Adventure's title grows to wider than a 4:3 window,
+    // whose left edge uncut_left draws it past, and Peach's Birthday Cake's slides in from that edge: each was held in
+    // the frames between where it left or reached the edge (n64hub/mario-party-trinity-recomp#876). Nor is one kept,
+    // whose joins join_strips found to lie as the last time and draws over its strips laid whole (layout and joins say
+    // how they lie without them, for the next time): see the header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
                          uint64_t layout = 0, bool turned = false, bool overlapped = false,
@@ -2770,9 +2867,14 @@ namespace {
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
         std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
+        uint64_t starts = (joins != nullptr) ? strip_layout(strips, *joins, Counted::starts) : 0;
+        uint64_t ends = (joins != nullptr) ? strip_layout(strips, *joins, Counted::ends) : 0;
+        bool at_edge = std::any_of(strips.begin(), strips.end(), [](const Strip& strip) {
+            return (strip.xh > strip.xl) && (strip.yh > strip.yl) && ((strip.xl <= 0) || (strip.yl <= 0));
+        });
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, false, place, layout, false, now};
+            scaled[key] = {dsdx, dtdy, false, place, layout, false, now, starts, ends, at_edge};
             return;
         }
         Scaled& last = found->second;
@@ -2785,11 +2887,13 @@ namespace {
         } else if (rescaled && (!laid || (overlapped && last.grown))) {
             otherwise = false;
         } else {
-            otherwise = !kept && (last.layout != layout) &&
+            bool alike = (joins != nullptr) && (at_edge != last.at_edge) &&
+                         ((last.starts == starts) || (last.ends == ends));
+            otherwise = !kept && (last.layout != layout) && !alike &&
                         (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
         last = {dsdx, dtdy, last.turned != (otherwise && !turned), place, layout,
-                laid && overlapped && rescaled, std::move(now)};
+                laid && overlapped && rescaled, std::move(now), starts, ends, at_edge};
         if (!last.turned) {
             return;
         }
@@ -3613,8 +3717,8 @@ namespace {
         // icon's box leap back ~120 pixels the frame it stopped reaching, take a new pairing and be paired by RT64 with
         // a look-alike icon of its sign for that frame's first picture.
         if (sprite_reaching && (sprite_moved != 0)) {
-            box[0] -= sprite_reach * 4;
-            box[2] -= sprite_reach * 4;
+            box[0] += reach_back();
+            box[2] += reach_back();
         }
         // The box, not each rectangle: a picture drawn in strips is cut into another number of them as it grows or
         // shrinks, and is the same sprite moved as little.
@@ -4170,9 +4274,11 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
         }
     }
     sprite_reach_pending = false;
+    sprite_out = 0;
     // A picture as wide as the screen: never a panel's, which is a third of it.
     float width = sprite_width;
     sprite_width = 0.0f;
+    sprite_reach_width = width;
     // Drawn larger than its picture (mp_hud_sprite_scale): never a picture behind the scene by its width alone, unless
     // its picture is as wide as the screen before it is scaled (a picture of the whole screen zoomed in). A 4:3 picture
     // keeps one to 4:3 all the same, and one that rounds out to the screen's width: RT64 would stretch it.
@@ -4269,7 +4375,6 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
             reach_start(rdram, gfx);
         } else if (!at) {
             sprite_reach_pending = true;
-            sprite_reach_width = width;
         }
         return;
     }
@@ -4422,7 +4527,6 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
                 }
             } else {
                 sprite_reach_pending = true;
-                sprite_reach_width = width;
             }
         }
         return;
@@ -4502,21 +4606,25 @@ extern "C" float mp_hud_sprite_shift(uint8_t* rdram) {
     return sprite_aligned ? sprite_shift : 0.0f;
 }
 
-// Whether mp_hud_sprite_reach moves the sprite being drawn: one reaching past 4:3, drawn as texture rectangles not in a
-// box (whose rectangles don't follow its x).
+// Whether mp_hud_sprite_reach may move the sprite being drawn: one reaching past 4:3, drawn as texture rectangles not in
+// a box (whose rectangles don't follow its x).
 static bool reach_moves(int32_t rects) {
-    return sprite_reaching && (sprite_reach != 0) && (rects != 0) && !sprite_boxed;
+    return sprite_reaching && (rects != 0) && !sprite_boxed;
 }
 
 // A sprite whose reach waited on its x (x, in the screen's pixels): it reaches if it reaches past 4:3's edges, or isn't
 // drawn as rectangles (turned or flipped: wider than its width, maybe), or it did the last time it was drawn
-// (sprite_drawn_past), or it is marked and ever did (sprite_reach_kept). Whether the sprite being drawn reaches.
+// (sprite_drawn_past), or it is marked and ever did (sprite_reach_kept), or it is drawn out from its x (slide_out).
+// Whether the sprite being drawn reaches.
 static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
     if (!sprite_reach_pending) {
         return sprite_reaching;
     }
     sprite_reach_pending = false;
-    bool past = (rects == 0) || reaches_past_4x3(x, sprite_reach_width);
+    if (rects != 0) {
+        sprite_out = slide_out(rdram, sprite_drawn, x, sprite_reach_width);
+    }
+    bool past = (rects == 0) || reaches_past_4x3(x, sprite_reach_width) || (sprite_out != 0);
     bool was_past = false;
     bool kept = false;
     if (sprite_drawn != 0) {
@@ -4534,6 +4642,20 @@ static bool reach_resolve(uint8_t* rdram, gpr gfx, float x, int32_t rects) {
     }
     reach_start(rdram, gfx);
     return true;
+}
+
+// A sprite at x about to be moved right by sprite_reach, too far left for that to bring all of it right of the game's
+// cut at x 0: moved by its width more, so all of it is whenever any of it is in the window, whether its x is its left
+// edge or its middle. The same for every x, so it changes once as the sprite comes in, and never past what a
+// rectangle's x holds. In a 4:3 window, where sprite_reach is 0, that is all it is moved by, and one the game doesn't
+// cut on the left isn't moved. A panel's is moved with its panel, no further.
+static void reach_whole(float x) {
+    if (sprite_aligned || !(sprite_reach_width > 0.0f) || (x - sprite_reach_width >= -(float)sprite_reach)) {
+        return;
+    }
+    const int32_t whole = sprite_reach + (int32_t)std::ceil(sprite_reach_width);
+    const int32_t most = RECT_MOST - (int32_t)std::ceil(x + sprite_reach_width);
+    sprite_reach = std::max(sprite_reach, std::min(whole, most));
 }
 
 // The rectangles of a sprite moved right by sprite_reach, drawn as far back left.
@@ -4554,7 +4676,7 @@ static void reach_align(uint8_t* rdram, gpr gfx) {
     // console's pixels from the window's left edge, which 4:3's left edge is off at 16:9 (a third of a pixel at 720p):
     // aligned to the centre, Cake Factory's wall, four sprites side by side, had its outer ones drawn a pixel left of
     // the middle ones, a black line where the first met the second.
-    int32_t offset = -sprite_reach * 4;
+    int32_t offset = reach_back();
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, offset, 0, offset, 0);
@@ -4643,6 +4765,10 @@ extern "C" void mp_hud_sprite_reach(uint8_t* rdram, gpr gfx, gpr x, int32_t rect
     if (!reach_resolve(rdram, gfx, (float)(int16_t)MEM_H(0, x), rects) || !reach_moves(rects)) {
         return;
     }
+    reach_whole((float)(int16_t)MEM_H(0, x));
+    if (sprite_reach == 0) {
+        return;
+    }
     MEM_H(0, x) = (int16_t)(MEM_H(0, x) + sprite_reach);
     sprite_moved = x;
     sprite_moved_float = false;
@@ -4666,6 +4792,10 @@ extern "C" void mp_hud_sprite_reach_float(uint8_t* rdram, gpr gfx, gpr x, int32_
     y.u = (uint32_t)MEM_W(FLOAT_SPRITE_Y - FLOAT_SPRITE_X, x);
     turned_start(rdram, gfx, value.f, y.f, rects);
     if (!reach_resolve(rdram, gfx, value.f, rects) || !reach_moves(rects)) {
+        return;
+    }
+    reach_whole(value.f);
+    if (sprite_reach == 0) {
         return;
     }
     sprite_moved_word = value.u;
@@ -4701,45 +4831,70 @@ extern "C" void mp_hud_sprite_zoom_fields(uint8_t* rdram, gpr at, gpr scale, int
     sprite_fields_scale = scale;
 }
 
-// mp_hud_sprite_lift_float(gfx, y, height, rects): the sprite mp_hud_sprite_start began has its y, its centre, as a
-// float at y, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header. After
-// mp_hud_sprite_reach_float, whose x it keeps.
-extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float height, int32_t rects) {
+// How far down, in whole pixels, the sprite mp_hud_sprite_start began is to be moved for its top to be in the screen: its
+// top at top, height tall, drawn as texture rectangles (rects, not 0) or not. 0 for one not to be moved (see the
+// header). By whole pixels, so it lands as far between them as it was.
+static int32_t lift_of(float top, float height, int32_t rects) {
     if ((sprite_zoom > 0.0f) || (rects == 0) || sprite_boxed || sprite_picture || sprite_aligned || sprite_bar ||
         sprite_clipped || sprite_turned || !(height > 0.0f) || (height > (float)SCREEN_H)) {
-        return;
+        return 0;
     }
-    union {
-        uint32_t u;
-        float f;
-    } value;
-    value.u = (uint32_t)MEM_W(0, y);
-    float top = value.f - height * 0.5f;
-    if (!(top < 0.0f) || !((top + height) > 0.0f)) {
-        return;
-    }
-    // Down by whole pixels, so it lands as far between them as it was.
-    int32_t lift = (int32_t)std::ceil(-top);
-    sprite_lifted = y;
-    sprite_lifted_word = value.u;
-    value.f += (float)lift;
-    MEM_W(0, y) = (int32_t)value.u;
-    // Its rectangles drawn as far back up, and as far back left as mp_hud_sprite_reach_float moved them right.
-    bool moved = sprite_reaching && (sprite_moved != 0);
-    int32_t offset = moved ? -sprite_reach * 4 : 0;
+    return ((top < 0.0f) && ((top + height) > 0.0f)) ? (int32_t)std::ceil(-top) : 0;
+}
+
+// The rectangles of a sprite moved down by lift drawn as far back up, and as far back left as mp_hud_sprite_reach moved
+// them right.
+static void lift_align(uint8_t* rdram, gpr gfx, int32_t lift) {
+    const bool moved = sprite_reaching && (sprite_moved != 0);
+    const int32_t offset = moved ? reach_back() : 0;
     GfxCommand commands[3];
     gEXEnable(&commands[0]);
     gEXSetRectAlign(&commands[1], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, offset, -lift * 4, offset, -lift * 4);
     open_emit(rdram, gfx, commands, 3);
 }
 
-// The y of a sprite mp_hud_sprite_lift_float moved put back, and its rectangles' alignment, but for a reaching sprite's,
-// whose end puts that back after.
+// mp_hud_sprite_lift(gfx, y, above, height, rects): the sprite mp_hud_sprite_start began has its y as an s16 at y, its
+// top above that by above, is height tall, and is drawn as texture rectangles (rects, not 0) or not: see the header.
+// After mp_hud_sprite_reach, whose x it keeps.
+extern "C" void mp_hud_sprite_lift(uint8_t* rdram, gpr gfx, gpr y, float above, float height, int32_t rects) {
+    const int16_t value = (int16_t)MEM_H(0, y);
+    const int32_t lift = lift_of((float)value - above, height, rects);
+    if (lift == 0) {
+        return;
+    }
+    sprite_lifted = y;
+    sprite_lifted_float = false;
+    sprite_lifted_word = (uint16_t)value;
+    MEM_H(0, y) = (int16_t)(value + lift);
+    lift_align(rdram, gfx, lift);
+}
+
+// mp_hud_sprite_lift_float(gfx, y, height, rects): mp_hud_sprite_lift for a game whose sprite has its y, its centre, as
+// a float at y.
+extern "C" void mp_hud_sprite_lift_float(uint8_t* rdram, gpr gfx, gpr y, float height, int32_t rects) {
+    const uint32_t word = (uint32_t)MEM_W(0, y);
+    const int32_t lift = lift_of(word_float(word) - height * 0.5f, height, rects);
+    if (lift == 0) {
+        return;
+    }
+    sprite_lifted = y;
+    sprite_lifted_float = true;
+    sprite_lifted_word = word;
+    MEM_W(0, y) = (int32_t)float_word(word_float(word) + (float)lift);
+    lift_align(rdram, gfx, lift);
+}
+
+// The y of a sprite mp_hud_sprite_lift or mp_hud_sprite_lift_float moved put back, and its rectangles' alignment, but
+// for a reaching sprite's, whose end puts that back after.
 static void lift_end(uint8_t* rdram, gpr gfx) {
     if (sprite_lifted == 0) {
         return;
     }
-    MEM_W(0, sprite_lifted) = (int32_t)sprite_lifted_word;
+    if (sprite_lifted_float) {
+        MEM_W(0, sprite_lifted) = (int32_t)sprite_lifted_word;
+    } else {
+        MEM_H(0, sprite_lifted) = (int16_t)sprite_lifted_word;
+    }
     sprite_lifted = 0;
     if (sprite_reaching && (sprite_moved != 0)) {
         return;
