@@ -4,7 +4,7 @@ pads, and leaves the copy's recording, timing log and pictures in a folder. two_
 and compares what they leave. np_test.py is the test for one machine; this one is for a real network between two.
 
   python -I pc_seat.py host|join --game <release folder> --exe <program> --rom <ROM> --game-id <id> --out <dir>
-      [--seconds 300] [--pads random:1 | script:<file>] [--window 1280x720] [--graphics <json>] [--name Player]
+      [--seconds 300] [--pads random:1 | script:<file>] [--window 1280x720] [--config <folder>] [--name Player]
       [--env NAME=VALUE]... [--menu <keys>] [--players 2]
 
 The two talk through files in --out: a host writes the room's code to code.txt; a guest waits for join.txt, which
@@ -256,7 +256,8 @@ def main():
     ap.add_argument('--players', type=int, default=2)
     ap.add_argument('--pads', default='')
     ap.add_argument('--window', default='1280x720')
-    ap.add_argument('--graphics', default='')
+    ap.add_argument('--config', default='', help='a folder of settings (general.json, graphics.json, sound.json, ...)')
+    ap.add_argument('--more-rom', action='append', default=[], help='<file>=<name in the game\'s folder>')
     ap.add_argument('--name', default='')
     ap.add_argument('--menu', default='down,enter', help='keys from the start menu to Online')
     ap.add_argument('--env', action='append', default=[])
@@ -275,11 +276,14 @@ def main():
     shutil.copytree(o.game, copy)
     open(os.path.join(copy, 'portable.txt'), 'w').close()
     shutil.copy(o.rom, os.path.join(copy, o.game_id + '.z64'))
-    if o.graphics:
-        shutil.copy(o.graphics, os.path.join(copy, 'graphics.json'))
+    for m in o.more_rom:
+        shutil.copy(m.rsplit('=', 1)[0], os.path.join(copy, m.rsplit('=', 1)[1]))
+    if o.config:
+        for name in os.listdir(o.config):
+            shutil.copy(os.path.join(o.config, name), os.path.join(copy, name))
     with open(os.path.join(copy, 'online.txt'), 'w') as fh:
         fh.write('name=%s\nport=7100\naddress=\n' % (o.name or o.role))
-    env = dict(os.environ, MPNET_ONLINE='1', MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'))
+    env = dict(os.environ, MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'))
     if o.pads.startswith('script:'):
         shutil.copy(o.pads[7:], os.path.join(copy, 'pads.txt'))
         o.pads = 'script:pads.txt'  # beside the program: the same name on Windows and under Wine

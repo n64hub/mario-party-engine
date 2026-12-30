@@ -6,9 +6,12 @@ under Wine), then what the two recorded compared frame by frame, and the lag eac
       --ssh <host> --remote <folder there> --out <folder here>
       [--host local|remote] [--seconds 300] [--pads-host random:1] [--pads-join random:2]
       [--local-window 1280x720] [--remote-window 1280x720] [--env NAME=VALUE]... [--image <image>]
+      [--local-config <folder>] [--remote-config <folder>] [--more-rom <file here>=<file there>=<name>]...
       [--local-run "<command that runs the rest>"] [--remote-run "<the same, with {docker} in it>"] [--check]
 
-Each side can be started through a queue's command (--local-run, --remote-run): the match waits for both. --check
+Each side can be started through a queue's command (--local-run, --remote-run): the match waits for both. Two players
+rarely have the same settings: each side's general.json, graphics.json and sound.json come from its --config folder,
+whatever it leaves out being the game's default. --more-rom: a program that needs more games than one. --check
 only compares what a run left in --out. The report is <out>/report.json.
 """
 import argparse
@@ -93,7 +96,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
     ap.add_argument('--check', action='store_true')
-    for a in ('--game-zip', '--rom', '--remote-rom', '--game-id', '--ssh', '--remote', '--graphics', '--menu'):
+    for a in ('--game-zip', '--rom', '--remote-rom', '--game-id', '--ssh', '--remote', '--menu', '--local-config', '--remote-config'):
         ap.add_argument(a, default='')
     ap.add_argument('--host', choices=('local', 'remote'), default='local')
     ap.add_argument('--seconds', type=float, default=300)
@@ -102,6 +105,7 @@ def main():
     ap.add_argument('--local-window', default='1280x720')
     ap.add_argument('--remote-window', default='1280x720')
     ap.add_argument('--env', action='append', default=[])
+    ap.add_argument('--more-rom', action='append', default=[], help='<file here>=<file there>=<name in the game\'s folder>')
     ap.add_argument('--image', default='')
     ap.add_argument('--docker-args', default='--gpus all --cpus 6 --memory 6g --shm-size 1g')
     ap.add_argument('--local-run', default='')
@@ -134,8 +138,8 @@ def main():
     if 'ok' not in r.stdout:
         sys.exit('the remote side has no game: %s' % r.stderr)
     scp(os.path.join(HERE, 'pc_seat.py'), os.path.join(HERE, 'pc_seat.sh'), '%s:%s/tools/' % (o.ssh, o.remote))
-    if o.graphics:
-        scp(o.graphics, '%s:%s/graphics.json' % (o.ssh, far))
+    if o.remote_config:
+        scp(o.remote_config, '%s:%s/config' % (o.ssh, far))
 
     far_pads = o.pads_host if o.host == 'remote' else o.pads_join
     if far_pads.startswith('script:'):
@@ -156,13 +160,19 @@ def main():
 
     here = [sys.executable, '-I', os.path.join(HERE, 'pc_seat.py')] + seat('local') + [
         '--game', os.path.join(out, 'game', top), '--rom', os.path.abspath(o.rom), '--out', os.path.join(out, 'local')]
-    if o.graphics:
-        here += ['--graphics', os.path.abspath(o.graphics)]
+    if o.local_config:
+        here += ['--config', os.path.abspath(o.local_config)]
+    more = [m.split('=') for m in o.more_rom]
+    for file, _, n in more:
+        here += ['--more-rom', '%s=%s' % (os.path.abspath(file), n)]
     there = ['docker', 'run'] + shlex.split(o.docker_args) + [
-        '-v', '%s:/work' % o.remote, '-v', '%s:/rom.z64:ro' % o.remote_rom, o.image, 'bash', '/work/tools/pc_seat.sh'
-    ] + seat('remote') + ['--game', '/work/games/' + top, '--rom', '/rom.z64', '--out', '/work/runs/%s/remote' % name]
-    if o.graphics:
-        there += ['--graphics', '/work/runs/%s/graphics.json' % name]
+        '-v', '%s:/work' % o.remote, '-v', '%s:/rom.z64:ro' % o.remote_rom] + [
+        a for i, (_, file, _n) in enumerate(more) for a in ('-v', '%s:/rom%d.z64:ro' % (file, i))] + [
+        o.image, 'bash', '/work/tools/pc_seat.sh'] + seat('remote') + ['--game', '/work/games/' + top, '--rom', '/rom.z64', '--out', '/work/runs/%s/remote' % name]
+    for i, (_, _file, n) in enumerate(more):
+        there += ['--more-rom', '/rom%d.z64=%s' % (i, n)]
+    if o.remote_config:
+        there += ['--config', '/work/runs/%s/config' % name]
     docker = shlex.join(there)
     local_cmd = (shlex.split(o.local_run) + here) if o.local_run else here
     remote_cmd = ([a.replace('{docker}', docker) for a in shlex.split(o.remote_run)] if o.remote_run

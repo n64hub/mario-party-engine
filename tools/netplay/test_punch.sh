@@ -38,8 +38,9 @@ trap cleanup EXIT
 $CXX -std=c++17 -O1 -Wall -Wextra -Werror -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp \
     src/netplay/punch.cpp tools/netplay/punch_cli.cpp -o "$work/punch_cli"
 "$work/punch_cli" selftest
-# The netplay core as CMake builds it (src/netplay/CMakeLists.txt) and the emulated player, for the room code cases.
-$CXX -std=c++20 -O1 -Wall -Wextra -Isrc/netplay src/netplay/{digest,game_set,lobby,mailbox,pads,punch,room_code,session,sha256,stun,udp}.cpp \
+# The netplay core as CMake builds it (src/netplay/sources.cmake, its core list) and the emulated player, for the room code cases.
+core=$(sed -n '/MP_NETPLAY_CORE_SOURCES$/,/^)/s|^ *\([a-z_0-9]*\.cpp\)$|src/netplay/\1|p' src/netplay/sources.cmake)
+$CXX -std=c++20 -O1 -Wall -Wextra -Isrc/netplay $core \
     src/netplay/test/emu_player.cpp -o "$work/netplay_emu" -pthread -ldl
 
 # /proc/sys is read-only in a container; each namespace's ip_forward lives under it.
@@ -198,7 +199,7 @@ expect roomcode guest1.out '"mismatches": 0,'
 expect roomcode guest2.out '"played": 300,'
 expect roomcode guest2.out '"mismatches": 0,'
 # No latency on the emulated internet: a ping of 100 ms or more is the room's start holding up the match's first pings.
-expect roomcode guest1.out '"ping_ms": [0-9][0-9]\?}'
+expect roomcode guest1.out '"ping_ms": [0-9][0-9]\?,'
 expect roomcode guest1.log "joining 203.0.113.20:"
 expect roomcode guest2.log "joining 203.0.113.20:"
 
