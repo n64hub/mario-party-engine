@@ -2288,8 +2288,9 @@ namespace {
     gpr strips_key = 0;
 
     // A sprite drawn in strips, as unpair_rescaled last saw it: its first strip's steps, where its strips were (for a
-    // picture), how they lay (strip_layout), whether its tiles are turned (unpair_tile), and whether it was an
-    // overlapped picture growing or shrinking (each strip a line under the next, with no joins).
+    // picture), how they lay (strip_layout, and by each strip's first texel alone), whether its tiles are turned
+    // (unpair_tile), and whether it was an overlapped picture growing or shrinking (each strip a line under the next,
+    // with no joins).
     // A strip as scrolled() compares it: the picture it is drawn from (its SetTImg's address), its tile, the texel at
     // its corner (or at its far edge on a side strip_layout says the game cut it at), whether a join goes under it,
     // where that corner is and its edges (quarter pixels).
@@ -2305,6 +2306,7 @@ namespace {
         uint64_t placed, layout;
         bool grown = false;
         std::vector<Laid> lying;
+        uint64_t starts = 0;
     };
 
     // By the sprite's address.
@@ -2712,8 +2714,8 @@ namespace {
     // another texel each game frame while it still meets the next strip at the same one. Mario Party 3's Ridiculous
     // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
     // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
-    // (n64hub/mario-party-3-recomp#467).
-    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins) {
+    // (n64hub/mario-party-3-recomp#467). With cut false every strip counts its first texel, wherever it is.
+    uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins, bool cut = true) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
@@ -2721,8 +2723,8 @@ namespace {
             }
             const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            int32_t s = (strip.xl == 0) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
-            int32_t t = (strip.yl == 0) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
+            int32_t s = (cut && (strip.xl == 0)) ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
+            int32_t t = (cut && (strip.yl == 0)) ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
             for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
                 hash = (hash ^ (uint32_t)v) * 1099511628211ull;
             }
@@ -2841,8 +2843,14 @@ namespace {
     // lie: it keeps the way it was, as turning it again would turn those tiles back.
     // A laid one join_strips overlaps (drawn opaque, each strip going on under the next) is never unpaired by how its
     // strips lie: see the header. Nor is one at the same scale whose strips only scrolled (scrolled(), from its joins,
-    // strip_layout's). Nor is one kept, whose joins join_strips found to lie as the last time and draws over its strips
-    // laid whole (layout and joins say how they lie without them, for the next time): see the header.
+    // strip_layout's). Nor is one whose every strip starts at the texel it did (starts, strip_layout's without the
+    // cut): one that touches the screen's left or top edge uncut in one game frame and not in the next lies otherwise by
+    // the texel its strips there end at alone. Mario Party's Eternal Star drops a title's star from the top of the
+    // screen, 64 pixels a game frame, and Donkey Kong's Jungle Adventure's grows to wider than a 4:3 window, whose left
+    // edge uncut_left draws it past: each was held in the frames between where it left or reached the edge
+    // (n64hub/mario-party-trinity-recomp#876). Nor is one kept, whose joins join_strips found to lie as the last time
+    // and draws over its strips laid whole (layout and joins say how they lie without them, for the next time): see the
+    // header.
     void unpair_rescaled(uint8_t* rdram, gpr key, gpr start, std::vector<Command>& commands,
                          const std::vector<Strip>& strips, bool placed = false, bool laid = false,
                          uint64_t layout = 0, bool turned = false, bool overlapped = false,
@@ -2854,9 +2862,10 @@ namespace {
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
         std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
+        uint64_t starts = (joins != nullptr) ? strip_layout(strips, *joins, false) : 0;
         auto found = scaled.find(key);
         if (found == scaled.end()) {
-            scaled[key] = {dsdx, dtdy, false, place, layout, false, now};
+            scaled[key] = {dsdx, dtdy, false, place, layout, false, now, starts};
             return;
         }
         Scaled& last = found->second;
@@ -2869,11 +2878,11 @@ namespace {
         } else if (rescaled && (!laid || (overlapped && last.grown))) {
             otherwise = false;
         } else {
-            otherwise = !kept && (last.layout != layout) &&
+            otherwise = !kept && (last.layout != layout) && ((joins == nullptr) || (last.starts != starts)) &&
                         (rescaled || (joins == nullptr) || !scrolled(last.lying, now));
         }
         last = {dsdx, dtdy, last.turned != (otherwise && !turned), place, layout,
-                laid && overlapped && rescaled, std::move(now)};
+                laid && overlapped && rescaled, std::move(now), starts};
         if (!last.turned) {
             return;
         }
