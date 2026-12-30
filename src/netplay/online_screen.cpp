@@ -153,8 +153,7 @@ OnlineScreen::OnlineScreen(ResourceId rid, Element* parent, netplay::RoomPages& 
     top->set_pointer_events(PointerEvents::Auto);
     top->set_background_color(Color{8, 16, 44, 236});
     top->display_hide();
-    stage = box(this);
-    stage->set_pointer_events(PointerEvents::Auto);
+    stage = box(this);  // over the tabs' bar, which the mouse reaches through it: its own spots take it
     stage->set_top(0);
     stage->set_width(STAGE_W);
     stage->set_height(STAGE_H);
@@ -296,7 +295,7 @@ void OnlineScreen::rebuild() {
     const bool home = p.kind == PageKind::Home;
     const Rect on_panel = home ? HOME : Rect{0, PANEL_Y, STAGE_W, PANEL_H};
     panel(stage, on_panel);
-    heading(stage, centred(HEADING_W), home ? 55.0f : 46.0f, 1);
+    heading(stage, centred(HEADING_W), home ? 69.0f : 46.0f, 1);
 
     if (!home && p.kind != PageKind::Room) {
         title = centred_words(stage, p.title, 42, 220);
@@ -410,7 +409,7 @@ Spot* OnlineScreen::typed_in(int id, Rect r, const std::string& empty, float siz
 }
 
 void OnlineScreen::build_home() {
-    plank(stage, {centred(880), 168, 880, 37},
+    plank(stage, {centred(880), 178, 880, 37},
           "Play with friends over network  \u2022  Host or join a room  \u2022  Host checks mod consistency", 19);
 
     constexpr float W = 214;

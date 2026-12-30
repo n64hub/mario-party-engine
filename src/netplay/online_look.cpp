@@ -196,6 +196,7 @@ Spot::Spot(ResourceId rid, Element* parent, Rect r, float radius, const Paint& p
     set_align_items(AlignItems::Center);
     set_justify_content(JustifyContent::Center);
     set_cursor(Cursor::Pointer);
+    set_pointer_events(PointerEvents::Auto);
     place(this, r);
     set_border_radius(radius);
     enable_focus();
