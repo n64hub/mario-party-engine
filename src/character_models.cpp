@@ -50,3 +50,11 @@ bool mp_character_models::high() {
     auto value = recompui::config::get_general_config().get_option_value(option);
     return static_cast<Detail>(mp_match_setting(option, std::get<uint32_t>(value))) == Detail::High;
 }
+
+bool mp_character_models::match_began() {
+    static uint32_t seen = 0;
+    const uint32_t now = mp_match_number();
+    const bool began = now != seen;
+    seen = now;
+    return began;
+}

@@ -163,6 +163,7 @@ const recomp::config::Config* config_with(const std::string& key) {
 std::mutex host_settings_mutex;
 std::vector<std::pair<std::string, uint32_t>> host_settings;
 std::atomic<bool> host_settings_on{false};
+std::atomic<uint32_t> host_settings_taken{0}; // how many matches took them: mp_match_number
 
 void drop_host_settings() {
     std::lock_guard<std::mutex> lock(host_settings_mutex);
@@ -191,6 +192,7 @@ void take_host_settings(const std::vector<std::pair<std::string, std::string>>& 
         }
     }
     host_settings_on = !host_settings.empty();
+    host_settings_taken++;
 }
 
 // What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
@@ -607,6 +609,10 @@ uint32_t mp_match_setting(const std::string& key, uint32_t own) {
         if (k == key) return value;
     }
     return own;
+}
+
+uint32_t mp_match_number() {
+    return mp_netplay::host_settings_taken;
 }
 
 // u32 mp_netplay_flush(u32* io): engine_native.h.

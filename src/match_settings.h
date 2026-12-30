@@ -13,3 +13,7 @@
 #include <string>
 
 uint32_t mp_match_setting(const std::string& key, uint32_t own);
+
+// How many matches have begun with the host's settings, 0 before the first. Code that keeps such a setting from one
+// moment for a later one (a scene's models) reads it anew when this has changed: what it kept is this player's own.
+uint32_t mp_match_number();

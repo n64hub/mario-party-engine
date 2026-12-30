@@ -296,13 +296,17 @@ zeroing and the test tools are his; the credit lines in each file say which part
 ### The game check at connect
 
 Each copy describes itself as a list of items (`game_set.h`): the program (its version and the SHA-256 of the
-executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), the
-settings two copies must share to stay in step, and the play options. A guest whose program, ROM, mods or settings
-differ from the host's is refused, and both sides are told what differs, one line each ("Player 2 has a different ROM
-from the host's", "Player 2 lacks the mod ..."). The settings are the ones a game lists in `Hooks::settings` because
-they change what it computes (Board Movement, Map Scrolling, Character Models, Message Box Text; Mario Party 1's and
-2's 2D Backgrounds too). Play options (`Hooks::options`) are never a reason to refuse: the host's apply for the match
-(Mario Party 3's skips). Everything else (the window's shape, frame rate, resolution, sound) is each player's own.
+executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), and the
+play options. A guest whose program, ROM or mods differ from the host's is refused, and both sides are told what
+differs, one line each ("Player 2 has a different ROM from the host's", "Player 2 lacks the mod ...").
+
+Play options (`Hooks::options`) are never a reason to refuse: the host's apply for the match. They are Mario Party 3's
+skips, and every setting that changes what a game computes (Board Movement, Map Scrolling, Character Models, Message
+Box Text; Mario Party 1's and 2's 2D Backgrounds too), which a game lists with `setting_option(key)`. Code that reads
+such a setting asks `mp_match_setting(key, own)` (`src/match_settings.h`): the host's value while a match lasts, on
+the host too, so a change made in the menus mid-match waits until it is over, and the player's own otherwise. Nothing
+is written to a player's settings. `Hooks::settings` still refuses, for a setting that can't follow the host's; no
+game lists one. Everything else (the window's shape, frame rate, resolution, sound) is each player's own.
 
 ### Saves over the network
 
@@ -400,14 +404,14 @@ to `mp_play_aspect_ratio`:
   stage widenings, the parade, Blooper and Honeycomb places, the Cake Factory items and the Bowser Space text box. Its
   five `board_back_stage_widened` calls (widescreen.c) become `board_back_stage_widened_at` with the play aspect. Its
   five `board_back_4x3()` gates need the view zoomed by the play aspect. The 2D Backgrounds setting
-  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match checks.
+  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match takes from the host.
 - **Mario Party 3**: the board's and the duel board's camera clamps (`map_past_4x3` in background.c and
   duel_background.c), the backdrop model's widening (backdrops.c), Cheep Cheep Chase's water, props and braziers (its
   patch and us.toml's hooks), the Tidal Toss wall's radius, the board's hide test and the Lakitu's x in us.toml. The
   rest only draw: the 2D background's zoom, the split screens' edges (widescreen.c) and recomp_api.cpp's list
   rewriters.
 - **All three**: Message Box Text (`recomp_window_text_clean`, src/window_text.cpp) hides a box's text by writing its
-  sprites' attributes in RDRAM, so it is one of the settings a match checks in every game.
+  sprites' attributes in RDRAM, so it is one of the settings a match takes from the host in every game.
 - **All three** pick a board's tiles by `board_back_side` of the play aspect (background.c, and Mario Party 3's
   duel_background.c): see A board's tiles.
 
@@ -490,7 +494,7 @@ is online only through online play's screen (below). For a test, set these befor
 ### Hooking a game in
 
 A game fills `mp_netplay::hooks()` (`src/netplay/engine_native.h`) before its first frame: its noise list, its play
-options and how to apply them, the settings that must match, its turn save and restart, a held screen while waiting,
+options (the host's settings among them) and how to apply them, its turn save and restart, a held screen while waiting,
 and a message box. The engine fills in the rest of `netplay::Game` itself: the game's id and RDRAM, the program, ROM
 and mods for the game check, and the save every copy plays on.
 
@@ -546,7 +550,7 @@ drawn for this). It replaces the handover's outside launcher, portable copy, sha
   clipboard, and Join starts with a code found there. The name, port and last address are kept in `online.txt` in the
   game's config folder. Letters are typed on the keyboard or picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
-  is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
+  is the same (the game check before the match: program, ROM, mods in order), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
   one). Start is open only when every player is ready, on the same game and has a port. In a room of 3-4 the guests
@@ -603,7 +607,7 @@ only the host is named on every room page, with each other guest, as going throu
 ### Online in a game's own menus
 
 The game's patches put Online among its modes, in its own look (a line in Mario Party's Warp Pipe list, a cloud on
-Mario Party 2's sign, a lift on Mario Party 3's mode select), and open the screen from there with the engine's natives
+Mario Party 2's sign, the red grid on Mario Party 3's mode select), and open the screen from there with the engine's natives
 (`src/netplay/room_natives.cpp`), each with a line in the game's `patches/syms.ld`:
 
 ```c
