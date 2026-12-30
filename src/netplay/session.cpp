@@ -74,7 +74,7 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 6;  // 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: the late reports a window
+constexpr uint8_t VERSION = 5;  // 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -83,12 +83,11 @@ constexpr uint32_t MAX_DELAY = 60;
 // The timing is summed up once a window of frames: each seat's slack (how early its reports come, at the copy that
 // needs them first) sets its delay, and the copies' lead on each other the pace.
 constexpr uint32_t WINDOW = 30;
-constexpr uint32_t LOWER_AFTER = 8;      // windows of a frame's slack and more before a delay comes down
-constexpr uint32_t LOWER_AFTER_MOST = 64;  // and at most this many, for one that had to go up again each time
-constexpr uint32_t LOWER_SOON = 2;       // windows, for one with FAR_TOO_LONG frames to spare or more
+constexpr uint32_t RAISE_OVER = 20;       // windows: a delay goes up to what all of the last ones needed but one
+constexpr uint32_t LOWER_OVER = 40;       // and comes down to what all of these needed but one
+constexpr uint32_t LOWER_LEAST = 8;       // windows seen before a delay comes down
+constexpr uint32_t LOWER_SOON = 2;        // or these, when it has FAR_TOO_LONG frames to spare or more
 constexpr uint32_t FAR_TOO_LONG = 4;
-constexpr uint32_t LATE_MANY = 3;        // late reports in one window that raise a delay at once
-constexpr uint32_t LATE_AGAIN = 10;      // windows within which a second window with a late report raises it
 constexpr int64_t SLACK_MARGIN_US = 2000;
 constexpr int32_t NO_SLACK = INT32_MAX;
 constexpr int32_t NO_LEAD = INT32_MIN;
@@ -476,7 +475,6 @@ struct Peer {
     // least in this window, lead_in_last the last window's) and what that copy measures of this one's (lead_out),
     // in thousandths of a frame: their difference is twice the frames that copy runs ahead.
     int32_t slack[MAX_SEATS] = {};
-    uint8_t late[MAX_SEATS] = {};  // the reports in that window that came after their frame was asked for
     uint32_t slack_end = 0;
     bool slack_known = false;
     int32_t lead_in = NO_LEAD, lead_in_last = NO_LEAD, lead_out = NO_LEAD;
@@ -528,7 +526,6 @@ struct Session::State {
     int64_t links_since = 0;  // guest: when its links to the other guests started (ms)
     std::vector<int64_t> gaps;
     int32_t win_slack[MAX_SEATS] = {}, last_slack[MAX_SEATS] = {};
-    uint8_t win_late[MAX_SEATS] = {}, last_late[MAX_SEATS] = {};  // the reports that came late, as Peer::late
     uint32_t last_slack_end = 0;
     bool last_slack_known = false;
     int64_t pace_left_us = 0, pace_now_us = 0;
@@ -536,12 +533,10 @@ struct Session::State {
     bool host_pos_known = false;
     // host: the delay each seat should have, and the tuning of it
     uint32_t want_delay[MAX_SEATS] = {};
-    uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    uint32_t changed_at[MAX_SEATS] = {};
     bool via_host[MAX_SEATS][MAX_SEATS] = {};  // host: two guests with no straight link (their INPUT says so)
-    int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
-    uint32_t late_at[MAX_SEATS] = {};     // the last window with a late report (its end + 1; 0: none)
-    uint32_t lowered_at[MAX_SEATS] = {};  // when it last came down (0: not yet)
-    uint32_t lower_after[MAX_SEATS] = {};  // windows it waits before it comes down again
+    int64_t needed[MAX_SEATS][LOWER_OVER] = {};  // the delay each of the last windows needed (us), a ring
+    uint32_t windows[MAX_SEATS] = {};            // how many it was given
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
     struct Datagram {
@@ -958,7 +953,7 @@ struct Session::State {
                 say("frame %u: seat %d's input delay %u -> %u (the way through the host)", played, r, want_delay[r], d);
                 want_delay[r] = d;
                 changed_at[r] = played;
-                ok_windows[r] = 0;
+                windows[r] = 0;
             }
         }
     }
@@ -1194,14 +1189,11 @@ struct Session::State {
         gaps.clear();
         last_slack_known = false;
         std::fill(std::begin(win_slack), std::end(win_slack), NO_SLACK);
-        std::fill(std::begin(win_late), std::end(win_late), uint8_t(0));
         pace_left_us = pace_now_us = 0;
         host_pos_known = false;
         for (int s = 0; s < MAX_SEATS; s++) {
             changed_at[s] = 0;
-            ok_windows[s] = 0;
-            late_at[s] = lowered_at[s] = 0;
-            lower_after[s] = LOWER_AFTER;
+            windows[s] = 0;
         }
         for (Peer& p : peers) {
             std::fill(std::begin(p.have), std::end(p.have), start_delay);
@@ -1657,10 +1649,8 @@ struct Session::State {
         uint32_t slack_end = r.u32();
         uint8_t slack_known = r.u8();
         int32_t slack[MAX_SEATS];
-        uint8_t late[MAX_SEATS];
         for (int k = 0; k < seats; k++) {
             slack[k] = int32_t(r.u32());
-            late[k] = r.u8();
         }
         uint8_t unlinked = r.u8();
         if (r.bad) {
@@ -1678,7 +1668,6 @@ struct Session::State {
             p.slack_known = true;
             p.slack_end = slack_end;
             std::copy(slack, slack + seats, p.slack);
-            std::copy(late, late + seats, p.late);
         }
         if (rs_seat == s && rs_done == rs_seq && rs_seq) {
             stats.repair_bytes += rs_bytes;
@@ -2087,7 +2076,6 @@ struct Session::State {
             w.u8(last_slack_known ? 1 : 0);
             for (int r = 0; r < seats; r++) {
                 w.u32(uint32_t(last_slack[r]));
-                w.u8(last_late[r]);
             }
             w.u8(unlinked());
             uint32_t first = std::max(rep_acked, mine.upto > RING ? mine.upto - RING + 1 : 0);
@@ -2535,8 +2523,6 @@ struct Session::State {
         for (int r = 0; r < MAX_SEATS; r++) {
             last_slack[r] = r == seat ? NO_SLACK : win_slack[r];
             win_slack[r] = NO_SLACK;
-            last_late[r] = win_late[r];
-            win_late[r] = 0;
         }
         last_slack_end = t;
         last_slack_known = true;
@@ -2556,18 +2542,34 @@ struct Session::State {
         pace();
     }
 
-    // Host: each seat's delay, from its reports' slack at every other copy (the least): reports that came after
-    // their frame was asked for (waits) raise the delay by as many frames as the latest was late (half the delay
-    // again at most: a long drop is no reason for a long delay after it): at once when a window has LATE_MANY of
-    // them, else when another window had one in the last LATE_AGAIN. One alone is a packet the network held up, a
-    // hitch that is over by the time the delay could change: a longer delay would be felt in every press after it.
-    // A delay with more than a frame to spare everywhere for LOWER_AFTER windows comes down by the whole frames it
-    // had to spare, or after LOWER_SOON with FAR_TOO_LONG of them. One that went up again after it came down waits
-    // twice as long the next time (LOWER_AFTER_MOST at most), so it settles where the network lets it stay instead
-    // of going up and down, a hitch each time. Only windows that start
-    // after the last change took hold count. A copy that runs ahead of the seat (by its lead, the pace's business)
-    // asks that much early: that much of a short slack is the pace's to mend, not the delay's (else a copy that
-    // can't keep up would drive the others' delays up for nothing).
+    // The delay (us) that all but one of a seat's last n windows would have done with; all of them, to come down on
+    // fewer than RAISE_OVER.
+    int64_t needed_over(int r, uint32_t n) const {
+        bool few = n > RAISE_OVER && windows[r] < RAISE_OVER;
+        n = std::min({n, windows[r], LOWER_OVER});
+        int64_t most = INT64_MIN, second = INT64_MIN;
+        for (uint32_t i = 1; i <= n; i++) {
+            int64_t v = needed[r][(windows[r] - i) % LOWER_OVER];
+            if (v > most) {
+                second = most;
+                most = v;
+            } else {
+                second = std::max(second, v);
+            }
+        }
+        return few ? most : second;
+    }
+
+    // Host: each seat's delay, from its reports' slack at every other copy (the least). Each window says what delay
+    // it needed: the one it had, less what its reports had to spare, or more what the latest of them was late. The
+    // delay goes up to what the last RAISE_OVER windows needed, all but the worst, and comes down to what the last
+    // LOWER_OVER needed, all but the worst. The worst is left out because one packet the network held up is a hitch
+    // that is over by the time the delay could change, and a longer delay is felt in every press after it; a second
+    // one that soon is the network's way, and the delay stays up for it instead of going up and down, a hitch each
+    // time. It goes up by half at most at a time (a long drop is no reason for a long delay after it), and only
+    // windows that start after the last change took hold count. A copy that runs ahead of the seat (by its lead, the
+    // pace's business) asks that much early: that much of a short slack is the pace's to mend, not the delay's (else
+    // a copy that can't keep up would drive the others' delays up for nothing).
     void tune(uint32_t t) {
         int64_t P = std::max<int64_t>(period_us, 1);
         uint32_t settle = 3 * max_delay() + WINDOW / 2;
@@ -2580,7 +2582,6 @@ struct Session::State {
         }
         for (int r = 0; r < seats; r++) {
             int64_t m = INT64_MAX;
-            uint32_t late_reports = 0;
             bool all = true;
             for (int c = 0; c < seats; c++) {
                 if (c == r) continue;
@@ -2592,48 +2593,27 @@ struct Session::State {
                     all = false;
                     continue;
                 }
-                int64_t mine_to_mend = std::max<int64_t>(0, ahead[c] - ahead[r]);
-                m = std::min<int64_t>(m, v + mine_to_mend);
-                if (v + mine_to_mend < 0) {
-                    late_reports = std::max<uint32_t>(late_reports, c == 0 ? last_late[r] : peers[c].late[r]);
-                }
+                m = std::min<int64_t>(m, v + std::max<int64_t>(0, ahead[c] - ahead[r]));
             }
-            if (m == INT64_MAX) {
+            if (m == INT64_MAX || (!all && m >= 0)) {
                 continue;
             }
             uint32_t cur = want_delay[r], next = cur;
-            if (m < 0) {
-                bool again = late_at[r] && t + 1 - late_at[r] <= LATE_AGAIN * WINDOW;
-                late_at[r] = t + 1;
-                ok_windows[r] = 0;
-                if (again || late_reports >= LATE_MANY) {
-                    uint32_t late = uint32_t(std::min<int64_t>((-m + SLACK_MARGIN_US + P - 1) / P, MAX_DELAY));
-                    next = cur + std::min(late, std::max(2u, cur / 2));
-                }
-            } else if (all && m > P + SLACK_MARGIN_US) {
-                ok_least[r] = ok_windows[r] ? std::min(ok_least[r], m) : m;
-                uint32_t spare = uint32_t(std::min<int64_t>((ok_least[r] - SLACK_MARGIN_US) / P, MAX_DELAY));
-                if (++ok_windows[r] >= (spare >= FAR_TOO_LONG ? LOWER_SOON : lower_after[r])) {
-                    next = cur > spare ? cur - spare : 1;
-                }
-            } else {
-                ok_windows[r] = 0;
+            needed[r][windows[r]++ % LOWER_OVER] = int64_t(cur) * P - m;
+            int64_t lately = windows[r] > 1 ? needed_over(r, RAISE_OVER) : 0;
+            auto frames = [&](int64_t us) { return uint32_t(std::max<int64_t>((us + SLACK_MARGIN_US + P - 1) / P, 1)); };
+            uint32_t down = frames(needed_over(r, LOWER_OVER));
+            if (lately > int64_t(cur) * P) {
+                next = std::min(frames(lately), cur + std::max(2u, cur / 2));
+            } else if (down < cur && windows[r] >= (cur - down >= FAR_TOO_LONG ? LOWER_SOON : LOWER_LEAST)) {
+                next = down;
             }
             next = std::clamp(std::max(next, floor_of(r)), 1u, MAX_DELAY);
             if (next != cur) {
                 say("frame %u: seat %d's input delay %u -> %u (its reports' least slack %.1f ms, a frame %.1f ms)", t,
                     r, cur, next, m / 1000.0, P / 1000.0);
-                if (next < cur) {
-                    lowered_at[r] = t;
-                } else if (lowered_at[r] && t - lowered_at[r] <= 2 * lower_after[r] * WINDOW) {
-                    lower_after[r] = std::min(2 * lower_after[r], LOWER_AFTER_MOST);
-                } else {
-                    lower_after[r] = LOWER_AFTER;
-                }
                 want_delay[r] = next;
                 changed_at[r] = t;
-                ok_windows[r] = 0;
-                late_at[r] = 0;
             }
         }
     }
@@ -2754,7 +2734,6 @@ struct Session::State {
             if (r != seat && reps[r].has(t)) {
                 int64_t s = std::clamp<int64_t>(asked - reps[r].at[t % RING], -1000000000, 1000000000);
                 win_slack[r] = std::min<int32_t>(win_slack[r], int32_t(s));
-                win_late[r] += s < 0;
             }
         }
         if (t % WINDOW == WINDOW - 1) {
