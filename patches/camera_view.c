@@ -898,14 +898,20 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
     // scale times the projection's (x, y) / w, the y down, as the piece of a 4:3 scene below. Its scale was left in the
     // viewport, which RT64 doesn't interpolate, and a camera whose viewport grew stepped: Mario Party 3's Thwomp Pull
     // zooms in on its winners by growing their piece's viewport past the screen's sides (n64hub/mario-party-3-recomp#387).
-    // On a viewport the screen's size it is as it was.
+    // On a viewport the screen's size it is as it was. In a scene the game's patch zooms (camera_view_zoom) the whole
+    // screen is the zoomed one's, as for a piece of it below, so that a piece grown to the whole screen goes on from its
+    // projection of the frame before: on the 4:3 screen's, the zoom went from the viewport into the projection in that
+    // frame, and RT64, drawing the frame between from the one to the other, had the zoom's half or quarter of the way
+    // alone. As the winner's quarter filled a 1.9:1 window in Mario Party 3's Awful Tower, zoomed 1.33 times, the winner
+    // and the cloud under them were drawn 0.87 times as wide and high for one frame at 60 a second, 0.81 at 120
+    // (n64hub/mario-party-trinity-recomp#833).
     else if (widened && (viewport->vp.vscale[0] != 0) && (viewport->vp.vscale[1] != 0)) {
         Vp* centred = &centred_viewports[shifted_index];
         Mtx* shifted = &shifted_projections[shifted_index];
-        f32 sx = (f32)viewport->vp.vscale[0] / (SCREEN_W * 2);
-        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / (SCREEN_W * 2);
-        f32 sy = (f32)viewport->vp.vscale[1] / (SCREEN_H * 2);
-        f32 dy = -(f32)(viewport->vp.vtrans[1] - SCREEN_H * 2) / (SCREEN_H * 2);
+        f32 sx = (f32)viewport->vp.vscale[0] / whole_w;
+        f32 dx = (f32)(viewport->vp.vtrans[0] - SCREEN_W * 2) / whole_w;
+        f32 sy = (f32)viewport->vp.vscale[1] / whole_h;
+        f32 dy = (f32)(whole_y - viewport->vp.vtrans[1]) / whole_h;
         f32 m[4][4];
         s32 i;
 
@@ -914,10 +920,10 @@ void camera_view_projection(Gfx** gfx, s32 camera, Vp* viewport, u16 persp_norm,
             interpolate = G_EX_COMPONENT_SKIP;
         }
         *centred = *viewport;
-        centred->vp.vscale[0] = SCREEN_W * 2;
-        centred->vp.vscale[1] = SCREEN_H * 2;
+        centred->vp.vscale[0] = whole_w;
+        centred->vp.vscale[1] = whole_h;
         centred->vp.vtrans[0] = SCREEN_W * 2;
-        centred->vp.vtrans[1] = SCREEN_H * 2;
+        centred->vp.vtrans[1] = whole_y;
         guMtxL2F(m, projection);
         for (i = 0; i < 4; i++) {
             m[i][0] = m[i][0] * sx + dx * m[i][3];
