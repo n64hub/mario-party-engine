@@ -32,11 +32,13 @@
 #endif
 
 #include "recomp.h"
+#include "librecomp/config.hpp"
 #include "librecomp/game.hpp"
 #include "librecomp/helpers.hpp"
 #include "librecomp/mods.hpp"
 #include "ultramodern/ultramodern.hpp"
 #include "ultramodern/ultra64.h"
+#include "recompui/config.h"
 
 #include "../process_threads.h"
 #include "../rewind.h"
@@ -124,6 +126,28 @@ std::vector<uint8_t> read_file(const std::filesystem::path& path) {
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
+// The setting as the player's own options menu names it, for the line that says it differs: "Board Movement" and "Fast",
+// not "board_movement" and "1".
+void name_as_in_menu(netplay::GameItem& setting) {
+    for (const recomp::config::Config* config :
+         {&recompui::config::get_general_config(), &recompui::config::get_graphics_config()}) {
+        if (!config->has_option(setting.id)) {
+            continue;
+        }
+        const recomp::config::ConfigOption& option = config->get_option(setting.id);
+        setting.name = option.name;
+        const auto* choices = std::get_if<recomp::config::ConfigOptionEnum>(&option.variant);
+        const auto value = config->get_option_value(setting.id);
+        if (const uint32_t* chosen = choices ? std::get_if<uint32_t>(&value) : nullptr) {
+            auto it = choices->find_option_from_value(*chosen);
+            if (it != choices->options.end()) {
+                setting.version = it->name;
+            }
+        }
+        return;
+    }
+}
+
 // What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
 // and the host's play options.
 netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
@@ -174,6 +198,7 @@ netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
             s.kind = netplay::ItemKind::Setting;
             s.id = key;
             s.version = value;
+            name_as_in_menu(s);
             set.push_back(s);
         }
     }
