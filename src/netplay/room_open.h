@@ -1,4 +1,4 @@
-// Opening or joining a room on a thread of its own, for whichever Online shows it: the start menu's page (menu.h) or a
+// Opening or joining a room on a thread of its own, for whichever Online shows it: the engine's screen (online_screen.h) or a
 // game's own menus (room_pages.h). Each way takes seconds (a name lookup, STUN, the router, a room code's punch).
 #pragma once
 

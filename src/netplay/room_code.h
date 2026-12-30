@@ -8,7 +8,7 @@
 //                  room of four is one socket on the host and one punch per guest.
 //   join_by_code   reads the code, opens a socket of its own, gathers, puts its line in the mailbox, waits for the
 //                  host's and punches to it (punch()); the punched socket joins the room. When the punch fails, why is
-//                  PunchResult::why, which says to join by address and port instead.
+//                  PunchResult::why, which says to join By Address instead.
 //
 // A code is 12 characters in three groups of four, like K7PM-4XQ2-HT9C: 56 random bits (the secret) and a 4-bit check,
 // so most typos are caught at once, from an alphabet without 0, O, 1 and I, which are easy to mix up read aloud. 56

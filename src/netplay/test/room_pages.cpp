@@ -366,7 +366,7 @@ void test_redraw() {
 
 void test_failed() {
     Copy host("Host");
-    host.cannot_host = "No mailbox. Host or join by address and port instead.";
+    host.cannot_host = "No mailbox. Host or join By Address instead.";
     host.pages.open();
     host.press("Host");
     play(host, nullptr, [&] { return host.says("No mailbox"); });

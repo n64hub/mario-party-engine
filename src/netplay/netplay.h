@@ -135,8 +135,8 @@ Config config_from_env(std::string& error);
 // made otherwise (a room's, a handed-over one: relaunch.h).
 void test_settings_from_env(Config& c);
 
-// Whether a game shows the Online menu (menu.h): yes, unless MPNET_ONLINE=0 hides it. A web page shows it only
-// with MPNET_ONLINE=1, until online play is tested between browsers (docs/netplay.md, The Online menu). The
+// Whether a game shows online play (menu.h): yes, unless MPNET_ONLINE=0 hides it. A web page shows it only
+// with MPNET_ONLINE=1, until online play is tested between browsers (docs/netplay.md, Online play's screen). The
 // MPNET_HOST/JOIN test knobs don't ask it.
 bool online_menu_on();
 

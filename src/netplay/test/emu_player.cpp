@@ -9,7 +9,7 @@
 //   netplay_emu --join-code CODE [--name NAME] [--room-seconds 120] --frames N ...
 //   ... --relaunch: the room's match is played by a new copy of this program (relaunch.h)
 //
-// --join-room joins a game's Online room (lobby.h, the engine's Online menu) at HOST:PORT as a player does, with the
+// --join-room joins a game's Online room (lobby.h, online play's screen) at HOST:PORT as a player does, with the
 // game id's room key (room_key), says it is ready and prints each change of the room on stderr; once the host starts
 // the match it plays it as below, on the room's socket and settings. Its game is this made-up one, so a game's room
 // shows it as a different game, as it must, and its host can't start with it there.

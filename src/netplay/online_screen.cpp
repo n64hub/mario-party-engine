@@ -288,7 +288,7 @@ void OnlineScreen::rebuild() {
         if (c.role == PageRole::Back) choice(c, {centred(340), PANEL_Y + PANEL_H - 36, 340, 60}, 31);
     }
     if (p.typing) {  // an entry's is the player's, not a choice of the page
-        Spot* s = spot({centred(340), PANEL_Y + PANEL_H - 36, 340, 60}, 16, look::BACK, netplay::RoomPages::OUT);
+        Spot* s = spot({centred(340), PANEL_Y + PANEL_H - 36, 340, 60}, 16, look::BACK, netplay::RoomPages::WAY_OUT);
         s->say("Back", 31);
     }
 
@@ -568,7 +568,7 @@ void OnlineScreen::act(int id) {
             play(RoomSound::Confirm);
             pages.entry_done();
             return;
-        case netplay::RoomPages::OUT:
+        case netplay::RoomPages::WAY_OUT:
             play(RoomSound::Back);
             pages.back();
             return;

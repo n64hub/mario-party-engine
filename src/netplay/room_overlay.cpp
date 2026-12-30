@@ -219,7 +219,7 @@ void build(Room& r) {
     } else {
         r.no_game->set_decorator_vertical_gradient(Color{20, 38, 96, 255}, Color{6, 10, 34, 255});
     }
-    r.screen = r.ctx.create_element<OnlineScreen>(r.all, game_pages());
+    r.screen = r.ctx.create_element<OnlineScreen>(r.all, std::ref(game_pages()));
     r.screen->sound = [](netplay::RoomSound s) {
         if (room().sound) room().sound(s);
     };

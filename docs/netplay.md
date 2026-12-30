@@ -20,7 +20,7 @@ connectivity checks for the punch itself. No other project's punch code was read
    peer's address while the peer is still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
-   UPnP). The Online menu shows it on its page, where Join by address is.
+   UPnP). Online play's screen shows it in a room hosted by address.
 
 ### Room codes and the mailbox
 
@@ -45,7 +45,7 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 - **Joining.** The guest reads the code, opens a socket, gathers, posts `g <its line>`, waits up to 15 s for the host's
   line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
 - **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
-  host's line came); or the punch's sentence (step 4). Each points to hosting or joining by address and port.
+  host's line came); or the punch's sentence (step 4). Each points to By Address.
 
 `MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
 `MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
@@ -57,7 +57,7 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
 | `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
-| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, The Online menu), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
+| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, Online play's screen), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
 a room joined by address uses no mailbox. UPnP never leaves the home network.
@@ -77,7 +77,7 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **Room codes only.** The mailbox carries the offer and the answer (SDP: ICE candidates, the DTLS fingerprint) where
   the desktop carries the punch lines. The guest posts `o <nonce> <offer>`; the host posts `h` when the room opens,
   then `a <nonce> <answer>` for each guest it answers; the guest waits 15 s for the answer and 10 s more for the
-  channel to open. The Online menu has no UDP port, no Host by port and no Join by address, and no Online at all
+  channel to open. Online play's screen has no By Address there, and there is no Online at all
   without a mailbox. A note may be 3000 bytes (an SDP with its candidates is 500-1500), sealed as on the desktop.
 - **The mailbox is read every second** (`GET <server>/<topic>/json?since=all&poll=1`, XMLHttpRequest from the room's
   thread): a page can't read a stream as it comes. A note is read once (by its id).
@@ -453,11 +453,11 @@ recording: replay with the same ones.
 ### Running it
 
 Nothing in a release starts netplay by itself: with no `MPNET_*` variable set the native does nothing, and a player
-is online only through the Online menu (below). For a test, set these before the game starts:
+is online only through online play's screen (below). For a test, set these before the game starts:
 
 | Variable | Meaning |
 | --- | --- |
-| `MPNET_ONLINE=0` | hide the Online menu (a web page hides it unless this is `1`) |
+| `MPNET_ONLINE=0` | hide online play (a web page hides it unless this is `1`) |
 | `MPNET_HOST=<port>` | host on this UDP port |
 | `MPNET_JOIN=<host:port>` | join a host |
 | `MPNET_REPLAY=<file>` | play a recording back |
@@ -522,32 +522,34 @@ the checker hashes whichever game is live. The noise list and the patches' state
 a program fills `hooks()` with ones that ask which game is live each frame. Its own files that the games read go with
 the save (`set_extra_save`, Saves over the network).
 
-### The Online menu
+### Online play's screen
 
-**On for every player, and called experimental.** The start menu's entry and its page say "Online (Experimental)": the
-word comes off when enough people have played it. `MPNET_ONLINE=0` hides it (`netplay::online_menu_on`, asked by
-`mp_netplay_menu::add_option`). On a web page it is the other way round: hidden unless the address has
-`?MPNET_ONLINE=1`, until it has been played between real browsers. The test knobs under Running it (`MPNET_HOST`,
-`MPNET_JOIN`, ...) ask no switch: they are the testers' and the harness's.
+**On for every player, and called experimental.** The screen's heading says so: the word comes off when enough people
+have played it. `MPNET_ONLINE=0` hides online play (`netplay::online_menu_on`). On a web page it is the other way
+round: hidden unless the address has `?MPNET_ONLINE=1`, until it has been played between real browsers. The test knobs
+under Running it (`MPNET_HOST`, `MPNET_JOIN`, ...) ask no switch: they are the testers' and the harness's.
 
-`src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
-outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
+One screen, the same in every game (`src/netplay/online_screen.h`), opened from inside the game: from a place of its
+own among the game's modes, which the game's patches make (Online in a game's own menus, below). A program whose
+launcher is a scene of the game's own opens it there too. It is drawn by recompui over the game's picture, in the
+Mario Party 64 look clintosfan designed for these programs' menus: a dark framed panel with a colourful heading, tabs
+in the four players' colours and gold buttons (`src/netplay/online_look.h`; the heading is `art/online_play.svg`,
+drawn for this). It replaces the handover's outside launcher, portable copy, shared-memory room and pinned download.
 
-- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; Host
-  with a room code and Join by one too (room codes, above; none with `MPNET_MAILBOX=off`, and `set_room_codes`
-  replaces them). The name, port and last
-  address are kept in `online.txt` in the game's config folder. Text fields need a keyboard (recompui has no
-  on-screen one).
+- **The pages.** Host a Room, Join a Room, the player's name, and By Address: hosting on a UDP port (7100 by default)
+  or joining the host's `address:port`, for where a room code doesn't get through. A hosted room's code is put on the
+  clipboard, and Join starts with a code found there. The name, port and last address are kept in `online.txt` in the
+  game's config folder. Letters are typed on the keyboard or picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
   is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
   one). Start is open only when every player is ready, on the same game and has a port. In a room of 3-4 the guests
   test their own links to each other on the room's socket (`LINK`), and once two have been in the room together for
-  2 s without each hearing the other, every player's room page says so under the players: "Ann and Bob can't reach
+  2 s without each hearing the other, every player's room says so under the players: "Ann and Bob can't reach
   each other directly: their pads will go through the host, which adds input delay for both." The host can still
-  start; the line goes when the two hear each other. Hosting asks STUN for the public address to show (the table
-  above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
+  start; the line goes when the two hear each other. Hosting by address asks STUN for the public address to show (the
+  table above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
   the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
 - **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
   its description file names its WANIPConnection (or WANPPPConnection) service, and SOAP calls to it ask for its
@@ -559,7 +561,7 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   removed when the match ends, or when the room closes without one; a crashed game's lasts until its hour is up, and
   the next host on that port replaces it. `MPNET_UPNP=0` turns it off; `MPNET_UPNP_SSDP=<ip:port>` sends the search
   to a stand-in router instead of the whole home network.
-- **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
+- **In the match.** `src/netplay/menu.h`'s boxes over the game, in the same look: waiting for a player, a player who left, a match repaired or
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
 The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
@@ -567,13 +569,16 @@ to a new one, SET for its game set in pieces, ROOM from the host, BYE, and LINK 
 anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
 can't do, above).
 
-A game shows it by registering, in its launcher setup, every program that does (Trinity included):
+A game has it by registering, in its launcher setup:
 
 ```cpp
 mp_netplay::register_game();
 menu->add_start_game_or_load_rom_option();
-mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
+mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);
 ```
+
+`add_option` tells the engine which game it is. It adds "Online Play" to the start menu only on a web page, or when its
+last argument, `in_start_menu`, is true (Trinity's launcher),
 
 and building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
 ${MP_NETPLAY_SOURCES})`; a game's own list misses the next file added here, and only a full link shows it), with
@@ -586,58 +591,41 @@ first `mp_netplay_flush` plays it.
 
 The harness joins a game's room as a player does: `netplay_emu --join-room HOST:PORT --room-game <game_id>` (its
 header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
-with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
-Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
+with Start closed. `netplay_lobby` (below) tests the room itself: joining, the game check, the
 ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
 only the host is named on every room page, with each other guest, as going through the host).
 
 ### Online in a game's own menus
 
-`src/netplay/room_pages.h` has the pages of a room for a game that shows Online among its own modes: the first page
-(Host a Room, Join a Room, the player's name), the room's code and the name to type by controller, the room with its
-players, ready and Start, the host's settings (who plays each port, the input delay, the save, removing a player), and
-leaving. A page is a title, lines of text, a list of choices and where the cursor starts, with no drawing: the game
-shows it in its own menu's look and hands the player's presses in, so what the pages say and do is the same in every
-game. `RoomPage::version` goes up when anything on the page changes (another player's ready, say), so a game redraws
-only then, and `screen` when it is another page.
+The game's patches put Online among its modes, in its own look (a line in Mario Party's Warp Pipe list, a cloud on
+Mario Party 2's sign, a lift on Mario Party 3's mode select), and open the screen from there with the engine's natives
+(`src/netplay/room_natives.cpp`), each with a line in the game's `patches/syms.ld`:
 
-- The game shows its Online only when `mp_netplay_menu::game_pages_on()`: where the start menu shows one
-  (above) and there are room codes. The pages are `mp_netplay_menu::game_pages()`: this game's, with the
-  room codes, the check and the name the start menu's Online uses, so a player there and one in the game's own menu
-  can share a room.
-- A hosted room's code is put on the clipboard, and Join starts with a code found there, so a code from a chat needs no
-  typing. Hosting or joining by address and port is the start menu's only.
-- When `update()` says Started, the game hands `take_match()` to `restart_into_match` (below).
-
-A game that draws its pages in a patch, in its own C, builds nothing on `room_pages.h` itself:
-`src/netplay/room_natives.cpp` has natives for it (`mp_room_on`, `mp_room_open`, `mp_room_update`, `mp_room_version`,
-`mp_room_page`, `mp_room_press`), which hand the patch the page as a plain struct, take its presses and hand a started
-match on. `patches/room_page.h` has the struct and says how a menu's loop uses them; the game gives each native a line
-in its `patches/syms.ld`. Players name themselves, so every text a patch gets is printable ASCII, cut to its size.
-
-`netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
-
-A game with no menu it can put the pages in has the engine draw them over the running game
-(`src/netplay/room_overlay.h`):
-
-```cpp
-mp_netplay_menu::set_room_skin(skin);        // once, when the game's own images are at hand
-if (mp_netplay_menu::show_room()) ...        // the player chose Online
-while (mp_netplay_menu::room_showing()) ...  // the game's menu waits; false: the player left the room
+```c
+if (mp_online_on()) ...             // there is online play, and this isn't a match: show the game's Online
+if (mp_online_show()) {             // the player chose it
+    while (mp_online_showing()) {   // the game's menu waits; false: the player left the screen
+        HuPrcVSleep();
+        sound = mp_online_sound();  // 1 opened, 2 closed, 3 the cursor moved, 4 chosen, 5 back, 0 none
+    }                               // the game plays its own sound for each
+}
 ```
 
-- The look is the game's (`netplay::RoomSkin`, `room_skin.h`): a window frame whose corners keep their size, the letters,
-  the cursor's pictures, the colours, and a callback that plays its sounds (opened, closed, moved, confirmed, back). The
-  images are plain RGBA, which a game decodes from its ROM. What a skin leaves out isn't drawn or heard.
-- The window is laid out in the game's 320x240 and drawn on recompui's layer, over the game's picture, as large as the
-  window has room for and in its middle, at any aspect.
-- Every player's own A, B, Start, D-pad and stick work the room. The game's pads read as let go from when the room shows
-  until it is gone and the buttons that closed it are up. The settings menu opens over the room and closes back to it.
+- Every player's own A, B, Start, D-pad and stick work the screen, as do the keyboard and the mouse. The game's pads
+  read as let go from when it shows until it is gone and the buttons that closed it are up. The settings menu opens
+  over it and closes back to it.
 - Start calls `restart_into_match` itself (below); if the new copy can't start, the room says why.
+- C++ opens it with `mp_netplay_menu::show_room` (`src/netplay/room_overlay.h`), which also takes what to draw behind it
+  where no game runs (`set_room_backdrop`).
 
-`src/netplay/room_screen.h` is the part that needs no window: the pages as rectangles of one picture. The ctest
-`netplay_room_screen` plays a host and a guest through it with a made-up skin (`test/test_skin.h`);
-`netplay_room_screen --pictures <dir>` also writes each page as a BMP.
+What the pages say and do is `src/netplay/room_pages.h`, with no drawing: a page is a title, lines of text, a list of
+choices and where the cursor starts, and takes the player's presses. `RoomPage::version` goes up when anything on the
+page changes (another player's ready, say), so the screen redraws only then, and `screen` when it is another page.
+`netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
+
+A patch can draw the pages itself instead: the `mp_room_*` natives in `room_natives.cpp` hand it the page as a plain
+struct and take its presses (`patches/room_page.h` has the struct and says how a menu's loop uses them). Players name
+themselves, so every text a patch gets is printable ASCII, cut to its size.
 
 ### Starting the game again into a match
 
@@ -671,7 +659,7 @@ The new copy's first `mp_netplay_flush` takes the match (`netplay::take_handed_m
 again (trying for 10 s while the old copy quits), so the routers' mappings, the hole punch's included, still lead
 to it, renews the router forward as its own, drops the room's packets still in flight, and connects. If the port
 can't be had, it says so in the game's message box and the game plays on alone. The test settings (`MPNET_LOG`,
-`MPNET_RECORD`, ...) are read from the environment again, as for a match from the start menu.
+`MPNET_RECORD`, ...) are read from the environment again, as for a match from a launcher.
 
 A router that moved the forward to another port (UPnP, above) gave the room that port outside, and the new copy asks
 for the same one again, which the router normally still gives to this PC. A page can't start another copy of itself,
@@ -680,7 +668,7 @@ both ways and taking it up; `test_room_code.py` plays a host and a guest by code
 (`netplay_emu --relaunch`).
 
 A game whose build lists the engine's sources one by one lists `src/netplay/{relaunch,room_open,room_pages}.cpp` too
-(`engine_native.cpp` and `menu.cpp` call them), with `room_screen.cpp` and `room_overlay.cpp` for the room over the game, or moves to `src/netplay/sources.cmake`.
+(`engine_native.cpp` and `menu.cpp` call them), or moves to `src/netplay/sources.cmake`, which also has the screen.
 
 ### Testing the core
 
@@ -690,11 +678,11 @@ packet loss, that a planted difference is caught at its frame, repaired 256 byte
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
 that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
 all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
-the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
-a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: on,
+the room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
+a started match playing frames, leaving, a full room, the cookie) and online play's switch (`online`: on,
 unless `MPNET_ONLINE` is `0`). Engine CI builds and runs both on Linux and Windows (`ctest`).
-`engine_native.cpp`, `menu.cpp` and `room_overlay.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
-build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
+`engine_native.cpp`, `menu.cpp`, `room_overlay.cpp` and the `online_*.cpp` include recompui, librecomp and ultramodern,
+which only a game's build has, so this build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
 `src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
 
 ```sh

@@ -1,4 +1,4 @@
-// The Online menu's room: lobby.h says what it is and how its packets look.
+// Online play's room: lobby.h says what it is and how its packets look.
 //
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later. The protocol is new.

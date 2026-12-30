@@ -1,5 +1,5 @@
 // A match started by a room the player opened inside the running game (a game's own Online, in its own menus): every
-// copy starts the game again into the match, as a match from the start menu's room does (menu.h), so that every copy
+// copy starts the game again into the match, as a match from a launcher's room does (menu.h), so that every copy
 // plays it from power-on. The runtime can't reset a running game, so the program starts itself again: hand_over()
 // starts a new copy of this program with the match in its environment and returns, and the caller quits;
 // take_handed_match() in the new copy, before its first frame, takes the match up on the same UDP port.

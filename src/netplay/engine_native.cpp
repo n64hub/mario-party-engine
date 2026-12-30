@@ -1,6 +1,6 @@
 // The engine's netplay native, mp_netplay_flush (engine_native.h says how a game calls it), and the engine's part of
 // netplay::Game: the game check's program, ROM and mods, and the save every copy plays on (saves/<game>/online.bin,
-// the host's save, or a new one). The match comes from the Online menu's room (play_match, menu.h), from the copy of
+// the host's save, or a new one). The match comes from online play's room (play_match, menu.h), from the copy of
 // the program that started this one (restart_into_match, relaunch.h), or else from the environment (MPNET_*,
 // docs/netplay.md: the test harness's way); without any the native returns 0 and does nothing.
 //

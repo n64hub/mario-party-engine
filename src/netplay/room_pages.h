@@ -101,7 +101,7 @@ struct RoomPagesSetup {
 class RoomPages {
 public:
     enum class State { Closed, Open, Started };
-    static constexpr int OUT = 30000;  // back(), as an id no choice has: for a way out drawn beside an entry
+    static constexpr int WAY_OUT = 30000;  // back(), as an id no choice has: for a way out drawn beside an entry
 
     explicit RoomPages(RoomPagesSetup setup) : with(std::move(setup)) {}
 

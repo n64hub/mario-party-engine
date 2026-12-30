@@ -1,4 +1,4 @@
-# The netplay's sources, for a game's CMakeLists (docs/netplay.md, The Online menu), so that a file added here builds in
+# The netplay's sources, for a game's CMakeLists (docs/netplay.md, Online play's screen), so that a file added here builds in
 # every game that moves its engine on:
 #
 #     include(${CMAKE_SOURCE_DIR}/lib/mario-party-engine/src/netplay/sources.cmake)

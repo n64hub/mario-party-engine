@@ -17,7 +17,7 @@
 //   It returns 1 for a frame of the match and 2 for the first frame after a restart (hooks().restart has run).
 //   Once the match ends it returns 0 again and the game plays on alone.
 //
-// and, once its hooks are filled, it calls register_game(): the start menu then shows Online (menu.h), whose room hands
+// and, once its hooks are filled, it calls register_game(): the game then has online play (menu.h), whose room hands
 // the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the
 // copy before it (restart_into_match), or else from the environment (MPNET_*, the test harness's way); with none it
 // returns 0 and does nothing.
@@ -78,7 +78,7 @@ bool match_on_now();
 // this, not by Session::delay (this copy's own). 0 with no match.
 uint32_t facts_age();
 
-// The game takes part in online play: its start menu shows Online (menu.h). After hooks() is filled.
+// The game takes part in online play: it has online play's screen (menu.h). After hooks() is filled.
 void register_game();
 bool registered();
 
@@ -89,7 +89,7 @@ bool registered();
 // Hooks member, so that a game built against an older engine's Hooks still links with this one.
 void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use);
 
-// The game check before the game has started (in the start menu's room): the program, the mods that are on for
+// The game check before the game has started (in a room opened from a launcher): the program, the mods that are on for
 // mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the
 // match checks it again at connect).
 netplay::GameSet identity_before_start(const std::string& mod_game_id);
