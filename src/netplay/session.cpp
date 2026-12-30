@@ -852,6 +852,9 @@ struct Session::State {
         }
         std::vector<uint8_t> save = game.save ? game.save() : std::vector<uint8_t>{};
         auto options = set_options(mine);
+        if (game.apply_options && !options.empty()) {
+            game.apply_options(options);  // the host plays by what it sends, whatever its player changes later
+        }
         std::string each;
         for (int s = 0; s < seats; s++) {
             each += (s ? ", " : "") + std::to_string(want_delay[s]);

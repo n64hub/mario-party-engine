@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -40,6 +41,7 @@
 #include "ultramodern/ultra64.h"
 #include "recompui/config.h"
 
+#include "../match_settings.h"
 #include "../process_threads.h"
 #include "../rewind.h"
 #include "menu.h"
@@ -146,6 +148,49 @@ void name_as_in_menu(netplay::GameItem& setting) {
         }
         return;
     }
+}
+
+// The option on the player's General or Graphics tab, null when neither has it.
+const recomp::config::Config* config_with(const std::string& key) {
+    for (const recomp::config::Config* config :
+         {&recompui::config::get_general_config(), &recompui::config::get_graphics_config()}) {
+        if (config->has_option(key)) return config;
+    }
+    return nullptr;
+}
+
+// The host's settings for the match (setting_option), which mp_match_setting gives the game in place of the player's.
+std::mutex host_settings_mutex;
+std::vector<std::pair<std::string, uint32_t>> host_settings;
+std::atomic<bool> host_settings_on{false};
+
+void drop_host_settings() {
+    std::lock_guard<std::mutex> lock(host_settings_mutex);
+    host_settings_on = false;
+    host_settings.clear();
+}
+
+// Of the host's options, the choices on the player's tabs, each only with a value it can have.
+void take_host_settings(const std::vector<std::pair<std::string, std::string>>& given) {
+    std::lock_guard<std::mutex> lock(host_settings_mutex);
+    host_settings.clear();
+    for (const auto& [key, text] : given) {
+        const recomp::config::Config* config = config_with(key);
+        if (!config) continue;
+        const auto* choices = std::get_if<recomp::config::ConfigOptionEnum>(&config->get_option(key).variant);
+        uint32_t value = 0;
+        auto [end, bad] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (!choices || bad != std::errc() || end != text.data() + text.size() ||
+            choices->find_option_from_value(value) == choices->options.end()) {
+            continue;
+        }
+        host_settings.emplace_back(key, value);
+        const auto own = config->get_option_value(key);
+        if (const uint32_t* mine = std::get_if<uint32_t>(&own); mine && *mine != value) {
+            std::fprintf(stderr, "[netplay] %s: the host's for the match (%u, own %u)\n", key.c_str(), value, *mine);
+        }
+    }
+    host_settings_on = !host_settings.empty();
 }
 
 // What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
@@ -303,7 +348,7 @@ netplay::Game make_game() {
     g.dynamic_noise = h.dynamic_noise;
     g.identity = identity;
     // The host's options are the host's words: only the ones this game lists (hooks().options) reach the game.
-    if (h.apply_options) {
+    if (h.options) {
         g.apply_options = [](const std::vector<std::pair<std::string, std::string>>& given) {
             Hooks& hk = hooks();
             std::vector<Option> known = hk.options ? hk.options() : std::vector<Option>{};
@@ -313,7 +358,8 @@ netplay::Game make_game() {
                 bool twice = std::any_of(take.begin(), take.end(), [&](const auto& t) { return t.first == kv.first; });
                 if (listed && !twice) take.push_back(kv);
             }
-            hk.apply_options(take);
+            take_host_settings(take);
+            if (hk.apply_options) hk.apply_options(take);
         };
     }
     g.save = own_save;
@@ -372,6 +418,7 @@ bool start() {
     if (!current->connect()) {
         std::fprintf(stderr, "[netplay] %s\n", current->error().c_str());
         current.reset();
+        drop_host_settings();
         return false;
     }
     if (const char* spec = std::getenv("MPNET_PADS"); spec && *spec) {
@@ -398,6 +445,7 @@ bool start_over([[maybe_unused]] uint8_t* rdram) {
         // What was saved last reaches its file, and the player's own save is the game's again (own_save reads its file).
         ultramodern::change_save_file(u8"", recomp::current_game_id());
         current.reset();
+        drop_host_settings();
         forward.reset();
         pads = netplay::PadSource();
         repairs_seen = 0;
@@ -484,6 +532,16 @@ Hooks& hooks() {
     return h;
 }
 
+Option setting_option(const std::string& key) {
+    Option out{key, key, ""};
+    if (const recomp::config::Config* config = config_with(key)) {
+        out.name = config->get_option(key).name;
+        const auto value = config->get_option_value(key);
+        if (const uint32_t* chosen = std::get_if<uint32_t>(&value)) out.value = std::to_string(*chosen);
+    }
+    return out;
+}
+
 netplay::Session* session() { return current.get(); }
 
 bool match_on_now() {
@@ -539,6 +597,17 @@ bool restart_into_match(netplay::Lobby::Match match, std::string& why) {
 }
 
 }  // namespace mp_netplay
+
+// src/match_settings.h: the host's in a match, else the player's own.
+uint32_t mp_match_setting(const std::string& key, uint32_t own) {
+    using namespace mp_netplay;
+    if (!host_settings_on) return own;
+    std::lock_guard<std::mutex> lock(host_settings_mutex);
+    for (const auto& [k, value] : host_settings) {
+        if (k == key) return value;
+    }
+    return own;
+}
 
 // u32 mp_netplay_flush(u32* io): engine_native.h.
 extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
@@ -602,6 +671,7 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
     if (result == netplay::Result::Ended) {
         phase = Phase::Off;  // the game plays on alone
         match_on = false;
+        drop_host_settings();
         mp_rewind::match_over();
         forward.reset();     // the router stops forwarding the port
         _return<uint32_t>(ctx, 0);

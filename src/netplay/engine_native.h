@@ -51,7 +51,8 @@ struct Hooks {
     // only when it is one that option can have.
     std::function<std::vector<Option>()> options;
     std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
-    // Settings two copies must share to stay in step (key, value): a copy whose differ is refused.
+    // Settings two copies must share to stay in step (key, value): a copy whose differ is refused. For one no match can
+    // give everybody the host's of; the rest go in options (setting_option).
     std::function<std::vector<std::pair<std::string, std::string>>()> settings;
     std::function<std::vector<uint8_t>()> turn_save;
     // On a guest the bytes are the host's (up to 1 MB): restart checks they are a turn save of this game (its size
@@ -62,6 +63,12 @@ struct Hooks {
 };
 
 Hooks& hooks();
+
+// A choice on the General or Graphics tab that changes what the game computes, for hooks().options: everyone in a match
+// plays by the host's. The code that reads it asks mp_match_setting (src/match_settings.h), which gives the host's from
+// the match's start to its end, on the host too, and the player's own again after it. Nothing is written to the
+// player's own settings, and one changed during a match waits for its end.
+Option setting_option(const std::string& key);
 
 // The match's session (null when netplay is off): the seat, the stats, error() once it ended, for a menu.
 netplay::Session* session();

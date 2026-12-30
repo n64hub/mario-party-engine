@@ -80,7 +80,7 @@ struct Game {
     std::function<void(const uint8_t* rdram, std::vector<Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
     // What two copies must share (game_set.h). Without it, nothing is compared.
     std::function<GameSet()> identity;
-    // A guest: the host's play options (key, value), for the match, before its first frame.
+    // The host's play options (key, value), for the match, before its first frame: on every copy, the host too.
     std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
     // The host: the save every copy plays on. Every copy (the host too): play on this save (online.bin), before the
     // game reads it.

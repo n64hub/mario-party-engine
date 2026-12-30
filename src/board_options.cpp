@@ -16,6 +16,7 @@
 #include "librecomp/config.hpp"
 #include "recompui/config.h"
 #include "board_options.h"
+#include "match_settings.h"
 
 namespace {
     enum class Pace {
@@ -32,7 +33,7 @@ namespace {
 
     bool fast(const std::string& option) {
         auto value = recompui::config::get_general_config().get_option_value(option);
-        return static_cast<Pace>(std::get<uint32_t>(value)) == Pace::Fast;
+        return static_cast<Pace>(mp_match_setting(option, std::get<uint32_t>(value))) == Pace::Fast;
     }
 }
 

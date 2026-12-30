@@ -17,6 +17,7 @@
 #include "librecomp/config.hpp"
 #include "recompui/config.h"
 #include "character_models.h"
+#include "match_settings.h"
 
 namespace {
     enum class Detail {
@@ -47,5 +48,5 @@ void mp_character_models::add(recomp::config::Config& general) {
 
 bool mp_character_models::high() {
     auto value = recompui::config::get_general_config().get_option_value(option);
-    return static_cast<Detail>(std::get<uint32_t>(value)) == Detail::High;
+    return static_cast<Detail>(mp_match_setting(option, std::get<uint32_t>(value))) == Detail::High;
 }
