@@ -679,7 +679,11 @@
 //   between the two (n64hub/mario-party-3-recomp#287). A size the game sets a single column or row farther than that
 //   is held where it was: the row of tiles is sized a row farther in a few game frames of the zoom, rows it loaded but
 //   drew in no frame before, and that strip went unpaired in the first of them. The right edge is held only where the
-//   tile has the texel size the texels were loaded in. The start sends a gEXEnable before the scene.
+//   tile starts at the first column loaded, whatever texel size the two are in: 4-bit texels are loaded as 8-bit ones,
+//   two to each, and until those were counted Vine With Me's two heads on the band between its halves, 4-bit pictures
+//   mp_hud_spanned_end cuts to column 17 at some scales of the zoom and 18 at others, went unpaired in about every other
+//   game frame of it and stood ahead of the band in the frames between (n64hub/mario-party-trinity-recomp#834). The
+//   start sends a gEXEnable before the scene.
 // - mp_hud_uncut_rect, from a game's hook just after its function wrote a texture rectangle, between
 //   mp_hud_uncut_start and mp_hud_uncut_end, with the address of the display list's pointer it draws through, the
 //   rectangle's edges as the game worked them out before it cut them (quarter pixels, signed) and the texels its upper
@@ -6876,13 +6880,24 @@ namespace {
         return edge;
     }
 
+    // The farthest right edge (10.2) of a tile that starts at its load's first column, both given in 10.2 in the texel
+    // size they were loaded in (load_uls, load_lrs, load_siz), for a tile of the texel size siz: 4-bit texels are loaded
+    // as 8-bit ones, two to each. -1 for a tile starting elsewhere (uls).
+    int32_t loaded_edge(uint32_t uls, uint32_t siz, uint32_t load_uls, uint32_t load_lrs, uint32_t load_siz) {
+        if (((uls << siz) != (load_uls << load_siz)) || (load_lrs < load_uls)) {
+            return -1;
+        }
+        uint32_t columns = ((((load_lrs - load_uls) / SIZE_TEXEL) + 1) << load_siz) >> siz;
+        return (columns > 0) ? (int32_t)(uls + (columns - 1) * SIZE_TEXEL) : -1;
+    }
+
     // Moves the right and lower edges of each tile size of a scene's commands the game set just after loading its
     // texels out to the farthest column and row the game set them to in the last UNCUT_SIZE_CALLS (the same texture,
     // tile and upper left corner, in any scene), as far as the texels loaded reach: columns and rows the game draws
     // those texels with itself. One the game moves a single texel farther than that is held where it was, so a strip it
     // first sizes a texel farther in a frame of the zoom pairs with the frame before's (a texel it then leaves out);
-    // farther still is taken as the game's new size. The right edge only where the tile has the texel size the texels
-    // were loaded in, so its columns are the load's.
+    // farther still is taken as the game's new size. The right edge only where the tile starts at the load's first
+    // column, its columns counted in its own texel size (loaded_edge).
     void steady_sizes(uint8_t* rdram, gpr start, int count) {
         uncut_calls++;
         for (auto it = uncut_sizes.begin(); it != uncut_sizes.end();) {
@@ -6916,8 +6931,9 @@ namespace {
                     continue;
                 }
                 UncutSize& size = uncut_sizes[{image, tile, uls, ult}];
-                if ((uls == load_uls) && (siz[tile] == load_siz)) {
-                    lrs = steady_edge(size.lrs, lrs, load_lrs);
+                int32_t loaded_lrs = loaded_edge(uls, siz[tile], load_uls, load_lrs, load_siz);
+                if (loaded_lrs >= 0) {
+                    lrs = steady_edge(size.lrs, lrs, (uint32_t)loaded_lrs);
                 }
                 lrt = steady_edge(size.lrt, lrt, load_lrt);
                 MEM_W(i * 8 + 4, start) = (int32_t)((w1 & 0xFF000000u) | (lrs << 12) | lrt);
