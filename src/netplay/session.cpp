@@ -48,6 +48,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <thread>
@@ -83,7 +84,12 @@ constexpr uint32_t MAX_DELAY = 60;
 // The timing is summed up once a window of frames: each seat's slack (how early its reports come, at the copy that
 // needs them first) sets its delay, and the copies' lead on each other the pace.
 constexpr uint32_t WINDOW = 30;
-constexpr uint32_t LOWER_AFTER = 8;      // windows of a frame's slack and more before a delay comes down
+constexpr uint32_t RAISE_OVER = 20;       // windows: a delay goes up to what the last ones needed, but for a few hitches
+constexpr uint32_t LOWER_OVER = 40;       // and comes down to what these needed
+constexpr int64_t HITCH_US = 30000;       // how far past the usual need the 2nd worst window counts; the 3rd twice that...
+constexpr uint32_t LOWER_LEAST = 8;       // windows seen before a delay comes down
+constexpr uint32_t LOWER_SOON = 2;        // or these, when it has FAR_TOO_LONG frames to spare or more
+constexpr uint32_t FAR_TOO_LONG = 4;
 constexpr int64_t SLACK_MARGIN_US = 2000;
 constexpr int32_t NO_SLACK = INT32_MAX;
 constexpr int32_t NO_LEAD = INT32_MIN;
@@ -102,6 +108,8 @@ constexpr size_t LINK_PROBE_BYTES = 64;  // the reports in one such, of its last
 constexpr uint32_t LINK_PROBE_SPAN = 4;
 constexpr int64_t LINK_WAIT_MS = 1500;   // a guest link not heard by then goes through the host (said, and its delay)
 constexpr uint32_t LINK_SPAN = 64;       // a live link's PEER: the reports of the last LINK_SPAN frames at most
+constexpr int64_t HOST_HEARD_MS = 2000;  // a guest heard the host within this: the host is there
+constexpr int64_t HOST_ENDS_MS = 5000;   // and it waits this much longer than the host for a player who is gone
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
 constexpr int64_t HOLD_EVERY_MS = 16;
@@ -446,8 +454,11 @@ struct Peer {
     // how far it has this copy's reports, sent_upto[seat] how far the last PEER to it went
     int64_t link_heard = 0, link_sent = 0;
     bool link_to = false, link_told = false;  // told: the log said it hasn't opened
-    // connecting (host)
+    // connecting (guest): the round trips, and when the host first answered
     std::vector<int64_t> pongs;
+    bool answered = false;
+    uint32_t answered_at = 0;
+    // connecting (host)
     uint32_t ping = 0;
     bool ping_known = false;
     float aspect = 0.0f;  // its window's shape (0: none)
@@ -526,9 +537,10 @@ struct Session::State {
     bool host_pos_known = false;
     // host: the delay each seat should have, and the tuning of it
     uint32_t want_delay[MAX_SEATS] = {};
-    uint32_t changed_at[MAX_SEATS] = {}, ok_windows[MAX_SEATS] = {};
+    uint32_t changed_at[MAX_SEATS] = {};
     bool via_host[MAX_SEATS][MAX_SEATS] = {};  // host: two guests with no straight link (their INPUT says so)
-    int64_t ok_least[MAX_SEATS] = {};  // the least slack over those windows
+    int64_t needed[MAX_SEATS][LOWER_OVER] = {};  // the delay each of the last windows needed (us), a ring
+    uint32_t windows[MAX_SEATS] = {};            // how many it was given
     // the packets, taken off the socket as they come by a thread of their own (so a packet's time is when it came,
     // not when the frame looked), and handled on the frame's thread
     struct Datagram {
@@ -840,6 +852,9 @@ struct Session::State {
         }
         std::vector<uint8_t> save = game.save ? game.save() : std::vector<uint8_t>{};
         auto options = set_options(mine);
+        if (game.apply_options && !options.empty()) {
+            game.apply_options(options);  // the host plays by what it sends, whatever its player changes later
+        }
         std::string each;
         for (int s = 0; s < seats; s++) {
             each += (s ? ", " : "") + std::to_string(want_delay[s]);
@@ -945,7 +960,7 @@ struct Session::State {
                 say("frame %u: seat %d's input delay %u -> %u (the way through the host)", played, r, want_delay[r], d);
                 want_delay[r] = d;
                 changed_at[r] = played;
-                ok_windows[r] = 0;
+                windows[r] = 0;
             }
         }
     }
@@ -1185,7 +1200,7 @@ struct Session::State {
         host_pos_known = false;
         for (int s = 0; s < MAX_SEATS; s++) {
             changed_at[s] = 0;
-            ok_windows[s] = 0;
+            windows[s] = 0;
         }
         for (Peer& p : peers) {
             std::fill(std::begin(p.have), std::end(p.have), start_delay);
@@ -1603,7 +1618,7 @@ struct Session::State {
                 break;
             case BYE:
                 if (started && !ended) {
-                    end_match(END_LEFT, "Player " + std::to_string(s + 1) + " left the match");
+                    end_match(END_LEFT, players(1u << s) + " left the match", 1u << s);
                 }
                 break;
         }
@@ -1704,7 +1719,16 @@ struct Session::State {
             seats = n;
             h.secret = secret;
             if (h.pongs.size() < size_t(HS_SAMPLES)) {
-                h.pongs.push_back(std::max<int64_t>(0, int64_t(uint32_t(now_ms()) - t)));
+                // The HELLOs sent before the host's first answer waited in its socket while its game started: their
+                // round trips are mostly that wait (344 ms on an 8 ms link, so 11 frames of delay for a match's first
+                // ten seconds). Only the ones sent after it are the network's.
+                uint32_t now = uint32_t(now_ms());
+                if (!h.answered) {
+                    h.answered = true;
+                    h.answered_at = now;
+                } else if (int32_t(t - h.answered_at) >= 0) {
+                    h.pongs.push_back(std::max<int64_t>(0, int64_t(now - t)));
+                }
             }
             return;
         }
@@ -1799,9 +1823,12 @@ struct Session::State {
             case BYE:
                 if (started && !ended) {
                     uint8_t code = r.u8();
+                    uint32_t who = r.u8() & ((1u << seats) - 1) & ~(1u << seat);  // not this copy: then it's the host's end
+                    if (r.bad) who = 0;
                     end_match(code == END_DESYNC ? END_DESYNC : END_LEFT,
                               code == END_DESYNC ? "The game went out of step and couldn't be repaired"
-                                                 : "The host ended the match");
+                              : !who             ? "The host ended the match"
+                                     : players(who) + (code == END_TIMEOUT ? " stopped answering" : " left the match"));
                 }
                 break;
         }
@@ -1961,7 +1988,29 @@ struct Session::State {
         }
     }
 
-    void end_match(uint32_t code, const std::string& why) {
+    // "Player 2 and Player 3", of a mask of seats.
+    static std::string players(uint32_t who) {
+        std::string text;
+        for (int s = 0; s < MAX_SEATS; s++) {
+            if (who & (1u << s)) {
+                who &= ~(1u << s);
+                text += (text.empty() ? "" : who ? ", " : " and ") + ("Player " + std::to_string(s + 1));
+            }
+        }
+        return text;
+    }
+
+    // The players frame t waits for.
+    uint32_t missing(uint32_t t) const {
+        uint32_t who = 0;
+        for (int s = 0; s < seats; s++) {
+            if (s != seat && reps[s].upto <= t) who |= 1u << s;
+        }
+        return who;
+    }
+
+    // who: the players it ended for, a mask of seats the host tells the others (none: the host ended it).
+    void end_match(uint32_t code, const std::string& why, uint32_t who = 0) {
         if (ended) {
             return;
         }
@@ -1972,6 +2021,7 @@ struct Session::State {
         Writer w;
         head(w, BYE);
         w.u8(uint8_t(code));
+        w.u8(uint8_t(who));
         for (int k = 0; k < 3; k++) {
             for (int s = 0; s < (host ? seats : 1); s++) {
                 if (host && s == 0) continue;
@@ -2116,6 +2166,10 @@ struct Session::State {
         }
     }
 
+    bool host_heard() const {
+        return now_ms() - peers[0].heard < HOST_HEARD_MS;
+    }
+
     void pump(bool force) {
         receive();
         make_frames();
@@ -2125,9 +2179,11 @@ struct Session::State {
         send_due(force);
     }
 
-    // Seconds with no word from the copy the frame waits for, past which the match ends.
+    // Seconds with no word from the copy the frame waits for, past which the match ends. A guest who still hears the host
+    // leaves it to the host, who knows which player is gone and tells everyone.
     bool gave_up(int64_t since) {
         int64_t limit = int64_t(cfg.give_up_ms) * (played < 60 ? 3 : 1);
+        if (!host && host_heard()) limit += HOST_ENDS_MS;
         return now_ms() - since > limit;
     }
 
@@ -2525,13 +2581,38 @@ struct Session::State {
         pace();
     }
 
-    // Host: each seat's delay, from its reports' slack at every other copy (the least): a report that came after
-    // its frame was asked for (a wait) raises the delay at once, by as many frames as it was late (half the delay
-    // again at most: a long drop is no reason for a long delay after it); a delay with more than a frame to spare
-    // everywhere for LOWER_AFTER windows comes down by the whole frames it had to spare. Only windows that start
-    // after the last change took hold count. A copy that runs ahead of the seat (by its lead, the pace's business)
-    // asks that much early: that much of a short slack is the pace's to mend, not the delay's (else a copy that
-    // can't keep up would drive the others' delays up for nothing).
+    // The delay (us) a seat's last n windows (2 or more) needed, but for a few hitches: the more delay one of them
+    // asks for beyond the usual (their median), the more of them must. The worst asks for nothing alone, two for
+    // HITCH_US more than the usual at most, three for twice that, and so on. To come down on fewer than RAISE_OVER,
+    // the worst counts as a second would.
+    int64_t needed_over(int r, uint32_t n) const {
+        const bool few = n > RAISE_OVER && windows[r] < RAISE_OVER;
+        n = std::min({n, windows[r], LOWER_OVER});
+        int64_t v[LOWER_OVER] = {};
+        for (uint32_t i = 0; i < n; i++) {
+            v[i] = needed[r][(windows[r] - 1 - i) % LOWER_OVER];
+        }
+        std::sort(v, v + n, std::greater<>());
+        const int64_t usual = v[n / 2];
+        int64_t most = few ? std::min(v[0], usual + HITCH_US) : usual;
+        for (uint32_t k = 1; k < n / 2; k++) {
+            most = std::max(most, std::min(v[k], usual + k * HITCH_US));
+        }
+        return most;
+    }
+
+    // Host: each seat's delay, from its reports' slack at every other copy (the least). Each window says what delay
+    // it needed: the one it had, less what its reports had to spare, or more what the latest of them was late. The
+    // delay goes up to what the last RAISE_OVER windows needed and comes down to what the last LOWER_OVER did
+    // (needed_over). One packet the network held up is a hitch that is over by the time the delay could change, and a
+    // longer delay is felt in every press after it, so the worst window is left out; a second one that soon is the
+    // network's way, and the delay stays up for it instead of going up and down, a hitch each time. That holds for a
+    // little more delay only: a player's PC that stops for a third of a second now and then would have every press of
+    // theirs come a third of a second late, so a long delay takes more such windows than a short one.
+    // It goes up by half at most at a time (a long drop is no reason for a long delay after it), and only
+    // windows that start after the last change took hold count. A copy that runs ahead of the seat (by its lead, the
+    // pace's business) asks that much early: that much of a short slack is the pace's to mend, not the delay's (else
+    // a copy that can't keep up would drive the others' delays up for nothing).
     void tune(uint32_t t) {
         int64_t P = std::max<int64_t>(period_us, 1);
         uint32_t settle = 3 * max_delay() + WINDOW / 2;
@@ -2557,21 +2638,18 @@ struct Session::State {
                 }
                 m = std::min<int64_t>(m, v + std::max<int64_t>(0, ahead[c] - ahead[r]));
             }
-            if (m == INT64_MAX) {
+            if (m == INT64_MAX || (!all && m >= 0)) {
                 continue;
             }
             uint32_t cur = want_delay[r], next = cur;
-            if (m < 0) {
-                uint32_t late = uint32_t(std::min<int64_t>((-m + SLACK_MARGIN_US + P - 1) / P, MAX_DELAY));
-                next = cur + std::min(late, std::max(2u, cur / 2));
-            } else if (all && m > P + SLACK_MARGIN_US) {
-                ok_least[r] = ok_windows[r] ? std::min(ok_least[r], m) : m;
-                if (++ok_windows[r] >= LOWER_AFTER) {
-                    uint32_t spare = uint32_t(std::min<int64_t>((ok_least[r] - SLACK_MARGIN_US) / P, MAX_DELAY));
-                    next = cur > spare ? cur - spare : 1;
-                }
-            } else {
-                ok_windows[r] = 0;
+            needed[r][windows[r]++ % LOWER_OVER] = int64_t(cur) * P - m;
+            int64_t lately = windows[r] > 1 ? needed_over(r, RAISE_OVER) : 0;
+            auto frames = [&](int64_t us) { return uint32_t(std::max<int64_t>((us + SLACK_MARGIN_US + P - 1) / P, 1)); };
+            uint32_t down = frames(std::max(lately, needed_over(r, LOWER_OVER)));
+            if (lately > int64_t(cur) * P) {
+                next = std::min(frames(lately), cur + std::max(2u, cur / 2));
+            } else if (down < cur && windows[r] >= (cur - down >= FAR_TOO_LONG ? LOWER_SOON : LOWER_LEAST)) {
+                next = down;
             }
             next = std::clamp(std::max(next, floor_of(r)), 1u, MAX_DELAY);
             if (next != cur) {
@@ -2579,7 +2657,6 @@ struct Session::State {
                     r, cur, next, m / 1000.0, P / 1000.0);
                 want_delay[r] = next;
                 changed_at[r] = t;
-                ok_windows[r] = 0;
             }
         }
     }
@@ -2677,7 +2754,9 @@ struct Session::State {
                 hold(true, last_hold);
             }
             if (gave_up(t0)) {
-                end_match(END_TIMEOUT, host ? "A player stopped answering" : "The host stopped answering");
+                uint32_t who = missing(t);
+                bool named = who && (host || host_heard());
+                end_match(END_TIMEOUT, (named ? players(who) : std::string("The host")) + " stopped answering", who);
                 break;
             }
             sock_wait(WAIT_STEP_MS);
@@ -2897,6 +2976,7 @@ void test_settings_from_env(Config& c) {
     unsigned long long n = 0;
     c.log_dir = env("MPNET_LOG");
     c.record = env("MPNET_RECORD");
+    c.lag_log = env("MPNET_LAG");
     if (number(env("MPNET_DUMP_AT"), n)) c.dump_at = uint32_t(n);
     std::string brk = env("MPNET_BREAK_AT");
     if (!brk.empty()) {
@@ -2959,11 +3039,16 @@ Config config_from_env(std::string& error) {
         }
     }
     c.port_map = env("MPNET_PORTS");
-    c.lag_log = env("MPNET_LAG");
     return c;
 }
 
-bool online_menu_on() { return env("MPNET_ONLINE") == "1"; }
+bool online_menu_on() {
+#ifdef __EMSCRIPTEN__
+    return env("MPNET_ONLINE") == "1";  // not played between two real browsers yet
+#else
+    return env("MPNET_ONLINE") != "0";
+#endif
+}
 
 // ---- a save with a program's own files after it ----
 

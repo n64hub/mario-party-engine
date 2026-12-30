@@ -1,5 +1,5 @@
-// The Online menu's room: who is in it, their ping, whether they are ready, whose controller each game port takes,
-// the input delay and the save, before a match. It runs before the game starts (in the start menu), on the UDP socket
+// Online play's room: who is in it, their ping, whether they are ready, whose controller each game port takes,
+// the input delay and the save, before a match. It runs before the match's game starts, on the UDP socket
 // the match then plays on: when the host starts the match, every copy hands its socket and a netplay::Config to a
 // netplay::Session (netplay.h), which checks the games again, picks the delay and plays.
 //

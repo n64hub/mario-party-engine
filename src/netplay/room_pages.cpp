@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 #include "room_code.h"
@@ -16,14 +17,20 @@ constexpr int64_t PING_MS = 1000;
 constexpr int MAX_DELAY = 10;
 constexpr size_t MAX_NAME = 10;
 constexpr size_t CODE_LETTERS = 12;
+constexpr size_t MAX_ADDRESS = 40;
+constexpr size_t MAX_PORT = 5;
 constexpr size_t SHOWN_DIFFERENCES = 3;
 
 // The choices' ids.
 enum : int { HOST = 1, JOIN, PASTE, NAME, CLOSE, CANCEL, START, READY, SETTINGS, LEAVE, STAY, BACK, REMOVE, DELAY, SAVE,
-             PORT = 100, PLAYER = 200 };
+             BY_ADDRESS, HOST_PORT, PORT_NUMBER, JOIN_ADDRESS, PORT = 100, PLAYER = 200 };
 
 const std::string CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const std::string NAME_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ";
+const std::string ADDRESS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789.:-";
+const std::string PORT_ALPHABET = "1234567890";
+
+const char* const PORT_RANGE = "The port is a number from 1 to 65535.";
 
 // The room code in the clipboard's text, or "".
 std::string code_in(const std::string& text) {
@@ -48,7 +55,9 @@ std::string trimmed(std::string s) {
 }
 
 bool same(const RoomPage& a, const RoomPage& b) {
-    return a.screen == b.screen && a.title == b.title && a.lines == b.lines && a.choices == b.choices && a.at == b.at &&
+    return a.screen == b.screen && a.kind == b.kind && a.title == b.title && a.trouble == b.trouble &&
+           a.lines == b.lines &&
+           a.choices == b.choices && a.at == b.at && a.code == b.code && a.players == b.players && a.ports == b.ports &&
            a.typing == b.typing && a.entry == b.entry && a.entry_at == b.entry_at;
 }
 
@@ -67,6 +76,35 @@ std::string port_text(const LobbyView& v, const std::string& who) {
     return controller == 0 ? p->name : p->name + ", pad " + std::to_string(controller + 1);
 }
 
+PagePort page_port(const LobbyView& v, const std::string& who) {
+    PagePort port;
+    int seat = 0, controller = 0;
+    if (std::sscanf(who.c_str(), "%d.%d", &seat, &controller) != 2) return port;
+    const LobbyPlayer* p = player_at(v, seat);
+    if (!p) return port;
+    port.name = port_text(v, who);
+    port.you = p->you;
+    port.mood = PagePort::Mood::Wait;
+    if (p->seat == 0) {
+        port.state = "Host";
+        port.mood = PagePort::Mood::Good;
+        return port;
+    }
+    port.ping = std::to_string(p->ping_ms) + " ms";
+    switch (p->check) {
+        case Check::Waiting: port.state = "Checking the game"; break;
+        case Check::Different:
+            port.state = "A different game";
+            port.mood = PagePort::Mood::Bad;
+            break;
+        default:
+            port.state = p->ready ? "Ready" : "Not ready";
+            if (p->ready) port.mood = PagePort::Mood::Good;
+            break;
+    }
+    return port;
+}
+
 std::string player_line(const LobbyPlayer& p) {
     std::string s = p.name + (p.you ? " (you)" : "");
     if (p.seat == 0) return s + ": host";
@@ -83,16 +121,10 @@ std::string player_line(const LobbyPlayer& p) {
 void RoomPages::open(const std::string& reason) {
     state = State::Open;
     name = with.name ? with.name() : "";
+    port = with.by_address.port ? with.by_address.port() : "";
+    address = with.by_address.address ? with.by_address.address() : "";
     home(reason);
     update();
-}
-
-// Why a room didn't open often ends with trying it by address and port, which these pages don't have.
-static std::string address_where(std::string why) {
-    static const std::string by = "by address and port instead";
-    size_t at = why.find(by);
-    if (at != std::string::npos) why.insert(at + by.size(), ", in the start menu's Online");
-    return why;
 }
 
 void RoomPages::go(At where) {
@@ -104,20 +136,17 @@ void RoomPages::home(const std::string& reason) {
     lobby.reset();
     forward.reset();
     code.clear();
+    reached.clear();
     view = LobbyView{};
     why = reason;
     go(At::Home);
 }
 
-void RoomPages::open_room(bool host, const std::string& with_code) {
+void RoomPages::open_room(bool host, std::function<OpenedRoom(LobbyOptions)> open) {
     LobbyOptions o = with.options();
     o.name = name.empty() ? "Player" : name;
     hosting = host;
-    if (host) {
-        opener.start([open = with.host, o]() mutable { return open(std::move(o)); });
-    } else {
-        opener.start([open = with.join, with_code, o]() mutable { return open(with_code, std::move(o)); });
-    }
+    opener.start([open = std::move(open), o]() mutable { return open(std::move(o)); });
     go(At::Opening);
 }
 
@@ -138,11 +167,13 @@ RoomPages::State RoomPages::update() {
     OpenedRoom room;
     if (opener.take(room)) {
         if (!room.lobby) {
-            home(address_where(room.why));
+            home(room.why);
         } else {
             lobby = std::move(room.lobby);
             forward = std::move(room.forward);
             code = room.code;
+            reached = room.address;
+            tried.clear();
             if (hosting && with.copied && !code.empty()) with.copied(code);
             pings_at = 0;
             go(At::Room);
@@ -194,24 +225,30 @@ RoomPage RoomPages::build() const {
     switch (at) {
         case At::Home: build_home(p); break;
         case At::Opening:
-            p.title = "Online";
+            p.kind = PageKind::Opening;
+            p.title = "Online Play";
             p.lines = {hosting ? "Opening a room..." : "Joining the room..."};
-            p.choices = {{CANCEL, "Cancel"}};
+            p.choices = {{.id = CANCEL, .text = "Cancel", .role = PageRole::Back}};
             p.at = CANCEL;
             break;
         case At::EnterCode:
-        case At::EnterName: build_entry(p); break;
+        case At::EnterName:
+        case At::EnterPort:
+        case At::EnterAddress: build_entry(p); break;
+        case At::ByAddress: build_by_address(p); break;
         case At::Room: build_room(p); break;
         case At::Settings: build_settings(p); break;
         case At::Remove:
+            p.kind = PageKind::Remove;
             p.title = "Remove a Player";
             for (auto& pl : view.players) {
                 if (pl.seat != 0) p.choices.push_back({PLAYER + pl.seat, pl.name});
             }
-            p.choices.push_back({BACK, "Back"});
+            p.choices.push_back({.id = BACK, .text = "Back", .role = PageRole::Back});
             p.at = BACK;
             break;
         case At::Leave:
+            p.kind = PageKind::Leave;
             p.title = view.host ? "Close the room?" : "Leave the room?";
             p.choices = {{STAY, "Stay"}, {LEAVE, view.host ? "Close Room" : "Leave Room"}};
             p.at = STAY;
@@ -221,39 +258,98 @@ RoomPage RoomPages::build() const {
 }
 
 void RoomPages::build_home(RoomPage& p) const {
-    p.title = "Online";
-    p.lines = {why.empty() ? "Play with friends on other computers." : why};
+    p.kind = PageKind::Home;
+    p.title = "Online Play";
+    p.trouble = !why.empty();
+    if (why.empty())
+        p.lines = {"Play with friends on other computers.",
+                   "They connect straight to yours, so play with people you trust."};
+    else p.lines = {why};
     p.choices = {{HOST, "Host a Room"}, {JOIN, "Join a Room"}};
-    p.choices.push_back({NAME, "Name: " + (name.empty() ? std::string("Player") : name)});
-    p.choices.push_back({CLOSE, "Back"});
+    if (with.by_address.host) p.choices.push_back({BY_ADDRESS, "By Address"});
+    p.choices.push_back({NAME, "Name", name.empty() ? std::string("Player") : name});
+    p.choices.push_back({.id = CLOSE, .text = "Back", .role = PageRole::Back});
     p.at = HOST;
 }
 
+void RoomPages::build_by_address(RoomPage& p) const {
+    p.kind = PageKind::ByAddress;
+    p.title = "By Address";
+    p.trouble = !why.empty();
+    if (why.empty())
+        p.lines = {"For when a room code doesn't get through.",
+                   "The host's router has to let the port in: the game asks it to, and says how it went."};
+    else p.lines = {why};
+    p.choices = {{HOST_PORT, "Host a Room"},
+                 {JOIN_ADDRESS, "Join a Room"},
+                 {PORT_NUMBER, "Port", port},
+                 {.id = BACK, .text = "Back", .role = PageRole::Back}};
+    p.at = HOST_PORT;
+}
+
 void RoomPages::build_entry(RoomPage& p) const {
-    bool is_code = at == At::EnterCode;
-    p.title = is_code ? "Room Code" : "Your Name";
-    if (is_code) p.lines = {why.empty() ? "The host has the room's code." : why};
+    p.kind = PageKind::Entry;
+    std::string line;
+    switch (at) {
+        case At::EnterCode:
+            p.title = "Room Code";
+            line = "Type the code the host gives you.";
+            p.columns = 8;
+            p.done = "Join";
+            break;
+        case At::EnterAddress:
+            p.title = "The Host's Address";
+            line = "The address and port the host's room shows, like 203.0.113.5:7100.";
+            p.columns = 13;
+            p.done = "Join";
+            break;
+        case At::EnterPort:
+            p.title = "Port";
+            line = "The UDP port to host on.";
+            p.columns = 10;
+            p.done = "OK";
+            break;
+        default:
+            p.title = "Your Name";
+            line = "What the others see you as.";
+            p.columns = 13;
+            p.done = "OK";
+            break;
+    }
+    p.trouble = !why.empty();
+    p.lines = {why.empty() ? line : why};
     p.typing = true;
-    p.entry = is_code ? dashed(typed) : typed;
+    p.letters = alphabet();
+    p.entry_max = entry_max();
+    p.pastes = with.pasted && (at == At::EnterCode || at == At::EnterAddress);
+    p.entry = at == At::EnterCode ? dashed(typed) : typed;
     p.entry_at = int(p.entry.size()) - 1;
 }
 
 void RoomPages::build_room(RoomPage& p) const {
+    p.kind = PageKind::Room;
     p.title = view.host && !code.empty() ? "Room Code: " + code : view.host ? "Your Room" : "The Room";
     if (view.stage == LobbyStage::Connecting) {
         p.lines = {"Waiting for the host to answer..."};
-        p.choices = {{LEAVE, "Cancel"}};
+        p.choices = {{.id = LEAVE, .text = "Cancel", .role = PageRole::Back}};
+        p.kind = PageKind::Opening;
         p.at = LEAVE;
         return;
     }
-    for (auto& pl : view.players) p.lines.push_back(player_line(pl));
+    p.code = code;
+    for (auto& pl : view.players) p.players.push_back(player_line(pl));
+    for (auto& who : view.ports) p.ports.push_back(page_port(view, who));
+    if (view.host && !reached.empty()) p.lines.push_back(reached);
     for (auto& pr : view.via_host) {
         const LobbyPlayer *a = player_at(view, pr.first), *b = player_at(view, pr.second);
         if (a && b) p.lines.push_back(a->name + " and " + b->name + " play through the host: more input delay.");
     }
     if (view.host) {
         if (!view.can_start && !view.not_yet.empty()) p.lines.push_back(view.not_yet);
-        p.choices = {{START, "Start", view.can_start}, {SETTINGS, "Settings"}, {LEAVE, "Close Room"}};
+        if (view.can_start) p.lines.push_back("Everyone is ready.");
+        p.choices = {{.id = START, .text = "Start", .can = view.can_start, .role = PageRole::Go},
+                     {SETTINGS, "Settings"},
+                     {.id = LEAVE, .text = "Close Room", .role = PageRole::Back}};
         p.at = START;
         return;
     }
@@ -269,22 +365,47 @@ void RoomPages::build_room(RoomPage& p) const {
         }
     } else if (ready()) {
         p.lines.push_back("Waiting for the host to start.");
+    } else {
+        p.lines.push_back(view.new_save ? "The match starts on a new save."
+                                        : "You play on a copy of the host's save. Yours isn't touched.");
     }
-    p.choices = {{READY, ready() ? "Not Ready" : "Ready", same_game}, {LEAVE, "Leave Room"}};
+    p.choices = {{.id = READY,
+                  .text = ready() ? "Not Ready" : "Ready",
+                  .can = same_game,
+                  .role = ready() ? PageRole::Plain : PageRole::Go},
+                 {.id = LEAVE, .text = "Leave Room", .role = PageRole::Back}};
     p.at = READY;
 }
 
 void RoomPages::build_settings(RoomPage& p) const {
+    p.kind = PageKind::Settings;
     p.title = "Settings";
     for (int i = 0; i < PORTS; i++) {
-        p.choices.push_back({PORT + i, "Player " + std::to_string(i + 1) + ": " + port_text(view, view.ports[i]), true,
-                             true});
+        std::string player = "Player " + std::to_string(i + 1);
+        p.choices.push_back({.id = PORT + i,
+                             .text = player,
+                             .value = port_text(view, view.ports[i]),
+                             .help = "Whose controller plays " + player + ".",
+                             .turns = true});
     }
-    std::string delay = view.delay == 0 ? "Auto" : std::to_string(view.delay);
-    p.choices.push_back({DELAY, "Input Delay: " + delay, true, true});
-    p.choices.push_back({SAVE, view.new_save ? "Save: New" : "Save: Yours", true, true});
-    if (view.players.size() > 1) p.choices.push_back({REMOVE, "Remove a Player"});
-    p.choices.push_back({BACK, "Back"});
+    p.choices.push_back({.id = DELAY,
+                         .text = "Input Delay",
+                         .value = view.delay == 0   ? "Auto"
+                                  : view.delay == 1 ? "1 frame"
+                                                    : std::to_string(view.delay) + " frames",
+                         .help = view.delay == 0 ? "As short as each connection allows."
+                                                 : "At least this much for everyone, for a connection that stalls.",
+                         .turns = true});
+    p.choices.push_back({.id = SAVE,
+                         .text = "Save",
+                         .value = view.new_save ? "New" : "Yours",
+                         .help = view.new_save ? "Everyone plays on a new save."
+                                               : "Everyone plays on a copy of your save.",
+                         .turns = true});
+    if (view.players.size() > 1) {
+        p.choices.push_back({.id = REMOVE, .text = "Remove a Player", .help = "Takes someone out of the room."});
+    }
+    p.choices.push_back({.id = BACK, .text = "Back", .role = PageRole::Back});
     p.at = PORT;
 }
 
@@ -313,19 +434,33 @@ void RoomPages::choose(int id) {
         return;
     }
     switch (id) {
-        case HOST: open_room(true, ""); return;
-        case JOIN:
-            why.clear();
+        case HOST: open_room(true, with.host); return;
+        case JOIN: {
             // a code just copied from a chat is most of the way there
-            typed = code_in(with.pasted ? with.pasted() : "");
-            typed.erase(std::remove(typed.begin(), typed.end(), '-'), typed.end());
-            if (typed.empty()) typed = CODE_ALPHABET.substr(0, 1);
-            go(At::EnterCode);
+            std::string c = code_in(with.pasted ? with.pasted() : "");
+            c.erase(std::remove(c.begin(), c.end(), '-'), c.end());
+            enter(At::EnterCode, c.empty() ? tried : c);
             return;
-        case NAME:
-            typed = name.empty() ? NAME_ALPHABET.substr(0, 1) : name.substr(0, MAX_NAME);
-            go(At::EnterName);
+        }
+        case NAME: enter(At::EnterName, name.substr(0, MAX_NAME)); return;
+        case BY_ADDRESS:
+            why.clear();
+            go(At::ByAddress);
             return;
+        case PORT_NUMBER: enter(At::EnterPort, port); return;
+        case JOIN_ADDRESS: enter(At::EnterAddress, address); return;
+        case HOST_PORT: {
+            int number = std::atoi(port.c_str());
+            if (number < 1 || number > 65535) {
+                enter(At::EnterPort, port);
+                why = PORT_RANGE;
+                return;
+            }
+            open_room(true, [open = with.by_address.host, number](LobbyOptions o) {
+                return open(uint16_t(number), std::move(o));
+            });
+            return;
+        }
         case SETTINGS: go(At::Settings); return;
         case REMOVE: go(At::Remove); return;
         case READY:
@@ -374,7 +509,13 @@ void RoomPages::back() {
             home("");
             return;
         case At::EnterCode:
-        case At::EnterName: home(""); return;
+        case At::EnterName:
+        case At::ByAddress: home(""); return;
+        case At::EnterPort:
+        case At::EnterAddress:
+            why.clear();
+            go(At::ByAddress);
+            return;
         case At::Room:
             if (view.players.size() < 2) leave_room();
             else go(At::Leave);
@@ -385,11 +526,64 @@ void RoomPages::back() {
     }
 }
 
-const std::string& RoomPages::alphabet() const { return at == At::EnterCode ? CODE_ALPHABET : NAME_ALPHABET; }
-size_t RoomPages::entry_max() const { return at == At::EnterCode ? CODE_LETTERS : MAX_NAME; }
+// ---- an entry ----
+
+void RoomPages::enter(At what, const std::string& with_text) {
+    why.clear();
+    typed = with_text;
+    go(what);
+}
+
+const std::string& RoomPages::alphabet() const {
+    switch (at) {
+        case At::EnterCode: return CODE_ALPHABET;
+        case At::EnterAddress: return ADDRESS_ALPHABET;
+        case At::EnterPort: return PORT_ALPHABET;
+        default: return NAME_ALPHABET;
+    }
+}
+
+size_t RoomPages::entry_max() const {
+    switch (at) {
+        case At::EnterCode: return CODE_LETTERS;
+        case At::EnterAddress: return MAX_ADDRESS;
+        case At::EnterPort: return MAX_PORT;
+        default: return MAX_NAME;
+    }
+}
+
+void RoomPages::entry_put(char c) {
+    if (!shown.typing || typed.size() >= entry_max()) return;
+    if (at == At::EnterCode && c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+    if (at == At::EnterAddress && c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if (alphabet().find(c) == std::string::npos) return;
+    typed += c;
+    why.clear();
+}
+
+void RoomPages::entry_paste() {
+    if (!shown.typing || !with.pasted) return;
+    std::string text = trimmed(with.pasted());
+    if (at == At::EnterCode) {
+        text = code_in(text);
+        if (text.empty()) {
+            why = "There is no room code to paste: copy it first.";
+            return;
+        }
+    }
+    typed.clear();
+    for (char c : text) {
+        if (c == '\n' || c == '\r') break;
+        entry_put(c);
+    }
+}
 
 void RoomPages::entry_turn(int by) {
-    if (!shown.typing || typed.empty()) return;
+    if (!shown.typing) return;
+    if (typed.empty()) {
+        entry_next();
+        return;
+    }
     const std::string& a = alphabet();
     int n = int(a.size());
     size_t i = a.find(typed.back());
@@ -410,20 +604,46 @@ void RoomPages::entry_next() {
 
 void RoomPages::entry_erase() {
     if (!shown.typing) return;
-    if (typed.size() <= 1) {
+    if (typed.empty()) {
         back();
         return;
     }
     typed.pop_back();
+    why.clear();
 }
 
 void RoomPages::entry_done() {
     if (!shown.typing) return;
-    if (at == At::EnterName) {
-        name = trimmed(typed);
-        if (with.save_name) with.save_name(name);
-        home("");
-        return;
+    switch (at) {
+        case At::EnterName:
+            name = trimmed(typed);
+            if (with.save_name) with.save_name(name);
+            home("");
+            return;
+        case At::EnterPort: {
+            int number = std::atoi(typed.c_str());
+            if (number < 1 || number > 65535) {
+                why = PORT_RANGE;
+                return;
+            }
+            port = std::to_string(number);
+            if (with.by_address.save_port) with.by_address.save_port(port);
+            why.clear();
+            go(At::ByAddress);
+            return;
+        }
+        case At::EnterAddress:
+            if (typed.find(':') == std::string::npos) {
+                why = "The port is missing: it goes after the address and a colon, like 203.0.113.5:7100.";
+                return;
+            }
+            address = typed;
+            if (with.by_address.save_address) with.by_address.save_address(address);
+            open_room(false, [open = with.by_address.join, to = address](LobbyOptions o) {
+                return open(to, std::move(o));
+            });
+            return;
+        default: break;
     }
     RoomSecret secret;
     CodeRead r = read_room_code(typed, secret);
@@ -431,7 +651,8 @@ void RoomPages::entry_done() {
         why = typed.size() < CODE_LETTERS ? "A room code has 12 letters and digits." : code_read_why(r, dashed(typed));
         return;
     }
-    open_room(false, room_code_text(secret));
+    tried = typed;
+    open_room(false, [open = with.join, to = room_code_text(secret)](LobbyOptions o) { return open(to, std::move(o)); });
 }
 
 }  // namespace netplay

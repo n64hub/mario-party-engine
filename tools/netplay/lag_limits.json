@@ -3,6 +3,7 @@
   "profiles": {
     "clean": {"delay_frames": 3, "stall_ms_per_min": 1000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 50},
     "lan": {"delay_frames": 3, "stall_ms_per_min": 1000, "longest_stall_ms": 60, "input_to_screen_p95_ms": 50},
+    "home": {"delay_frames": 6, "stall_ms_per_min": 3000, "longest_stall_ms": 100, "input_to_screen_p95_ms": 90},
     "rtt30": {"delay_frames": 6, "stall_ms_per_min": 1500, "longest_stall_ms": 60, "input_to_screen_p95_ms": 70},
     "rtt60": {"delay_frames": 7, "stall_ms_per_min": 1500, "longest_stall_ms": 80, "input_to_screen_p95_ms": 100},
     "rtt120": {"delay_frames": 10, "stall_ms_per_min": 2000, "longest_stall_ms": 120, "input_to_screen_p95_ms": 150},

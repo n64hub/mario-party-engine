@@ -1,4 +1,4 @@
-// The Online menu's room: lobby.h says what it is and how its packets look.
+// Online play's room: lobby.h says what it is and how its packets look.
 //
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md), Copyright (C) 2026
 // drwienerful, GPL-3.0-or-later. The protocol is new.
@@ -241,7 +241,16 @@ struct Lobby::State {
             if (!v.not_yet.empty()) break;
             if (p.check == Check::Waiting) v.not_yet = "Checking " + p.name + "'s game.";
             else if (p.check == Check::Different) v.not_yet = p.name + "'s game differs from yours.";
-            else if (!p.ready) v.not_yet = "Waiting for " + p.name + " to be ready.";
+        }
+        if (v.not_yet.empty()) {
+            std::vector<std::string> unready;
+            for (auto& p : v.players) {
+                if (!p.ready) unready.push_back(p.name);
+            }
+            for (size_t i = 0; i < unready.size(); i++) {
+                v.not_yet += (i == 0 ? "" : i + 1 < unready.size() ? ", " : " and ") + unready[i];
+            }
+            if (!unready.empty()) v.not_yet = "Waiting for " + v.not_yet + " to be ready.";
         }
         for (auto& p : v.players) {
             if (!v.not_yet.empty()) break;

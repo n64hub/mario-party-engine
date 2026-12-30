@@ -70,11 +70,6 @@ add_executable(netplay_room_pages test/room_pages.cpp)
 target_link_libraries(netplay_room_pages PRIVATE netplay_core)
 add_test(NAME netplay_room_pages COMMAND netplay_room_pages)
 
-# The same pages drawn in a game's look, by presses alone; --pictures <dir> writes what it draws.
-add_executable(netplay_room_screen test/room_screen.cpp)
-target_link_libraries(netplay_room_screen PRIVATE netplay_core)
-add_test(NAME netplay_room_screen COMMAND netplay_room_screen)
-
 # UPnP against a stand-in router on 127.0.0.1 (upnp.h).
 add_executable(netplay_upnp test/upnp.cpp)
 target_link_libraries(netplay_upnp PRIVATE netplay_core)
@@ -84,3 +79,8 @@ add_test(NAME netplay_upnp COMMAND netplay_upnp)
 add_executable(netplay_relaunch test/relaunch.cpp)
 target_link_libraries(netplay_relaunch PRIVATE netplay_core)
 add_test(NAME netplay_relaunch COMMAND netplay_relaunch)
+
+# Math that gives the same bits on every PC (../same_math.h), for what a program makes and the game reads.
+add_executable(netplay_same_math test/same_math.cpp)
+target_compile_features(netplay_same_math PRIVATE cxx_std_20)
+add_test(NAME netplay_same_math COMMAND netplay_same_math)

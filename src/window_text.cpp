@@ -10,6 +10,7 @@
 #include "recomp.h"
 #include "librecomp/config.hpp"
 #include "recompui/config.h"
+#include "match_settings.h"
 #include "window_text.h"
 
 namespace {
@@ -41,5 +42,6 @@ void mp_window_text::add(recomp::config::Config& general) {
 extern "C" void recomp_window_text_clean(uint8_t* rdram, recomp_context* ctx) {
     (void)rdram;
     auto value = recompui::config::get_general_config().get_option_value(window_text_option);
-    ctx->r2 = (static_cast<WindowText>(std::get<uint32_t>(value)) == WindowText::HideDuringAnimation) ? 1 : 0;
+    const auto text = static_cast<WindowText>(mp_match_setting(window_text_option, std::get<uint32_t>(value)));
+    ctx->r2 = (text == WindowText::HideDuringAnimation) ? 1 : 0;
 }

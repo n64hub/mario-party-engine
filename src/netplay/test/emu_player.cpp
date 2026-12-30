@@ -3,13 +3,13 @@
 // GPU or ROM. Its "game" is 2 MB of RDRAM changed each frame from the agreed inputs only, plus a range each copy fills
 // with its own noise (on the noise list), so two copies in step have the same fingerprint every frame.
 //
-//   netplay_emu --frames N [--fps 60] [--linger-ms 3000]
+//   netplay_emu --frames N [--fps 60] [--linger-ms 3000] [--hitch-ms 300 --hitch-every 200]
 //   netplay_emu --join-room HOST:PORT --room-game GAME_ID [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --host-code --room-players N [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --join-code CODE [--name NAME] [--room-seconds 120] --frames N ...
 //   ... --relaunch: the room's match is played by a new copy of this program (relaunch.h)
 //
-// --join-room joins a game's Online room (lobby.h, the engine's Online menu) at HOST:PORT as a player does, with the
+// --join-room joins a game's Online room (lobby.h, online play's screen) at HOST:PORT as a player does, with the
 // game id's room key (room_key), says it is ready and prints each change of the room on stderr; once the host starts
 // the match it plays it as below, on the room's socket and settings. Its game is this made-up one, so a game's room
 // shows it as a different game, as it must, and its host can't start with it there.
@@ -25,7 +25,8 @@
 //
 // Pads: MPNET_PADS (pads.h), random:<1000 + seat> by default. It plays N frames at --fps (a frame that had to wait
 // for the others is late, and the next is a frame after it, as a game's would be at its next vblank), then plays on
-// for --linger-ms, so a copy that finishes first does not leave the others waiting, and leaves. MPNET_LAG,
+// for --linger-ms, so a copy that finishes first does not leave the others waiting, and leaves. --hitch-ms: its PC
+// stops for that long every --hitch-every frames (a disk, a shader, another program), and plays on. MPNET_LAG,
 // MPNET_RECORD and MPNET_LOG work as in a game. Prints one JSON line of results; exits 0 when it played N frames.
 #include <algorithm>
 #include <chrono>
@@ -208,6 +209,8 @@ int main(int argc, char** argv) {
     uint32_t frames = uint32_t(std::strtoul(arg(argc, argv, "--frames", "600"), nullptr, 10));
     double fps = std::strtod(arg(argc, argv, "--fps", "60"), nullptr);
     int64_t linger_ms = std::strtoll(arg(argc, argv, "--linger-ms", "3000"), nullptr, 10);
+    int64_t hitch_ms = std::strtoll(arg(argc, argv, "--hitch-ms", "0"), nullptr, 10);
+    uint32_t hitch_every = std::max(1u, uint32_t(std::strtoul(arg(argc, argv, "--hitch-every", "200"), nullptr, 10)));
     if (frames == 0 || fps <= 0) {
         std::fprintf(stderr, "netplay_emu --frames N [--fps 60] [--linger-ms 3000], set up by MPNET_*\n");
         return 2;
@@ -329,6 +332,9 @@ int main(int argc, char** argv) {
             play(ram, a, own);
             if (played < frames && ++played == frames) {
                 linger_until = clock::now() + std::chrono::milliseconds(linger_ms);
+            }
+            if (hitch_ms > 0 && played < frames && played % hitch_every == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(hitch_ms));
             }
         }
         if (clock::now() >= linger_until) break;

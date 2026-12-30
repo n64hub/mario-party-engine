@@ -20,7 +20,7 @@ connectivity checks for the punch itself. No other project's punch code was read
    peer's address while the peer is still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
    the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
-   UPnP). The Online menu shows it on its page, where Join by address is.
+   UPnP). Online play's screen shows it in a room hosted by address.
 
 ### Room codes and the mailbox
 
@@ -45,7 +45,7 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 - **Joining.** The guest reads the code, opens a socket, gathers, posts `g <its line>`, waits up to 15 s for the host's
   line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
 - **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
-  host's line came); or the punch's sentence (step 4). Each points to hosting or joining by address and port.
+  host's line came); or the punch's sentence (step 4). Each points to By Address.
 
 `MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
 `MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
@@ -57,7 +57,7 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
 | `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
-| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, The Online menu), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
+| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, Online play's screen), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
 a room joined by address uses no mailbox. UPnP never leaves the home network.
@@ -77,7 +77,7 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **Room codes only.** The mailbox carries the offer and the answer (SDP: ICE candidates, the DTLS fingerprint) where
   the desktop carries the punch lines. The guest posts `o <nonce> <offer>`; the host posts `h` when the room opens,
   then `a <nonce> <answer>` for each guest it answers; the guest waits 15 s for the answer and 10 s more for the
-  channel to open. The Online menu has no UDP port, no Host by port and no Join by address, and no Online at all
+  channel to open. Online play's screen has no By Address there, and there is no Online at all
   without a mailbox. A note may be 3000 bytes (an SDP with its candidates is 500-1500), sealed as on the desktop.
 - **The mailbox is read every second** (`GET <server>/<topic>/json?since=all&poll=1`, XMLHttpRequest from the room's
   thread): a page can't read a stream as it comes. A note is read once (by its id).
@@ -258,10 +258,19 @@ zeroing and the test tools are his; the credit lines in each file say which part
   the start, so two guests are taken to be as far apart as the farther of them is from the host; a pair farther apart,
   or one that goes through the host, is caught up by the first window's timing. Every seat starts at the highest of these, so the first frames are the same
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
-  30 frames); the host moves each seat's delay: up at once by what a report was late (beyond what the copy is ahead of
-  the others, the pace's business; half the delay again at most, so a player who drops for a few seconds comes back
-  to a delay that fits the network, not the drop), down by the whole frames it had to spare after 8 windows in a row
-  with more than a frame to spare at every copy, and only from windows after the last change took hold. A seat
+  30 frames); the host moves each seat's delay to what those windows needed. A window needed the delay it had, less
+  what its reports had to spare or more what the latest was late (beyond what the copy is ahead of the others, the
+  pace's business). The delay goes up to what the last 20 windows needed but for a few hitches (below), half the delay again at
+  most at a time (so a player who drops for a few seconds comes back to a delay that fits the network, not the drop),
+  and comes down to what the last 40 needed, after 8 windows at least, or 2 with four frames or
+  more to spare. Only windows after the last change took hold count. The worst one is left out because a single packet
+  the network held up is a hitch that is over before the delay could change, while a longer delay is felt in every
+  press after it; a second one within the 20 is the network's way, and the delay stays up for it. But the more delay a
+  window asks for beyond the usual (the median of them), the more windows must ask: two for 30 ms more, three for 60,
+  four for 90, and so on. A player's PC that stops for 300 ms every seven seconds had brought every press of theirs to
+  9 frames (30 a second), and the stops were still felt; now it is 3. Before, it went up
+  for each late packet and down again after 8 quiet windows: between two PCs on two home lines (8 ms, a packet now and
+  then 50-120 ms late) that was 97 changes in 10 minutes. A seat
   moves up by repeating its last report for the frames in between, and down by leaving out a report the same as the
   one before it, so no button is lost. `MPNET_DELAY` (the room's input delay) is every player's least delay: 0, Auto,
   the least that does not stall.
@@ -287,11 +296,17 @@ zeroing and the test tools are his; the credit lines in each file say which part
 ### The game check at connect
 
 Each copy describes itself as a list of items (`game_set.h`): the program (its version and the SHA-256 of the
-executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), the
-settings two copies must share to stay in step, and the play options. A guest whose program, ROM, mods or settings
-differ from the host's is refused, and both sides are told what differs, one line each ("Player 2 has a different ROM
-from the host's", "Player 2 lacks the mod ..."). Play options are never a reason to refuse: the host's apply for the
-match (Board Movement, Map Scrolling, Character Models, Input Lag, whatever the game lists).
+executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), and the
+play options. A guest whose program, ROM or mods differ from the host's is refused, and both sides are told what
+differs, one line each ("Player 2 has a different ROM from the host's", "Player 2 lacks the mod ...").
+
+Play options (`Hooks::options`) are never a reason to refuse: the host's apply for the match. They are Mario Party 3's
+skips, and every setting that changes what a game computes (Board Movement, Map Scrolling, Character Models, Message
+Box Text; Mario Party 1's and 2's 2D Backgrounds too), which a game lists with `setting_option(key)`. Code that reads
+such a setting asks `mp_match_setting(key, own)` (`src/match_settings.h`): the host's value while a match lasts, on
+the host too, so a change made in the menus mid-match waits until it is over, and the player's own otherwise. Nothing
+is written to a player's settings. `Hooks::settings` still refuses, for a setting that can't follow the host's; no
+game lists one. Everything else (the window's shape, frame rate, resolution, sound) is each player's own.
 
 ### Saves over the network
 
@@ -389,14 +404,14 @@ to `mp_play_aspect_ratio`:
   stage widenings, the parade, Blooper and Honeycomb places, the Cake Factory items and the Bowser Space text box. Its
   five `board_back_stage_widened` calls (widescreen.c) become `board_back_stage_widened_at` with the play aspect. Its
   five `board_back_4x3()` gates need the view zoomed by the play aspect. The 2D Backgrounds setting
-  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match checks.
+  (`recomp_bg_zoom_2d`) also chooses play writes, so it has to be one of the settings a match takes from the host.
 - **Mario Party 3**: the board's and the duel board's camera clamps (`map_past_4x3` in background.c and
   duel_background.c), the backdrop model's widening (backdrops.c), Cheep Cheep Chase's water, props and braziers (its
   patch and us.toml's hooks), the Tidal Toss wall's radius, the board's hide test and the Lakitu's x in us.toml. The
   rest only draw: the 2D background's zoom, the split screens' edges (widescreen.c) and recomp_api.cpp's list
   rewriters.
 - **All three**: Message Box Text (`recomp_window_text_clean`, src/window_text.cpp) hides a box's text by writing its
-  sprites' attributes in RDRAM, so it is one of the settings a match checks in every game.
+  sprites' attributes in RDRAM, so it is one of the settings a match takes from the host in every game.
 - **All three** pick a board's tiles by `board_back_side` of the play aspect (background.c, and Mario Party 3's
   duel_background.c): see A board's tiles.
 
@@ -445,11 +460,11 @@ recording: replay with the same ones.
 ### Running it
 
 Nothing in a release starts netplay by itself: with no `MPNET_*` variable set the native does nothing, and a player
-sees no Online menu (The Online menu, below). For a test, set these before the game starts:
+is online only through online play's screen (below). For a test, set these before the game starts:
 
 | Variable | Meaning |
 | --- | --- |
-| `MPNET_ONLINE=1` | show the Online menu (a tester's switch: hidden without it, and with any other value) |
+| `MPNET_ONLINE=0` | hide online play (a web page hides it unless this is `1`) |
 | `MPNET_HOST=<port>` | host on this UDP port |
 | `MPNET_JOIN=<host:port>` | join a host |
 | `MPNET_REPLAY=<file>` | play a recording back |
@@ -467,6 +482,8 @@ sees no Online menu (The Online menu, below). For a test, set these before the g
 | `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
 | `MPNET_RESTART_AT=<n>[x<k>]` | a test: the game starts over in place n frames after its boot, k times (1), and connects on the boot after |
+| `MPNET_ONLINE_AT=<n>` | a test: online play's screen opens n frames after the game's boot, wherever the game is |
+| `MPNET_CLIPBOARD=0` | a test: a room's code neither goes to the clipboard nor comes from it |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
 | `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
 | `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
@@ -477,7 +494,7 @@ sees no Online menu (The Online menu, below). For a test, set these before the g
 ### Hooking a game in
 
 A game fills `mp_netplay::hooks()` (`src/netplay/engine_native.h`) before its first frame: its noise list, its play
-options and how to apply them, the settings that must match, its turn save and restart, a held screen while waiting,
+options (the host's settings among them) and how to apply them, its turn save and restart, a held screen while waiting,
 and a message box. The engine fills in the rest of `netplay::Game` itself: the game's id and RDRAM, the program, ROM
 and mods for the game check, and the save every copy plays on.
 
@@ -514,45 +531,34 @@ the checker hashes whichever game is live. The noise list and the patches' state
 a program fills `hooks()` with ones that ask which game is live each frame. Its own files that the games read go with
 the save (`set_extra_save`, Saves over the network).
 
-### The Online menu
+### Online play's screen
 
-**Hidden from players until online play is tested.** Every build is the same, but the menu shows only when a tester
-sets `MPNET_ONLINE=1` before the game starts (`netplay::online_menu_on`, asked by `mp_netplay_menu::add_option`):
+**On for every player, and called experimental.** The screen's heading says so: the word comes off when enough people
+have played it. `MPNET_ONLINE=0` hides online play (`netplay::online_menu_on`). On a web page it is the other way
+round: hidden unless the address has `?MPNET_ONLINE=1`, until it has been played between real browsers. The test knobs
+under Running it (`MPNET_HOST`, `MPNET_JOIN`, ...) ask no switch: they are the testers' and the harness's.
 
-- **Windows:** a `.bat` file beside the game's `.exe`, started instead of the game:
+One screen, the same in every game (`src/netplay/online_screen.h`), opened from the start menu and from
+inside the game: from a place of its own among the game's modes, which the game's patches make (Online in a game's own
+menus, below). It is drawn by recompui over the game's picture, in the
+Mario Party 64 look clintosfan designed for these programs' menus: a dark framed panel with a colourful heading, tabs
+in the four players' colours and gold buttons (`src/netplay/online_look.h`; the heading is `art/online_play.svg`,
+drawn for this). It replaces the handover's outside launcher, portable copy, shared-memory room and pinned download.
 
-  ```bat
-  @echo off
-  set MPNET_ONLINE=1
-  start "" "%~dp0<the game>.exe"
-  ```
-
-  or a user environment variable (Settings, "Edit environment variables for your account": `MPNET_ONLINE`, value
-  `1`; or `setx MPNET_ONLINE 1` in a terminal), which every game started afterwards sees.
-- **Linux:** `MPNET_ONLINE=1 ./<the game>` (or `export MPNET_ONLINE=1` in the shell that starts it).
-
-Each game's release card that adds online play ships it this way, off. Turning it on for everybody is amazingalek's
-call once online play is tested; that is a card of its own, which removes the switch. The test knobs under Running it
-(`MPNET_HOST`, `MPNET_JOIN`, ...) need no switch: they are the testers' and the harness's.
-
-`src/netplay/menu.h` puts **Online** on a game's start menu (recompui, in the game window). It replaces the handover's
-outside launcher, portable copy, shared-memory room and pinned download: everything happens in the game itself.
-
-- **The page.** The player's name, Host on a UDP port (7100 by default), or Join by the host's `address:port`; Host
-  with a room code and Join by one too (room codes, above; none with `MPNET_MAILBOX=off`, and `set_room_codes`
-  replaces them). The name, port and last
-  address are kept in `online.txt` in the game's config folder. Text fields need a keyboard (recompui has no
-  on-screen one).
+- **The pages.** Host a Room, Join a Room, the player's name, and By Address: hosting on a UDP port (7100 by default)
+  or joining the host's `address:port`, for where a room code doesn't get through. A hosted room's code is put on the
+  clipboard, and Join starts with a code found there. The name, port and last address are kept in `online.txt` in the
+  game's config folder. Letters are typed on the keyboard or picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
-  is the same (the game check before the match: program, ROM, mods in order, settings), with each difference spelled
+  is the same (the game check before the match: program, ROM, mods in order), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
   does not stall, or at least 1-10 frames) and the save (the host's, which every player plays a copy of, or a new
   one). Start is open only when every player is ready, on the same game and has a port. In a room of 3-4 the guests
   test their own links to each other on the room's socket (`LINK`), and once two have been in the room together for
-  2 s without each hearing the other, every player's room page says so under the players: "Ann and Bob can't reach
+  2 s without each hearing the other, every player's room says so under the players: "Ann and Bob can't reach
   each other directly: their pads will go through the host, which adds input delay for both." The host can still
-  start; the line goes when the two hear each other. Hosting asks STUN for the public address to show (the table
-  above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
+  start; the line goes when the two hear each other. Hosting by address asks STUN for the public address to show (the
+  table above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
   the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
 - **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
   its description file names its WANIPConnection (or WANPPPConnection) service, and SOAP calls to it ask for its
@@ -564,7 +570,7 @@ outside launcher, portable copy, shared-memory room and pinned download: everyth
   removed when the match ends, or when the room closes without one; a crashed game's lasts until its hour is up, and
   the next host on that port replaces it. `MPNET_UPNP=0` turns it off; `MPNET_UPNP_SSDP=<ip:port>` sends the search
   to a stand-in router instead of the whole home network.
-- **In the match.** The menu's boxes over the game: waiting for a player, a player who left, a match repaired or
+- **In the match.** `src/netplay/menu.h`'s boxes over the game, in the same look: waiting for a player, a player who left, a match repaired or
   restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
 
 The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
@@ -572,77 +578,63 @@ to a new one, SET for its game set in pieces, ROOM from the host, BYE, and LINK 
 anyone with the address, so the key is no secret; it keeps other programs' and other games' packets out (What the network can and
 can't do, above).
 
-A game shows it by registering, in its launcher setup, every program that does (Trinity included):
+A game has it by registering, in its launcher setup:
 
 ```cpp
 mp_netplay::register_game();
 menu->add_start_game_or_load_rom_option();
-mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);  // "Online", under Start Game
+mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id, true);
 ```
 
-and building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
+`add_option` tells the engine which game it is. Its last argument, `in_start_menu`, also adds "Online Play
+(Experimental)" to the start menu, which opens the same screen: every game asks for it, as its place inside the game is
+easy to miss. A web page always gets it. Registering also needs
+building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
 ${MP_NETPLAY_SOURCES})`; a game's own list misses the next file added here, and only a full link shows it), with
 `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl `udp.cpp` and `mailbox.cpp` also
 name their library to the linker, so a program linking another game's netplay objects without that game's CMake still
 links. A program that doesn't register
-shows no Online, nor does one that does without `MPNET_ONLINE=1` (above). The match starts from the room's
+shows no Online, nor does one with `MPNET_ONLINE=0` (above). The match starts from the room's
 Start: each copy takes the room's settings and socket (`mp_netplay::play_match`) and starts the game, and the game's
 first `mp_netplay_flush` plays it.
 
 The harness joins a game's room as a player does: `netplay_emu --join-room HOST:PORT --room-game <game_id>` (its
 header), printing each change of the room. Its game is made up, so a real game's room shows it as a different game,
-with Start closed, which is how the menu was checked in Mario Party 3 (a Linux build at its start menu, Online,
-Host, and the emulated player in the room). `netplay_lobby` (below) tests the room itself: joining, the game check, the
+with Start closed. `netplay_lobby` (below) tests the room itself: joining, the game check, the
 ports, starting a match on the room's socket, leaving, a full room, and the guests' links (a guest that can reach
 only the host is named on every room page, with each other guest, as going through the host).
 
 ### Online in a game's own menus
 
-`src/netplay/room_pages.h` has the pages of a room for a game that shows Online among its own modes: the first page
-(Host a Room, Join a Room, the player's name), the room's code and the name to type by controller, the room with its
-players, ready and Start, the host's settings (who plays each port, the input delay, the save, removing a player), and
-leaving. A page is a title, lines of text, a list of choices and where the cursor starts, with no drawing: the game
-shows it in its own menu's look and hands the player's presses in, so what the pages say and do is the same in every
-game. `RoomPage::version` goes up when anything on the page changes (another player's ready, say), so a game redraws
-only then, and `screen` when it is another page.
+The game's patches put Online among its modes, in its own look (a line in Mario Party's Warp Pipe list, a cloud on
+Mario Party 2's sign, the red grid on Mario Party 3's mode select), and open the screen from there with the engine's natives
+(`src/netplay/room_natives.cpp`), each with a line in the game's `patches/syms.ld`:
 
-- The game shows its Online only when `mp_netplay_menu::game_pages_on()`: where the start menu shows one
-  (`MPNET_ONLINE=1`) and there are room codes. The pages are `mp_netplay_menu::game_pages()`: this game's, with the
-  room codes, the check and the name the start menu's Online uses, so a player there and one in the game's own menu
-  can share a room.
-- A hosted room's code is put on the clipboard, and Join starts with a code found there, so a code from a chat needs no
-  typing. Hosting or joining by address and port is the start menu's only.
-- When `update()` says Started, the game hands `take_match()` to `restart_into_match` (below).
-
-A game that draws its pages in a patch, in its own C, builds nothing on `room_pages.h` itself:
-`src/netplay/room_natives.cpp` has natives for it (`mp_room_on`, `mp_room_open`, `mp_room_update`, `mp_room_version`,
-`mp_room_page`, `mp_room_press`), which hand the patch the page as a plain struct, take its presses and hand a started
-match on. `patches/room_page.h` has the struct and says how a menu's loop uses them; the game gives each native a line
-in its `patches/syms.ld`. Players name themselves, so every text a patch gets is printable ASCII, cut to its size.
-
-`netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
-
-A game with no menu it can put the pages in has the engine draw them over the running game
-(`src/netplay/room_overlay.h`):
-
-```cpp
-mp_netplay_menu::set_room_skin(skin);        // once, when the game's own images are at hand
-if (mp_netplay_menu::show_room()) ...        // the player chose Online
-while (mp_netplay_menu::room_showing()) ...  // the game's menu waits; false: the player left the room
+```c
+if (mp_online_on()) ...             // there is online play, and this isn't a match: show the game's Online
+if (mp_online_show()) {             // the player chose it
+    while (mp_online_showing()) {   // the game's menu waits; false: the player left the screen
+        HuPrcVSleep();
+        sound = mp_online_sound();  // 1 opened, 2 closed, 3 the cursor moved, 4 chosen, 5 back, 0 none
+    }                               // the game plays its own sound for each
+}
 ```
 
-- The look is the game's (`netplay::RoomSkin`, `room_skin.h`): a window frame whose corners keep their size, the letters,
-  the cursor's pictures, the colours, and a callback that plays its sounds (opened, closed, moved, confirmed, back). The
-  images are plain RGBA, which a game decodes from its ROM. What a skin leaves out isn't drawn or heard.
-- The window is laid out in the game's 320x240 and drawn on recompui's layer, over the game's picture, as large as the
-  window has room for and in its middle, at any aspect.
-- Every player's own A, B, Start, D-pad and stick work the room. The game's pads read as let go from when the room shows
-  until it is gone and the buttons that closed it are up. The settings menu opens over the room and closes back to it.
+- Every player's own A, B, Start, D-pad and stick work the screen, as do the keyboard and the mouse. The game's pads
+  read as let go from when it shows until it is gone and the buttons that closed it are up. The settings menu opens
+  over it and closes back to it.
 - Start calls `restart_into_match` itself (below); if the new copy can't start, the room says why.
+- C++ opens it with `mp_netplay_menu::show_room` (`src/netplay/room_overlay.h`), which also takes what to draw behind it
+  where no game runs (`set_room_backdrop`).
 
-`src/netplay/room_screen.h` is the part that needs no window: the pages as rectangles of one picture. The ctest
-`netplay_room_screen` plays a host and a guest through it with a made-up skin (`test/test_skin.h`);
-`netplay_room_screen --pictures <dir>` also writes each page as a BMP.
+What the pages say and do is `src/netplay/room_pages.h`, with no drawing: a page is a title, lines of text, a list of
+choices and where the cursor starts, and takes the player's presses. `RoomPage::version` goes up when anything on the
+page changes (another player's ready, say), so the screen redraws only then, and `screen` when it is another page.
+`netplay_room_pages` (a ctest) plays a host and a guest through the pages, from the first to a started match.
+
+A patch can draw the pages itself instead: the `mp_room_*` natives in `room_natives.cpp` hand it the page as a plain
+struct and take its presses (`patches/room_page.h` has the struct and says how a menu's loop uses them). Players name
+themselves, so every text a patch gets is printable ASCII, cut to its size.
 
 ### Starting the game again into a match
 
@@ -676,7 +668,7 @@ The new copy's first `mp_netplay_flush` takes the match (`netplay::take_handed_m
 again (trying for 10 s while the old copy quits), so the routers' mappings, the hole punch's included, still lead
 to it, renews the router forward as its own, drops the room's packets still in flight, and connects. If the port
 can't be had, it says so in the game's message box and the game plays on alone. The test settings (`MPNET_LOG`,
-`MPNET_RECORD`, ...) are read from the environment again, as for a match from the start menu.
+`MPNET_RECORD`, ...) are read from the environment again, as for a match from a launcher.
 
 A router that moved the forward to another port (UPnP, above) gave the room that port outside, and the new copy asks
 for the same one again, which the router normally still gives to this PC. A page can't start another copy of itself,
@@ -685,7 +677,7 @@ both ways and taking it up; `test_room_code.py` plays a host and a guest by code
 (`netplay_emu --relaunch`).
 
 A game whose build lists the engine's sources one by one lists `src/netplay/{relaunch,room_open,room_pages}.cpp` too
-(`engine_native.cpp` and `menu.cpp` call them), with `room_screen.cpp` and `room_overlay.cpp` for the room over the game, or moves to `src/netplay/sources.cmake`.
+(`engine_native.cpp` and `menu.cpp` call them), or moves to `src/netplay/sources.cmake`, which also has the screen.
 
 ### Testing the core
 
@@ -695,11 +687,11 @@ packet loss, that a planted difference is caught at its frame, repaired 256 byte
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
 that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
 all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
-the Online menu's room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
-a started match playing frames, leaving, a full room, the cookie) and the Online menu's switch (`online`: no Online
-with `MPNET_ONLINE` unset, `0` or anything but `1`). Engine CI builds and runs both on Linux and Windows (`ctest`).
-`engine_native.cpp`, `menu.cpp` and `room_overlay.cpp` include recompui, librecomp and ultramodern, which only a game's build has, so this
-build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
+the room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
+a started match playing frames, leaving, a full room, the cookie) and online play's switch (`online`: on,
+unless `MPNET_ONLINE` is `0`). Engine CI builds and runs both on Linux and Windows (`ctest`).
+`engine_native.cpp`, `menu.cpp`, `room_overlay.cpp` and the `online_*.cpp` include recompui, librecomp and ultramodern,
+which only a game's build has, so this build leaves them out; engine CI's `mp3` job compiles them, on Linux and Windows: Mario Party 3's CI compiles every
 `src/netplay` source the game doesn't list yet with the game's headers (its `EngineNetplayCompileCheck`).
 
 ```sh
@@ -727,6 +719,7 @@ lag numbers:
    | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
    | 4p bad, 1-2 via the host | 4 | bad; guests 1 and 2 have no link of their own, so theirs go through the host |
    | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
+   | 2p home, a PC that hitches | 2 | two homes in one country, 30 frames a second; seat 1 stops for 300 ms every 220 frames, and the delay must stay short |
    | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
 
    A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings
@@ -808,63 +801,71 @@ and 4 players, 1800 frames (30 s) each, at 60 frames a second, and prints this t
 one thing at a time: `rttN` is a steady N ms round trip on every link (each guest's to the host, and in 3-4 player
 matches every two guests' own); `jitterN` is a 60 ms round trip with up to N ms more each way, packet by packet;
 `lossN` is a 60 ms round trip losing N% of packets each way; `bad` and `awful` are the CI's (all of it at once).
-Measured on the build server (32 cores, other teams' jobs beside it), 18 Dec 2026: before every two guests linked
-straight (the reports of 3-4 player matches through the host) and after. The before run had the server at a load of
-6-11, the after one at 25-36.
+Measured on the build server (32 cores, other teams' jobs beside it): 18 Dec 2026, when the delay followed the worst of
+a seat's last windows, and 30 Dec 2026, with the delay its last windows needed but for one (Input delay above). `home`
+(two homes in one country) is new on 30 Dec. 37 of the 39 matches held their limits the first time; `jitter5` at 2 and 3
+players stalled for 0.2-0.3 s at the same instant as every other match running, the server's own stop, and are the
+numbers of their second run, as are `rtt200` at 2 and 3.
 
 | Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| lan | 2 | 1-2 → 1-2 | 219.1 → 150.0 | 17.5 → 21.4 | 17.3 / 34.4 → 18.2 / 34.9 |
-| lan | 3 | 1-2 → 1-2 | 301.5 → 94.3 | 24.3 → 21.7 | 33.7 / 37.5 → 20.6 / 33.9 |
-| lan | 4 | 1-2 → 1-2 | 320.0 → 28.2 | 25.1 → 5.5 | 33.8 / 45.6 → 23.1 / 32.2 |
-| rtt30 | 2 | 2-3 → 2-3 | 136.1 → 76.0 | 13.1 → 22.3 | 33.9 / 50.4 → 34.8 / 52.1 |
-| rtt30 | 3 | 2-3 → 2-3 | 232.2 → 21.1 | 15.1 → 10.6 | 50.6 / 55.9 → 34.9 / 51.3 |
-| rtt30 | 4 | 2-4 → 2-3 | 230.5 → 65.6 | 15.2 → 14.3 | 54.6 / 70.7 → 36.6 / 51.4 |
-| rtt60 | 2 | 2-4 → 2-4 | 289.3 → 85.9 | 22.2 → 23.3 | 50.7 / 68.2 → 51.0 / 68.1 |
-| rtt60 | 3 | 2-6 → 2-3 | 369.8 → 114.4 | 27.4 → 29.5 | 83.8 / 101.5 → 52.1 / 55.0 |
-| rtt60 | 4 | 2-6 → 2-4 | 263.3 → 185.1 | 27.4 → 36.2 | 83.8 / 101.4 → 52.2 / 68.9 |
-| rtt120 | 2 | 4-6 → 4-6 | 184.8 → 231.6 | 49.2 → 50.2 | 84.0 / 101.4 → 85.1 / 106.5 |
-| rtt120 | 3 | 4-9 → 4-6 | 232.5 → 271.4 | 54.1 → 64.9 | 134.7 / 159.5 → 85.5 / 104.2 |
-| rtt120 | 4 | 4-9 → 4-6 | 300.1 → 319.6 | 54.8 → 68.0 | 134.7 / 161.5 → 85.4 / 103.7 |
-| rtt200 | 2 | 7-9 → 7-9 | 274.5 → 263.1 | 87.3 → 85.4 | 117.8 / 152.6 → 118.6 / 154.9 |
-| rtt200 | 3 | 7-14 → 7-9 | 319.5 → 234.8 | 52.2 → 90.6 | 217.1 / 247.6 → 118.5 / 151.0 |
-| rtt200 | 4 | 7-14 → 7-8 | 277.7 → 290.9 | 52.2 → 99.5 | 221.2 / 249.7 → 119.3 / 146.0 |
-| jitter5 | 2 | 3-4 → 3-4 | 88.0 → 139.0 | 13.5 → 18.6 | 51.0 / 75.5 → 51.6 / 73.4 |
-| jitter5 | 3 | 3-6 → 3-4 | 113.7 → 159.7 | 20.2 → 23.6 | 84.0 / 108.2 → 53.8 / 71.9 |
-| jitter5 | 4 | 3-6 → 3-4 | 183.2 → 165.2 | 24.5 → 31.0 | 84.5 / 107.6 → 53.6 / 73.0 |
-| jitter20 | 2 | 3-4 → 3-4 | 417.4 → 355.9 | 18.0 → 32.5 | 67.4 / 71.5 → 68.4 / 71.1 |
-| jitter20 | 3 | 3-7 → 3-5 | 358.8 → 453.8 | 21.5 → 56.7 | 117.3 / 121.3 → 68.8 / 84.4 |
-| jitter20 | 4 | 3-7 → 3-5 | 400.5 → 405.3 | 44.7 → 52.1 | 118.0 / 122.7 → 69.0 / 85.5 |
-| jitter50 | 2 | 5-6 → 5-6 | 434.2 → 360.9 | 55.8 → 56.4 | 100.5 / 107.1 → 101.5 / 106.1 |
-| jitter50 | 3 | 5-10 → 5-7 | 547.6 → 434.3 | 70.1 → 52.6 | 167.3 / 174.2 → 102.1 / 118.8 |
-| jitter50 | 4 | 5-10 → 5-6 | 552.1 → 409.3 | 45.6 → 60.8 | 168.4 / 177.0 → 102.6 / 113.4 |
-| loss1 | 2 | 2-4 → 2-5 | 238.6 → 103.7 | 23.6 → 28.4 | 67.5 / 71.0 → 67.7 / 84.2 |
-| loss1 | 3 | 2-6 → 2-5 | 148.6 → 158.3 | 30.3 → 32.2 | 84.5 / 101.5 → 56.4 / 72.6 |
-| loss1 | 4 | 2-5 → 2-5 | 234.1 → 172.7 | 30.4 → 31.6 | 84.6 / 89.4 → 68.5 / 72.1 |
-| loss5 | 2 | 2-5 → 2-6 | 397.4 → 232.9 | 31.5 → 29.6 | 67.6 / 84.8 → 68.2 / 101.6 |
-| loss5 | 3 | 2-7 → 2-6 | 427.5 → 284.4 | 27.3 → 27.9 | 93.3 / 117.1 → 70.0 / 102.8 |
-| loss5 | 4 | 2-8 → 2-5 | 655.2 → 424.0 | 40.6 → 36.5 | 100.6 / 137.2 → 79.8 / 82.4 |
-| bad | 2 | 8-10 → 8-10 | 816.2 → 564.1 | 99.5 → 79.5 | 152.5 / 170.6 → 153.3 / 171.7 |
-| bad | 3 | 8-17 → 8-10 | 999.6 → 711.8 | 84.9 → 118.4 | 283.7 / 295.7 → 157.6 / 173.1 |
-| bad | 4 | 8-18 → 8-10 | 985.1 → 724.6 | 74.8 → 111.2 | 283.7 / 301.2 → 166.4 / 172.9 |
-| awful | 2 | 16-19 → 16-19 | 1056.7 → 738.1 | 227.3 → 224.9 | 303.7 / 326.4 → 306.8 / 339.4 |
-| awful | 3 | 16-35 → 16-19 | 1432.6 → 1170.2 | 94.1 → 253.2 | 544.9 / 590.0 → 311.4 / 334.9 |
-| awful | 4 | 16-35 → 16-19 | 1521.1 → 1097.6 | 93.7 → 274.0 | 565.6 / 594.9 → 319.1 / 340.3 |
+| lan | 2 | 1-2 → 1 | 150.0 → 0.0 | 21.4 → 0.0 | 18.2 / 34.9 → 17.1 / 17.4 |
+| lan | 3 | 1-2 → 1 | 94.3 → 0.0 | 21.7 → 0.0 | 20.6 / 33.9 → 17.2 / 17.4 |
+| lan | 4 | 1-2 → 1 | 28.2 → 0.0 | 5.5 → 0.0 | 23.1 / 32.2 → 17.6 / 17.8 |
+| home | 2 | 1-3 | 194.7 | 34.6 | 50.4 / 52.7 |
+| home | 3 | 1-4 | 197.7 | 28.4 | 50.6 / 68.8 |
+| home | 4 | 1-4 | 314.7 | 43.2 | 55.7 / 72.4 |
+| rtt30 | 2 | 2-3 → 2 | 76.0 → 0.0 | 22.3 → 0.0 | 34.8 / 52.1 → 34.1 / 37.7 |
+| rtt30 | 3 | 2-3 → 2 | 21.1 → 0.0 | 10.6 → 0.0 | 34.9 / 51.3 → 37.2 / 38.4 |
+| rtt30 | 4 | 2-3 → 2 | 65.6 → 0.0 | 14.3 → 0.0 | 36.6 / 51.4 → 33.9 / 39.8 |
+| rtt60 | 2 | 2-4 → 2-3 | 85.9 → 46.0 | 23.3 → 23.1 | 51.0 / 68.1 → 50.5 / 53.0 |
+| rtt60 | 3 | 2-3 → 2-3 | 114.4 → 64.9 | 29.5 → 32.5 | 52.1 / 55.0 → 53.8 / 54.1 |
+| rtt60 | 4 | 2-4 → 2-3 | 185.1 → 64.7 | 36.2 → 32.4 | 52.2 / 68.9 → 50.6 / 54.3 |
+| rtt120 | 2 | 4-6 → 4-5 | 231.6 → 97.5 | 50.2 → 48.9 | 85.1 / 106.5 → 83.8 / 89.4 |
+| rtt120 | 3 | 4-6 → 4-5 | 271.4 → 117.7 | 64.9 → 59.0 | 85.5 / 104.2 → 84.2 / 89.1 |
+| rtt120 | 4 | 4-6 → 4-5 | 319.6 → 110.5 | 68.0 → 55.4 | 85.4 / 103.7 → 83.9 / 88.7 |
+| rtt200 | 2 | 7-9 → 7 | 263.1 → 156.6 | 85.4 → 78.7 | 118.6 / 154.9 → 117.2 / 130.3 |
+| rtt200 | 3 | 7-9 → 7 | 234.8 → 177.2 | 90.6 → 89.1 | 118.5 / 151.0 → 117.2 / 133.7 |
+| rtt200 | 4 | 7-8 → 6-7 | 290.9 → 313.9 | 99.5 → 83.9 | 119.3 / 146.0 → 117.3 / 133.2 |
+| jitter5 | 2 | 3-4 → 3 | 139.0 → 40.5 | 18.6 → 10.2 | 51.6 / 73.4 → 50.8 / 58.7 |
+| jitter5 | 3 | 3-4 → 3 | 159.7 → 48.5 | 23.6 → 20.2 | 53.8 / 71.9 → 51.4 / 62.3 |
+| jitter5 | 4 | 3-4 → 3 | 165.2 → 57.2 | 31.0 → 28.7 | 53.6 / 73.0 → 55.5 / 58.5 |
+| jitter20 | 2 | 3-4 → 3-4 | 355.9 → 469.5 | 32.5 → 42.9 | 68.4 / 71.1 → 67.2 / 69.4 |
+| jitter20 | 3 | 3-5 → 3-4 | 453.8 → 352.3 | 56.7 → 30.4 | 68.8 / 84.4 → 68.8 / 69.8 |
+| jitter20 | 4 | 3-5 → 3-4 | 405.3 → 439.8 | 52.1 → 46.0 | 69.0 / 85.5 → 67.9 / 69.7 |
+| jitter50 | 2 | 5-6 → 5-6 | 360.9 → 459.0 | 56.4 → 40.6 | 101.5 / 106.1 → 100.8 / 106.9 |
+| jitter50 | 3 | 5-7 → 5-6 | 434.3 → 577.1 | 52.6 → 61.3 | 102.1 / 118.8 → 103.2 / 109.3 |
+| jitter50 | 4 | 5-6 → 5-6 | 409.3 → 580.0 | 60.8 → 72.4 | 102.6 / 113.4 → 102.1 / 110.9 |
+| loss1 | 2 | 2-5 → 2-3 | 103.7 → 104.2 | 28.4 → 22.2 | 67.7 / 84.2 → 50.5 / 54.0 |
+| loss1 | 3 | 2-5 → 2-4 | 158.3 → 154.4 | 32.2 → 27.1 | 56.4 / 72.6 → 52.0 / 67.8 |
+| loss1 | 4 | 2-5 → 2-4 | 172.7 → 205.4 | 31.6 → 28.1 | 68.5 / 72.1 → 52.0 / 70.7 |
+| loss5 | 2 | 2-6 → 2-4 | 232.9 → 256.4 | 29.6 → 28.0 | 68.2 / 101.6 → 67.1 / 67.7 |
+| loss5 | 3 | 2-6 → 2-4 | 284.4 → 594.0 | 27.9 → 33.9 | 70.0 / 102.8 → 75.8 / 76.0 |
+| loss5 | 4 | 2-5 → 2-4 | 424.0 → 466.2 | 36.5 → 35.8 | 79.8 / 82.4 → 69.5 / 70.9 |
+| bad | 2 | 8-10 → 9 | 564.1 → 430.9 | 79.5 → 72.9 | 153.3 / 171.7 → 151.3 / 167.1 |
+| bad | 3 | 8-10 → 8-10 | 711.8 → 622.9 | 118.4 → 112.6 | 157.6 / 173.1 → 153.4 / 168.9 |
+| bad | 4 | 8-10 → 8-10 | 724.6 → 869.0 | 111.2 → 104.8 | 166.4 / 172.9 → 167.9 / 174.1 |
+| awful | 2 | 16-19 → 16-19 | 738.1 → 746.2 | 224.9 → 202.5 | 306.8 / 339.4 → 311.3 / 328.8 |
+| awful | 3 | 16-19 → 16-20 | 1170.2 → 1258.9 | 253.2 → 242.7 | 311.4 / 334.9 → 317.1 / 345.7 |
+| awful | 4 | 16-19 → 16-19 | 1097.6 → 1324.5 | 274.0 → 299.1 | 319.1 / 340.3 → 318.3 / 338.5 |
 
 What it shows:
 
-- **Three and four players now play at two players' delay.** A guest's report goes straight to every other copy, one
-  link, as in a 2 player match, so the guests' delay and input to screen are the 2 player ones: on `bad`, 8-10 frames
-  and 173 ms at p95 at 4 players (8-18 and 301 ms before), on `rtt200` 7-8 and 146 ms (7-14 and 250 ms). Before, a
-  guest's report went to the host and then on to the other guests, two links, about a whole round trip.
-- **Two players: unchanged** (the same code path; the differences are the server's load and the run's luck).
+- **Three and four players play at two players' delay.** A guest's report goes straight to every other copy, one link,
+  as in a 2 player match, so the guests' delay and input to screen are the 2 player ones.
+- **One late packet no longer raises the delay.** On a steady line the delay now stays at what the line needs: one frame
+  on a LAN (17 ms from input to screen, no stalls), two at 30 ms, and at `loss1` 54 ms at p95 for 2 players (84 before),
+  at `loss5` 68 (102 before). The late packet itself is a short stall instead, so with much loss or jitter the stalls
+  grow a little (`loss5` at 3 players: 284 to 594 ms a minute, none longer than 34 ms).
+- **A PC that hitches doesn't change it.** The table is from before the delay took more windows for a bigger raise (Input
+  delay above). The same 39 matches with and without that, one after the other on a Windows PC: every delay within a
+  frame, input to screen p95 108 ms on average (111 without). The PC was busier in the second half, so its stalls say
+  nothing either way. With a guest that stops for 300 ms every 220 frames (30 a second, on `home`): 3 frames of delay
+  instead of 9, input to screen 90 / 164 ms instead of 114 / 385.
 - **Stalls stay under a second a minute**, below `awful`'s: a packet now and then later than the last ones were
   (jitter, a loss). The direct links don't add any.
 - **A pair that can't link** (`emu.py --no-link 1-2`, the CI's `4p bad, 1-2 via the host`) plays through the host at
   the old delay (16-17 frames on `bad`, 285-290 ms at p95). Its first 1.5 s hitch (about 1 s of stall) until the guests
   say the link didn't open and the host raises both seats' delay to the way through it.
-- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (up to about 20 ms, under 0.2 s a
-  minute in all; scheduling, mostly, and more on a busy machine); a player who would rather have none sets the room's
-  input delay to 2.
 
 What rollback would hide of this lag, and what it would take: [netplay-rollback.md](netplay-rollback.md).

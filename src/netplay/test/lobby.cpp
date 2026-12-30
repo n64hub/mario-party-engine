@@ -1,4 +1,4 @@
-// The Online menu's room (lobby.h) over UDP on this machine, with no game: a host and guests, each a netplay::Lobby,
+// Online play's room (lobby.h) over UDP on this machine, with no game: a host and guests, each a netplay::Lobby,
 // then the match the room starts, each copy a netplay::Session over the room's socket. Checks:
 //   room      two guests join: names, seats, ping, ready, the ports; the host can start only once both are ready
 //   differs   a guest with another ROM is shown as Different, with the line saying so, and the host can't start
@@ -11,8 +11,8 @@
 //             before the start every copy's room says that one and each of the others can't link straight (their
 //             pads will go through the host), and the two others can; a stranger's forged LINKs (every seat, the
 //             room's key, guessed secrets) to the guests change nothing
-//   online    the Online menu's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
-//             "Online"): off with MPNET_ONLINE unset, empty, 0 or anything but 1; on with 1
+//   online    online play's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
+//             "Online"): on, unless MPNET_ONLINE is 0 (a web page: off, unless it is 1)
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
@@ -176,7 +176,7 @@ void test_differs() {
     CHECK(!d.empty() && d[0].find("ROM") != std::string::npos, "the line: %s", d.empty() ? "" : d[0].c_str());
 }
 
-// The Online menu's room (mp_netplay::identity_before_start): the ROM isn't loaded yet, so no set has one.
+// A launcher's room (mp_netplay::identity_before_start): the ROM isn't loaded yet, so no set has one.
 void test_no_rom_yet() {
     auto before_start = [](const char* name) {
         LobbyOptions o = options(name);
@@ -453,13 +453,13 @@ void test_online() {
     const char* was = std::getenv("MPNET_ONLINE");
     std::string saved = was ? was : "";
     set_env("MPNET_ONLINE", nullptr);
-    CHECK(!online_menu_on(), "unset: no Online");
-    for (const char* off : {"0", "", "yes", "true", "10"}) {
-        set_env("MPNET_ONLINE", off);
-        CHECK(!online_menu_on(), "MPNET_ONLINE=%s: no Online", off);
+    CHECK(online_menu_on(), "unset: Online");
+    for (const char* on : {"1", "", "yes", "10"}) {
+        set_env("MPNET_ONLINE", on);
+        CHECK(online_menu_on(), "MPNET_ONLINE=%s: Online", on);
     }
-    set_env("MPNET_ONLINE", "1");
-    CHECK(online_menu_on(), "MPNET_ONLINE=1: Online");
+    set_env("MPNET_ONLINE", "0");
+    CHECK(!online_menu_on(), "MPNET_ONLINE=0: no Online");
     set_env("MPNET_ONLINE", was ? saved.c_str() : nullptr);
 }
 

@@ -11,12 +11,13 @@ the copies' memory at that frame.
 
 python -I emu.py --emu PATH [--seats 2] [--profile bad] [--seed 1] [--frames 900] [--fps 60] [--delay D]
                  [--pads SEAT:SPEC] [--outage SEAT:A-B] [--nat SEAT:SECS] [--no-link A-B] [--break-at F]
+                 [--hitch SEAT:MS-FRAMES]
                  [--limits FILE] [--no-limits] [--out DIR] [--keep]
 python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--tries N] [--table] [--out DIR] [--keep]
 
 --emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
 --seats N: players, 2 to 4; seat 0 hosts. --profile: relay.py's conditions on every guest's link, both ways
-(relay.py lists them: clean, lan, rtt30-rtt200, jitter5-jitter50, loss1, loss5, good, bad, awful). --seed: the
+(relay.py lists them: clean, lan, home, rtt30-rtt200, jitter5-jitter50, loss1, loss5, good, bad, awful). --seed: the
 network's random draws, so a failed run's network can be played again.
 --frames N: frames every copy must play, at --fps. --delay D: every player's least input delay
 (default: Auto, the core's least that does not stall).
@@ -25,7 +26,8 @@ random:<1000 + seat>). --outage SEAT:A-B: that guest's link carries nothing from
 comes back). --nat SEAT:SECS: that guest is behind a router whose mapping goes after SECS quiet seconds (with an
 outage longer than it, the player comes back from a new port). --no-link A-B: guests A and B get no link of their
 own (their reports go through the host: the fallback). --break-at F: seat 1 changes a byte at frame F (the checker's
-own test: the run must FAIL there).
+own test: the run must FAIL there). --hitch SEAT:MS-FRAMES: that player's PC stops for MS every FRAMES frames; the
+run is held to the profile's limit on the delay (the hitches must not cost a long one), not on the stalls.
 --limits FILE: lag limits per profile (default lag_limits.json beside this file); --no-limits: report lag only.
 A run with an outage, or a pair with no link, is held to the sync checks only: its stall is the outage, its delay
 the long way round.
@@ -71,10 +73,11 @@ SUITES = {
              nat={3: 2.0}),
         dict(name='4p bad, 1-2 via the host', seats=4, profile='bad', no_link=[(1, 2)]),
         dict(name='2p awful', seats=2, profile='awful'),
+        dict(name='2p home, a PC that hitches', seats=2, profile='home', fps=30.0, frames=1800, hitch={1: (300, 220)}),
         dict(name='2p checker', seats=2, profile='good', break_at=300, expect_fail=True),
     ],
     # The lag table (docs/netplay.md): every profile at 2, 3 and 4 players, 30 s each. --table prints it.
-    'lag': [dict(seats=n, profile=p, frames=1800) for p in ('lan', 'rtt30', 'rtt60', 'rtt120', 'rtt200', 'jitter5',
+    'lag': [dict(seats=n, profile=p, frames=1800) for p in ('lan', 'home', 'rtt30', 'rtt60', 'rtt120', 'rtt200', 'jitter5',
                                                              'jitter20', 'jitter50', 'loss1', 'loss5', 'bad', 'awful')
             for n in (2, 3, 4)],
 }
@@ -216,9 +219,9 @@ def busy_text(m):
         m['late_ms_per_min'], m['longest_late_ms'])
 
 
-def check_limits(lags, limits, profile, held):
-    """The limits this run's lag went past, as lines."""
-    lim = limits.get(profile, {}) if held else {}
+def check_limits(lags, limits, profile, held, keys=None):
+    """The limits this run's lag went past, as lines (KEYS: only these)."""
+    lim = {k: v for k, v in limits.get(profile, {}).items() if keys is None or k in keys} if held else {}
     bad = []
     its = lags.get('input_to_screen_ms', {})
     for key, value in (('delay_frames', lags.get('delay_frames')),
@@ -231,8 +234,8 @@ def check_limits(lags, limits, profile, held):
 
 
 def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, delay=None, pads=None, outage=None,
-        nat=None, no_link=None, break_at=None, limits=None, name=None, expect_fail=False, **_):
-    pads, outage, nat = pads or {}, outage or {}, nat or {}
+        nat=None, no_link=None, break_at=None, hitch=None, limits=None, name=None, expect_fail=False, **_):
+    pads, outage, nat, hitch = pads or {}, outage or {}, nat or {}, hitch or {}
     unlinked = {tuple(sorted(p)) for p in no_link or []}
     name = name or '%dp %s' % (seats, profile)
     run_dir = tempfile.mkdtemp(prefix='emu-%dp-%s-' % (seats, profile), dir=out_root)
@@ -270,7 +273,8 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
                 env['MPNET_PADS'] = pads[s]
             if break_at is not None and s == 1:
                 env['MPNET_BREAK_AT'] = str(break_at)
-            procs.append(subprocess.Popen([emu, '--frames', str(frames), '--fps', str(fps)], env=env,
+            stops = ['--hitch-ms', str(hitch[s][0]), '--hitch-every', str(hitch[s][1])] if s in hitch else []
+            procs.append(subprocess.Popen([emu, '--frames', str(frames), '--fps', str(fps)] + stops, env=env,
                                           stdout=subprocess.PIPE, stderr=open(os.path.join(d, 'stderr.txt'), 'w'),
                                           text=True))
         timeout = frames / fps * 3 + 90 + sum(b - a for a, b in outage.values())
@@ -319,7 +323,8 @@ def run(emu, out_root, seats=2, profile='clean', seed=1, frames=900, fps=60.0, d
     result['machine'] = probe.stats()
     result['sync_ok'] = not fails
     if limits is not None and not expect_fail:
-        fails += check_limits(lags, limits, profile, held=not outage and not unlinked)
+        fails += check_limits(lags, limits, profile, held=not outage and not unlinked,
+                              keys=('delay_frames',) if hitch else None)
     result['problems'] = fails
     if expect_fail:  # the checker's own test: it must find the planted byte at its very frame
         result['pass'] = host.get('first_difference') == break_at
@@ -390,7 +395,8 @@ def main(args):
                      nat={s: float(v) for s, v in per_seat(args, '--nat')},
                      no_link=[tuple(int(x) for x in args[i + 1].split('-', 1)) for i in range(len(args) - 1)
                               if args[i] == '--no-link'],
-                     break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None)]
+                     break_at=int(opt(args, '--break-at')) if opt(args, '--break-at') else None,
+                     hitch={s: tuple(int(x) for x in v.split('-', 1)) for s, v in per_seat(args, '--hitch')})]
     jobs = int(opt(args, '--jobs', '1'))
     tries = int(opt(args, '--tries', '3'))
     if jobs > 1:  # runs side by side, each in a process of its own (the relay's threads would share one interpreter)

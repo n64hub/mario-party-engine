@@ -322,6 +322,7 @@ void test_pads() {
     CHECK(g.save_used == std::vector<uint8_t>({'s', 'a', 'v', 'e'}) && h.save_used == g.save_used,
           "the guest didn't take the host's save");
     CHECK(g.options.size() == 1 && g.options[0].second == "normal", "the host's options didn't come");
+    CHECK(h.options == g.options, "the host doesn't play by the options it sent");
 }
 
 void test_ping_delay() {

@@ -80,7 +80,7 @@ struct Game {
     std::function<void(const uint8_t* rdram, std::vector<Range>& dynamic, uint32_t& noise_mask)> dynamic_noise;
     // What two copies must share (game_set.h). Without it, nothing is compared.
     std::function<GameSet()> identity;
-    // A guest: the host's play options (key, value), for the match, before its first frame.
+    // The host's play options (key, value), for the match, before its first frame: on every copy, the host too.
     std::function<void(const std::vector<std::pair<std::string, std::string>>&)> apply_options;
     // The host: the save every copy plays on. Every copy (the host too): play on this save (online.bin), before the
     // game reads it.
@@ -135,9 +135,9 @@ Config config_from_env(std::string& error);
 // made otherwise (a room's, a handed-over one: relaunch.h).
 void test_settings_from_env(Config& c);
 
-// Whether a game shows the Online menu (menu.h): only with MPNET_ONLINE=1, a tester's switch, until online play is
-// tested enough to ship to every player (docs/netplay.md, The Online menu). The MPNET_HOST/JOIN test knobs don't
-// need it.
+// Whether a game shows online play (menu.h): yes, unless MPNET_ONLINE=0 hides it. A web page shows it only
+// with MPNET_ONLINE=1, until online play is tested between browsers (docs/netplay.md, Online play's screen). The
+// MPNET_HOST/JOIN test knobs don't ask it.
 bool online_menu_on();
 
 // A save that carries a program's own files after the game's (mp_netplay::set_extra_save): the game's bytes, the
