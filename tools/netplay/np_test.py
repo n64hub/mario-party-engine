@@ -437,6 +437,9 @@ def main():
             ''.join('; seat %d out %g-%g s' % (s, a, b) for s, (a, b) in sorted(outages.items())),
             ''.join('; seat %d behind a router (%g s)' % (s, t) for s, t in sorted(nats.items()))))
     pads = dict(per_seat(args, '--pads'))
+    for spec in pads.values():  # the game plays on without a script it can't open, and never leaves the title
+        if spec.startswith('script:') and not os.path.isfile(spec[7:]):
+            sys.exit('no such script: ' + spec[7:])
     key = '0x%016x' % random.getrandbits(64)
     envs, procs = [], []
     drops = dict((s, float(v)) for s, v in per_seat(args, '--drop'))
