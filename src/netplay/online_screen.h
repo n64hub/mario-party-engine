@@ -15,6 +15,8 @@ namespace mp_netplay_menu {
 
 class OnlineScreen : public recompui::Element {
 public:
+    static constexpr int NOWHERE = -1000;  // an id no choice has
+
     OnlineScreen(recompui::ResourceId rid, recompui::Element* parent, netplay::RoomPages& pages);
 
     std::function<void(netplay::RoomSound)> sound;  // may be null
@@ -67,6 +69,8 @@ private:
     uint32_t version = 0;   // the page's, as filled in
     float width = 0;
     int at = 0;             // the choice the cursor was on last
+    uint32_t screen = 0;    // the page `at` is on (RoomPage::screen)
+    int from_home = NOWHERE, from_room = NOWHERE;  // what the player chose there last
     bool building = false;
     look::Way way;
 

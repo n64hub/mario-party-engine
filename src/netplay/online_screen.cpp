@@ -30,6 +30,7 @@ constexpr float BUTTONS_Y = 822, BUTTON_H = 76;
 constexpr size_t CODE_LETTERS = 12;
 
 // An entry's own places, beside the page's choices.
+constexpr int NOWHERE = OnlineScreen::NOWHERE;
 enum : int { LETTERS = 10000, ERASE = 20000, PASTE, DONE };
 
 float centred(float w) { return MIDDLE - w / 2; }
@@ -239,7 +240,14 @@ Spot* OnlineScreen::choice(const PageChoice& c, Rect r, float size) {
 void OnlineScreen::rebuild() {
     const RoomPage& p = pages.page();
     building = true;
-    const int was_at = at;
+    // The same page, built again as others come and go, keeps the cursor. Another starts on its own choice, but the
+    // first page and the room on the one the player went on from, when they come back to it.
+    if (p.kind == PageKind::Home) from_room = NOWHERE;
+    const int was_at = p.screen == screen              ? at
+                       : p.kind == PageKind::Home ? from_home
+                       : p.kind == PageKind::Room ? from_room
+                                                  : NOWHERE;
+    screen = p.screen;
     clear();
     shape = shape_of(p);
 
@@ -577,6 +585,10 @@ void OnlineScreen::act(int id) {
     const PageChoice* c = choice_of(id);
     if (!c) return;
     play(c->role == PageRole::Back ? RoomSound::Back : c->turns ? RoomSound::Move : RoomSound::Confirm);
+    if (c->role != PageRole::Back) {
+        if (pages.page().kind == PageKind::Home) from_home = id;
+        if (pages.page().kind == PageKind::Room) from_room = id;
+    }
     pages.choose(id);
 }
 
