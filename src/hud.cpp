@@ -2716,9 +2716,9 @@ namespace {
     // Relay scrolls its scenery behind the race in 40-pixel columns, the first cut at x 0, and counted by its first
     // texel every game frame unpaired it whole, so it stepped at the game's 30 frames a second
     // (n64hub/mario-party-3-recomp#467). With starts or ends every strip counts the texel at that corner, wherever it is.
-    enum class Corner { by_edge, starts, ends };
+    enum class Counted { by_edge, starts, ends };
     uint64_t strip_layout(const std::vector<Strip>& strips, const std::vector<int32_t>& joins,
-                          Corner corner = Corner::by_edge) {
+                          Counted counted = Counted::by_edge) {
         uint64_t hash = 14695981039346656037ull;
         for (size_t k = 0; k < strips.size(); k++) {
             if ((strips[k].xh <= strips[k].xl) || (strips[k].yh <= strips[k].yl)) {
@@ -2726,8 +2726,8 @@ namespace {
             }
             const Strip& strip = strips[k];
             int32_t joined = (k < joins.size()) && (joins[k] != 0);
-            bool far_s = (corner == Corner::ends) || ((corner == Corner::by_edge) && (strip.xl == 0));
-            bool far_t = (corner == Corner::ends) || ((corner == Corner::by_edge) && (strip.yl == 0));
+            bool far_s = (counted == Counted::ends) || ((counted == Counted::by_edge) && (strip.xl == 0));
+            bool far_t = (counted == Counted::ends) || ((counted == Counted::by_edge) && (strip.yl == 0));
             int32_t s = far_s ? strip.s + (strip.xh - strip.xl) * strip.dsdx / 128 : strip.s;
             int32_t t = far_t ? strip.t + (strip.yh - strip.yl) * strip.dtdy / 128 : strip.t;
             for (int32_t v : {strip.tile, s / TEXEL, t / TEXEL, joined}) {
@@ -2867,8 +2867,8 @@ namespace {
         int32_t dsdx = strips[0].dsdx;
         int32_t dtdy = strips[0].dtdy;
         std::vector<Laid> now = (joins != nullptr) ? lying(strips, *joins) : std::vector<Laid>{};
-        uint64_t starts = (joins != nullptr) ? strip_layout(strips, *joins, Corner::starts) : 0;
-        uint64_t ends = (joins != nullptr) ? strip_layout(strips, *joins, Corner::ends) : 0;
+        uint64_t starts = (joins != nullptr) ? strip_layout(strips, *joins, Counted::starts) : 0;
+        uint64_t ends = (joins != nullptr) ? strip_layout(strips, *joins, Counted::ends) : 0;
         bool at_edge = std::any_of(strips.begin(), strips.end(), [](const Strip& strip) {
             return (strip.xh > strip.xl) && (strip.yh > strip.yl) && ((strip.xl <= 0) || (strip.yl <= 0));
         });
