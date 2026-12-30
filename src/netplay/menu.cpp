@@ -269,7 +269,7 @@ void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::str
 #ifdef __EMSCRIPTEN__
     in_start_menu = true;  // a page's only way in: it can't start the game again into a match (relaunch.h)
 #endif
-    if (in_start_menu && rooms_on()) menu->add_option("Online Play", [] { show_room(); });
+    if (in_start_menu && rooms_on()) menu->add_option("Online Play (Experimental)", [] { show_room(); });
 }
 
 void start_game_on(netplay::Lobby::Match match) {

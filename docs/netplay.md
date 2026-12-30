@@ -534,9 +534,9 @@ have played it. `MPNET_ONLINE=0` hides online play (`netplay::online_menu_on`). 
 round: hidden unless the address has `?MPNET_ONLINE=1`, until it has been played between real browsers. The test knobs
 under Running it (`MPNET_HOST`, `MPNET_JOIN`, ...) ask no switch: they are the testers' and the harness's.
 
-One screen, the same in every game (`src/netplay/online_screen.h`), opened from inside the game: from a place of its
-own among the game's modes, which the game's patches make (Online in a game's own menus, below). A program whose
-launcher is a scene of the game's own opens it there too. It is drawn by recompui over the game's picture, in the
+One screen, the same in every game (`src/netplay/online_screen.h`), opened from the start menu and from
+inside the game: from a place of its own among the game's modes, which the game's patches make (Online in a game's own
+menus, below). It is drawn by recompui over the game's picture, in the
 Mario Party 64 look clintosfan designed for these programs' menus: a dark framed panel with a colourful heading, tabs
 in the four players' colours and gold buttons (`src/netplay/online_look.h`; the heading is `art/online_play.svg`,
 drawn for this). It replaces the handover's outside launcher, portable copy, shared-memory room and pinned download.
@@ -579,13 +579,13 @@ A game has it by registering, in its launcher setup:
 ```cpp
 mp_netplay::register_game();
 menu->add_start_game_or_load_rom_option();
-mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id);
+mp_netplay_menu::add_option(menu, game.game_id, game.mod_game_id, true);
 ```
 
-`add_option` tells the engine which game it is. It adds "Online Play" to the start menu only on a web page, or when its
-last argument, `in_start_menu`, is true (Trinity's launcher),
-
-and building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
+`add_option` tells the engine which game it is. Its last argument, `in_start_menu`, also adds "Online Play
+(Experimental)" to the start menu, which opens the same screen: every game asks for it, as its place inside the game is
+easy to miss. A web page always gets it. Registering also needs
+building the sources `src/netplay/sources.cmake` lists (`include` it, then `target_sources(<the game> PRIVATE
 ${MP_NETPLAY_SOURCES})`; a game's own list misses the next file added here, and only a full link shows it), with
 `ws2_32` and `winhttp` on Windows, `${CMAKE_DL_LIBS}` elsewhere; with MSVC or clang-cl `udp.cpp` and `mailbox.cpp` also
 name their library to the linker, so a program linking another game's netplay objects without that game's CMake still

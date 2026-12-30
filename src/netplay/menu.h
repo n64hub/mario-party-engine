@@ -28,9 +28,9 @@ class RoomPages;
 
 namespace mp_netplay_menu {
 
-// Sets online play up for this game (menu.cpp keeps the ids and the room codes). `in_start_menu` adds an "Online Play"
-// option to the start menu too, for a program whose launcher is a scene of the game's own; a web page always gets it,
-// since it can't start the game again into a match.
+// Sets online play up for this game (menu.cpp keeps the ids and the room codes). `in_start_menu` adds "Online Play
+// (Experimental)" to the start menu too, where a player sees it without finding its place in the game; a web page
+// always gets it, since it can't start the game again into a match.
 void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id,
                 bool in_start_menu = false);
 
