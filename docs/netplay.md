@@ -260,12 +260,15 @@ zeroing and the test tools are his; the credit lines in each file say which part
   everywhere. Then, every 30 frames, every copy sends the host how early each seat's reports came (the least, over the
   30 frames); the host moves each seat's delay to what those windows needed. A window needed the delay it had, less
   what its reports had to spare or more what the latest was late (beyond what the copy is ahead of the others, the
-  pace's business). The delay goes up to what all but the worst of the last 20 windows needed, half the delay again at
+  pace's business). The delay goes up to what the last 20 windows needed but for a few hitches (below), half the delay again at
   most at a time (so a player who drops for a few seconds comes back to a delay that fits the network, not the drop),
-  and comes down to what all but the worst of the last 40 needed, after 8 windows at least, or 2 with four frames or
+  and comes down to what the last 40 needed, after 8 windows at least, or 2 with four frames or
   more to spare. Only windows after the last change took hold count. The worst one is left out because a single packet
   the network held up is a hitch that is over before the delay could change, while a longer delay is felt in every
-  press after it; a second one within the 20 is the network's way, and the delay stays up for it. Before, it went up
+  press after it; a second one within the 20 is the network's way, and the delay stays up for it. But the more delay a
+  window asks for beyond the usual (the median of them), the more windows must ask: two for 30 ms more, three for 60,
+  four for 90, and so on. A player's PC that stops for 300 ms every seven seconds had brought every press of theirs to
+  9 frames (30 a second), and the stops were still felt; now it is 3. Before, it went up
   for each late packet and down again after 8 quiet windows: between two PCs on two home lines (8 ms, a packet now and
   then 50-120 ms late) that was 97 changes in 10 minutes. A seat
   moves up by repeating its last report for the frames in between, and down by leaving out a report the same as the
@@ -712,6 +715,7 @@ lag numbers:
    | 4p bad, drop and router | 4 | bad; seat 2 drops for 3 s, seat 3 sits behind a router and comes back from a new port |
    | 4p bad, 1-2 via the host | 4 | bad; guests 1 and 2 have no link of their own, so theirs go through the host |
    | 2p awful | 2 | 180 ms, 90 ms jitter, 10% loss |
+   | 2p home, a PC that hitches | 2 | two homes in one country, 30 frames a second; seat 1 stops for 300 ms every 220 frames, and the delay must stay short |
    | 2p checker | 2 | a byte planted at frame 300: the run passes only if the host finds it at that very frame |
 
    A run passes when every copy played every frame, the host found no difference, nobody restarted, the recordings

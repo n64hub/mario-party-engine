@@ -48,6 +48,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <thread>
@@ -83,8 +84,9 @@ constexpr uint32_t MAX_DELAY = 60;
 // The timing is summed up once a window of frames: each seat's slack (how early its reports come, at the copy that
 // needs them first) sets its delay, and the copies' lead on each other the pace.
 constexpr uint32_t WINDOW = 30;
-constexpr uint32_t RAISE_OVER = 20;       // windows: a delay goes up to what all of the last ones needed but one
-constexpr uint32_t LOWER_OVER = 40;       // and comes down to what all of these needed but one
+constexpr uint32_t RAISE_OVER = 20;       // windows: a delay goes up to what the last ones needed, but for a few hitches
+constexpr uint32_t LOWER_OVER = 40;       // and comes down to what these needed
+constexpr int64_t HITCH_US = 30000;       // how far past the usual need the 2nd worst window counts; the 3rd twice that...
 constexpr uint32_t LOWER_LEAST = 8;       // windows seen before a delay comes down
 constexpr uint32_t LOWER_SOON = 2;        // or these, when it has FAR_TOO_LONG frames to spare or more
 constexpr uint32_t FAR_TOO_LONG = 4;
@@ -2576,31 +2578,35 @@ struct Session::State {
         pace();
     }
 
-    // The delay (us) that all but one of a seat's last n windows would have done with; all of them, to come down on
-    // fewer than RAISE_OVER.
+    // The delay (us) a seat's last n windows (2 or more) needed, but for a few hitches: the more delay one of them
+    // asks for beyond the usual (their median), the more of them must. The worst asks for nothing alone, two for
+    // HITCH_US more than the usual at most, three for twice that, and so on. To come down on fewer than RAISE_OVER,
+    // the worst counts as a second would.
     int64_t needed_over(int r, uint32_t n) const {
-        bool few = n > RAISE_OVER && windows[r] < RAISE_OVER;
+        const bool few = n > RAISE_OVER && windows[r] < RAISE_OVER;
         n = std::min({n, windows[r], LOWER_OVER});
-        int64_t most = INT64_MIN, second = INT64_MIN;
-        for (uint32_t i = 1; i <= n; i++) {
-            int64_t v = needed[r][(windows[r] - i) % LOWER_OVER];
-            if (v > most) {
-                second = most;
-                most = v;
-            } else {
-                second = std::max(second, v);
-            }
+        int64_t v[LOWER_OVER] = {};
+        for (uint32_t i = 0; i < n; i++) {
+            v[i] = needed[r][(windows[r] - 1 - i) % LOWER_OVER];
         }
-        return few ? most : second;
+        std::sort(v, v + n, std::greater<>());
+        const int64_t usual = v[n / 2];
+        int64_t most = few ? std::min(v[0], usual + HITCH_US) : usual;
+        for (uint32_t k = 1; k < n / 2; k++) {
+            most = std::max(most, std::min(v[k], usual + k * HITCH_US));
+        }
+        return most;
     }
 
     // Host: each seat's delay, from its reports' slack at every other copy (the least). Each window says what delay
     // it needed: the one it had, less what its reports had to spare, or more what the latest of them was late. The
-    // delay goes up to what the last RAISE_OVER windows needed, all but the worst, and comes down to what the last
-    // LOWER_OVER needed, all but the worst. The worst is left out because one packet the network held up is a hitch
-    // that is over by the time the delay could change, and a longer delay is felt in every press after it; a second
-    // one that soon is the network's way, and the delay stays up for it instead of going up and down, a hitch each
-    // time. It goes up by half at most at a time (a long drop is no reason for a long delay after it), and only
+    // delay goes up to what the last RAISE_OVER windows needed and comes down to what the last LOWER_OVER did
+    // (needed_over). One packet the network held up is a hitch that is over by the time the delay could change, and a
+    // longer delay is felt in every press after it, so the worst window is left out; a second one that soon is the
+    // network's way, and the delay stays up for it instead of going up and down, a hitch each time. That holds for a
+    // little more delay only: a player's PC that stops for a third of a second now and then would have every press of
+    // theirs come a third of a second late, so a long delay takes more such windows than a short one.
+    // It goes up by half at most at a time (a long drop is no reason for a long delay after it), and only
     // windows that start after the last change took hold count. A copy that runs ahead of the seat (by its lead, the
     // pace's business) asks that much early: that much of a short slack is the pace's to mend, not the delay's (else
     // a copy that can't keep up would drive the others' delays up for nothing).
@@ -2636,7 +2642,7 @@ struct Session::State {
             needed[r][windows[r]++ % LOWER_OVER] = int64_t(cur) * P - m;
             int64_t lately = windows[r] > 1 ? needed_over(r, RAISE_OVER) : 0;
             auto frames = [&](int64_t us) { return uint32_t(std::max<int64_t>((us + SLACK_MARGIN_US + P - 1) / P, 1)); };
-            uint32_t down = frames(needed_over(r, LOWER_OVER));
+            uint32_t down = frames(std::max(lately, needed_over(r, LOWER_OVER)));
             if (lately > int64_t(cur) * P) {
                 next = std::min(frames(lately), cur + std::max(2u, cur / 2));
             } else if (down < cur && windows[r] >= (cur - down >= FAR_TOO_LONG ? LOWER_SOON : LOWER_LEAST)) {
