@@ -5264,6 +5264,15 @@ namespace {
         if (cut) {
             cut_past_edges(commands, rects, is_rect);
         }
+        // Whether a rectangle in r's rows starts left of the screen.
+        auto starts_left = [&](const TextureRect& r) {
+            for (int i = 0; i < count; i++) {
+                if (is_rect[i] && (rects[i].ulx < 0) && (rects[i].uly < r.lry) && (r.uly < rects[i].lry)) {
+                    return true;
+                }
+            }
+            return false;
+        };
         // The tallest piece under a scissor of the game's, for piece_shift.
         int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
@@ -5308,8 +5317,13 @@ namespace {
             // at the scene's right edge, zoomed 1.34 times in a 17:9 window, till the winners' banner
             // (n64hub/mario-party-2-recomp#317). It reaches on to the next whole pixel: the black is a fill rectangle,
             // which starts on one (374 there, the zoomed edge at 373.5), and the shards still stood in the half pixel
-            // between. A pattern's copies go on from where it ends instead (below).
-            if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4)) {
+            // between. A pattern's copies go on from where it ends instead (below). Nor a picture drawn uncut that starts
+            // left of the screen in its rows: it was moved there whole and ends where it ends, at this column in one
+            // game frame and at another in the next. Mario Party 3's Toadstool Titan shakes its room so as a player hits
+            // the wall, and in the frames its right edge passed this column its last tiles were drawn 2 pixels wider
+            // than in the frames beside them, so RT64 didn't pair them and they stood apart from the rest of the room
+            // in the frames between, a black line along them (n64hub/mario-party-trinity-recomp#801).
+            if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4) && (cut || !starts_left(r))) {
                 right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
             int32_t bottom = zoomed(lry + past, centre_y, zoom) - past;
