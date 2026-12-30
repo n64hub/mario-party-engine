@@ -13,8 +13,14 @@
 // converted as the program started came out 0x130 bytes longer on one PC (Windows) than on the other (Wine).
 //
 // Only +, -, *, / and sqrt, which IEEE 754 rounds one way, and steps that are exact. In double: right to within a few
-// units of its last place, so a float made from one is the nearest or its neighbour. Not for a build with -ffast-math
-// or that may fuse a product and a sum (-mfma and the like: the pragma below asks clang not to).
+// units of its last place, so a float made from one is the nearest or its neighbour. Not for a build with -ffast-math.
+//
+// The pragmas: a product and a sum may not be fused into one step, which rounds once where the two round twice. GCC
+// does that by itself wherever the processor it builds for has FMA3, and some systems' GCC builds for one by default.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#endif
 namespace mp::same_math {
 #ifdef __clang__
 #pragma STDC FP_CONTRACT OFF
@@ -151,5 +157,8 @@ namespace mp::same_math {
     inline float pow(float x, float y) { return float(pow(double(x), double(y))); }
     inline float hypot(float x, float y, float z = 0) { return float(hypot(double(x), double(y), double(z))); }
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 #endif

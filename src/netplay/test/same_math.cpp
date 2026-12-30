@@ -28,7 +28,9 @@ int main() {
         state ^= state >> 12;
         state ^= state << 25;
         state ^= state >> 27;
-        return low + (high - low) * (double((state * 0x2545F4914F6CDD1Dull) >> 12) / 4503599627370496.0);
+        // volatile: the product rounded by itself, also where the compiler would fuse it with the sum
+        const volatile double above = (high - low) * (double((state * 0x2545F4914F6CDD1Dull) >> 12) / 4503599627370496.0);
+        return low + above;
     };
     for (int i = 0; i < 200000; i++) {
         const double a = next(-40, 40), y = next(-3, 3), x = next(-3, 3), u = next(-1, 1), p = next(0, 4);
