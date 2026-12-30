@@ -28,6 +28,12 @@ frame). `python -I np_record.py compare seat0.rec seat1.rec`
 **rdiff.py** compares two RDRAM dumps (MPNET_DUMP_AT, MPNET_SNAPS) and names the changed areas: noise list, symbols,
 heaps and frame buffers. `python -I rdiff.py autopsy-f1200-seat0.bin autopsy-f1200-seat1.bin --game-id mp3`
 
+**two_pc.py** plays a match between this Windows PC and a Linux one over the network between them, joined with a room
+code through the online screen (**pc_seat.py** and **pc_seat.sh** are one player), and compares what the two recorded.
+Give one player a script that starts a party (`--pads-host script:FILE`): random pads never press Start, so without one
+the match only loops the title, which it refuses unless you say `--title-only`. The report's `scenes` show what the
+game went through; read them before you call a run play.
+
 **np_video.py** records the windows of running games (found by their program) to a video with ffmpeg; np_test.py
 uses its screenshot code. `python -I np_video.py out.mp4 60 --exes PATH\TO\Game.exe`
 

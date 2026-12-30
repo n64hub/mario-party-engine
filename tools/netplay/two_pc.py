@@ -4,14 +4,17 @@ under Wine), then what the two recorded compared frame by frame, and the lag eac
 
   python -I two_pc.py --game-zip <release zip> --rom <ROM here> --remote-rom <ROM there> --game-id <id>
       --ssh <host> --remote <folder there> --out <folder here>
-      [--host local|remote] [--seconds 300] [--pads-host random:1] [--pads-join random:2]
+      --pads-host script:<file> [--pads-join random:2] [--host local|remote] [--seconds 300] [--title-only]
       [--local-window 1280x720] [--remote-window 1280x720] [--env NAME=VALUE]... [--image <image>]
       [--local-config <folder>] [--remote-config <folder>] [--more-rom <file here>=<file there>=<name>]...
       [--local-run "<command that runs the rest>"] [--remote-run "<the same, with {docker} in it>"] [--check]
 
 Each side can be started through a queue's command (--local-run, --remote-run): the match waits for both. Two players
 rarely have the same settings: each side's general.json, graphics.json and sound.json come from its --config folder,
-whatever it leaves out being the game's default. --more-rom: a program that needs more games than one. --check
+whatever it leaves out being the game's default. Random pads never press Start, so a match where both players have them
+only loops the intro and the title: one player needs a script (or a recording) that starts a party, unless --title-only
+says that is all the run is about. The report's "scenes" are the ones the game went through, with the frame: read them
+(and look at the pictures) before calling a run play. --more-rom: a program that needs more games than one. --check
 only compares what a run left in --out. The report is <out>/report.json.
 """
 import argparse
@@ -76,6 +79,11 @@ def report(out):
             s['lag'] = own_lag(os.path.join(d, 'lag.txt'))
         if os.path.exists(os.path.join(d, 'match.rec')):
             recs.append(np_record.load(os.path.join(d, 'match.rec')))
+        try:
+            with open(os.path.join(d, 'overlays.txt')) as f:  # the game's hook writes it: <frame> <scene>
+                s['scenes'] = ' '.join('%s:%s' % tuple(x.split()[:2]) for x in f if len(x.split()) > 1)
+        except OSError:
+            s['scenes'] = ''
         s['desync_dumps'] = sorted(n for n in (os.listdir(d) if os.path.isdir(d) else [])
                                    if 'desync' in n.lower() or n.endswith('.rdram'))
         r[side] = s
@@ -101,8 +109,9 @@ def main():
     ap.add_argument('--host', choices=('local', 'remote'), default='local')
     ap.add_argument('--seconds', type=float, default=300)
     ap.add_argument('--shot-every', type=float, default=60, help='s between pictures: one stops a game under Wine for 0.1-0.2 s')
-    ap.add_argument('--pads-host', default='random:1')
+    ap.add_argument('--pads-host', default='')
     ap.add_argument('--pads-join', default='random:2')
+    ap.add_argument('--title-only', action='store_true', help='no player starts a party')
     ap.add_argument('--local-window', default='1280x720')
     ap.add_argument('--remote-window', default='1280x720')
     ap.add_argument('--env', action='append', default=[])
@@ -116,6 +125,9 @@ def main():
     out = os.path.abspath(o.out)
     if o.check:
         return 0 if report(out) else 1
+    o.pads_host = o.pads_host or 'random:1'
+    if not o.title_only and all(p.startswith('random:') for p in (o.pads_host, o.pads_join)):
+        sys.exit('random pads never press Start, so nobody would leave the title: give one player a script, or --title-only')
     if os.path.exists(out):
         sys.exit('%s is there already' % out)
     os.makedirs(out)
