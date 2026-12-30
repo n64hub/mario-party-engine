@@ -100,6 +100,7 @@ def main():
         ap.add_argument(a, default='')
     ap.add_argument('--host', choices=('local', 'remote'), default='local')
     ap.add_argument('--seconds', type=float, default=300)
+    ap.add_argument('--shot-every', type=float, default=60, help='s between pictures: one stops a game under Wine for 0.1-0.2 s')
     ap.add_argument('--pads-host', default='random:1')
     ap.add_argument('--pads-join', default='random:2')
     ap.add_argument('--local-window', default='1280x720')
@@ -149,7 +150,7 @@ def main():
 
     def seat(where):
         role = 'host' if o.host == where else 'join'
-        a = [role, '--exe', exe, '--game-id', o.game_id, '--seconds', str(o.seconds), '--name',
+        a = [role, '--exe', exe, '--game-id', o.game_id, '--seconds', str(o.seconds), '--shot-every', str(o.shot_every), '--name',
              'Host' if role == 'host' else 'Guest', '--pads', near_pads if where == 'local' else far_pads,
              '--window', o.local_window if where == 'local' else o.remote_window]
         for e in o.env:
