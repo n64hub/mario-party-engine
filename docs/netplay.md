@@ -853,6 +853,11 @@ What it shows:
   on a LAN (17 ms from input to screen, no stalls), two at 30 ms, and at `loss1` 54 ms at p95 for 2 players (84 before),
   at `loss5` 68 (102 before). The late packet itself is a short stall instead, so with much loss or jitter the stalls
   grow a little (`loss5` at 3 players: 284 to 594 ms a minute, none longer than 34 ms).
+- **A PC that hitches doesn't change it.** The table is from before the delay took more windows for a bigger raise (Input
+  delay above). The same 39 matches with and without that, one after the other on a Windows PC: every delay within a
+  frame, input to screen p95 108 ms on average (111 without). The PC was busier in the second half, so its stalls say
+  nothing either way. With a guest that stops for 300 ms every 220 frames (30 a second, on `home`): 3 frames of delay
+  instead of 9, input to screen 90 / 164 ms instead of 114 / 385.
 - **Stalls stay under a second a minute**, below `awful`'s: a packet now and then later than the last ones were
   (jitter, a loss). The direct links don't add any.
 - **A pair that can't link** (`emu.py --no-link 1-2`, the CI's `4p bad, 1-2 via the host`) plays through the host at
