@@ -11,6 +11,8 @@ What a link can do to its packets, each direction on its own (`Conditions`):
   jitter_ms   a further 0..jitter_ms, uniform; packets still leave in the order they came (a queue, not a shuffle)
   loss        chance a packet is dropped
   dup         chance a packet is sent twice (the copy gets its own delay)
+  spike_ms    now and then (every spike_every_s on average) the link stands still for up to this long, and what waited
+              comes at once: Wi-Fi, a busy router, a busy PC
   reorder     chance a packet is held a further reorder_ms, so the ones after it overtake it
 And per link:
   outages     (start, end) windows in seconds from the relay's start when the link carries nothing (a player dropping
@@ -67,6 +69,8 @@ class Conditions:
     dup: float = 0.0
     reorder: float = 0.0
     reorder_ms: float = 40.0
+    spike_ms: float = 0.0
+    spike_every_s: float = 3.0
 
 
 # "bad" is what the harness's done-when means by bad network settings: a long way off, unsteady, and losing some.
@@ -76,6 +80,8 @@ PROFILES = {
     "good": Conditions(delay_ms=25, jitter_ms=5),
     "bad": Conditions(delay_ms=90, jitter_ms=40, loss=0.03, dup=0.01, reorder=0.02, reorder_ms=60),
     "awful": Conditions(delay_ms=180, jitter_ms=90, loss=0.10, dup=0.03, reorder=0.05, reorder_ms=120),
+    # Two homes on good lines in one country, as measured between two (8 ms there and back, one trip in twelve over 25).
+    "home": Conditions(delay_ms=3, jitter_ms=2, spike_ms=50, spike_every_s=2.5),
     # The lag table's (docs/netplay.md): one thing at a time. rttN: N ms there and back (half each way), steady.
     # jitterN and lossN: a 60 ms round trip with up to N ms more each way, or N% of packets lost each way.
     "rtt30": Conditions(delay_ms=15),
@@ -102,7 +108,7 @@ class Link:
     listen_host: str = "127.0.0.1"
 
 
-STAT_KEYS = ("in", "out", "loss", "dup", "reorder", "outage", "nat", "stray")
+STAT_KEYS = ("in", "out", "loss", "dup", "reorder", "spike", "outage", "nat", "stray")
 
 
 class _Session:
@@ -115,6 +121,7 @@ class _Session:
         self.last_out = now
         self.closed = False
         self.last_due = {"to_target": 0.0, "to_sender": 0.0}
+        self.next_spike = {"to_target": None, "to_sender": None}
 
 
 class _LinkState:
@@ -286,6 +293,13 @@ class Relay:
             copies = 2
         for _ in range(copies):
             due = now + (cond.delay_ms + (rng.random() * cond.jitter_ms if cond.jitter_ms else 0.0)) / 1000.0
+            if cond.spike_ms:
+                if session.next_spike[direction] is None:
+                    session.next_spike[direction] = now + rng.expovariate(1.0 / cond.spike_every_s)
+                if now >= session.next_spike[direction]:
+                    stats["spike"] += 1
+                    session.next_spike[direction] = now + rng.expovariate(1.0 / cond.spike_every_s)
+                    due += rng.uniform(0.3, 1.0) * cond.spike_ms / 1000.0  # those behind it wait for it (last_due)
             due = max(due, session.last_due[direction])
             if cond.reorder and rng.random() < cond.reorder:
                 stats["reorder"] += 1
@@ -338,7 +352,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="UDP relay that emulates a bad network between netplay copies.")
     p.add_argument("--link", action="append", type=_parse_link, required=True, metavar="NAME=LISTEN:HOST:PORT")
     p.add_argument("--profile", choices=sorted(PROFILES), default="clean")
-    for knob in ("delay_ms", "jitter_ms", "loss", "dup", "reorder", "reorder_ms"):
+    for knob in ("delay_ms", "jitter_ms", "loss", "dup", "reorder", "reorder_ms", "spike_ms", "spike_every_s"):
         p.add_argument("--" + knob.replace("_", "-"), type=float, dest=knob, help=f"overrides the profile's {knob}")
     p.add_argument("--outage", action="append", default=[], type=lambda t: _parse_named(t, "outage"),
                    metavar="NAME=START-END", help="seconds from start the link carries nothing")

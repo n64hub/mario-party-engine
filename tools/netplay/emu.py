@@ -16,7 +16,7 @@ python -I emu.py --emu PATH --suite ci|lag [--jobs N] [--tries N] [--table] [--o
 
 --emu PATH: netplay_emu, or the build folder that holds it (cmake -S src/netplay -B build/netplay).
 --seats N: players, 2 to 4; seat 0 hosts. --profile: relay.py's conditions on every guest's link, both ways
-(relay.py lists them: clean, lan, rtt30-rtt200, jitter5-jitter50, loss1, loss5, good, bad, awful). --seed: the
+(relay.py lists them: clean, lan, home, rtt30-rtt200, jitter5-jitter50, loss1, loss5, good, bad, awful). --seed: the
 network's random draws, so a failed run's network can be played again.
 --frames N: frames every copy must play, at --fps. --delay D: every player's least input delay
 (default: Auto, the core's least that does not stall).
@@ -74,7 +74,7 @@ SUITES = {
         dict(name='2p checker', seats=2, profile='good', break_at=300, expect_fail=True),
     ],
     # The lag table (docs/netplay.md): every profile at 2, 3 and 4 players, 30 s each. --table prints it.
-    'lag': [dict(seats=n, profile=p, frames=1800) for p in ('lan', 'rtt30', 'rtt60', 'rtt120', 'rtt200', 'jitter5',
+    'lag': [dict(seats=n, profile=p, frames=1800) for p in ('lan', 'home', 'rtt30', 'rtt60', 'rtt120', 'rtt200', 'jitter5',
                                                              'jitter20', 'jitter50', 'loss1', 'loss5', 'bad', 'awful')
             for n in (2, 3, 4)],
 }
