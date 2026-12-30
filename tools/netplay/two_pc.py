@@ -6,7 +6,7 @@ under Wine), then what the two recorded compared frame by frame, and the lag eac
       --ssh <host> --remote <folder there> --out <folder here>
       --pads-host script:<file> [--pads-join random:2] [--host local|remote] [--seconds 300] [--title-only]
       [--local-window 1280x720] [--remote-window 1280x720] [--env NAME=VALUE]... [--image <image>]
-      [--local-config <folder>] [--remote-config <folder>] [--more-rom <file here>=<file there>=<name>]...
+      [--host-save <file>] [--local-config <folder>] [--remote-config <folder>] [--more-rom <file here>=<file there>=<name>]...
       [--local-run "<command that runs the rest>"] [--remote-run "<the same, with {docker} in it>"] [--check]
 
 Each side can be started through a queue's command (--local-run, --remote-run): the match waits for both. Two players
@@ -114,6 +114,7 @@ def main():
     ap.add_argument('--title-only', action='store_true', help='no player starts a party')
     ap.add_argument('--local-window', default='1280x720')
     ap.add_argument('--remote-window', default='1280x720')
+    ap.add_argument('--host-save', default='', help='the save the match is played on; none: a new player\'s')
     ap.add_argument('--env', action='append', default=[])
     ap.add_argument('--more-rom', action='append', default=[], help='<file here>=<file there>=<name in the game\'s folder>')
     ap.add_argument('--image', default='')
@@ -154,6 +155,9 @@ def main():
     if o.remote_config:
         scp(o.remote_config, '%s:%s/config' % (o.ssh, far))
 
+    if o.host_save and o.host == 'remote':
+        scp(o.host_save, '%s:%s/save.bin' % (o.ssh, far))
+
     far_pads = o.pads_host if o.host == 'remote' else o.pads_join
     if far_pads.startswith('script:'):
         scp(far_pads[7:], '%s:%s/pads.txt' % (o.ssh, far))
@@ -171,6 +175,8 @@ def main():
 
     here = [sys.executable, '-I', os.path.join(HERE, 'pc_seat.py')] + seat('local') + [
         '--game', os.path.join(out, 'game', top), '--rom', os.path.abspath(o.rom), '--out', os.path.join(out, 'local')]
+    if o.host_save and o.host == 'local':
+        here += ['--save', os.path.abspath(o.host_save)]
     if o.local_config:
         here += ['--config', os.path.abspath(o.local_config)]
     more = [m.split('=') for m in o.more_rom]
@@ -182,6 +188,8 @@ def main():
         o.image, 'bash', '/work/tools/pc_seat.sh'] + seat('remote') + ['--game', '/work/games/' + top, '--rom', '/rom.z64', '--out', '/work/runs/%s/remote' % name]
     for i, (_, _file, n) in enumerate(more):
         there += ['--more-rom', '/rom%d.z64=%s' % (i, n)]
+    if o.host_save and o.host == 'remote':
+        there += ['--save', '/work/runs/%s/save.bin' % name]
     if o.remote_config:
         there += ['--config', '/work/runs/%s/config' % name]
     docker = shlex.join(there)

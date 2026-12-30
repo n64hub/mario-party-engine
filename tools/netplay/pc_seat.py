@@ -263,6 +263,7 @@ def main():
     ap.add_argument('--pads', default='')
     ap.add_argument('--window', default='1280x720')
     ap.add_argument('--config', default='', help='a folder of settings (general.json, graphics.json, sound.json, ...)')
+    ap.add_argument('--save', default='', help='the player\'s save (the host\'s is the one played on); none: a new player')
     ap.add_argument('--more-rom', action='append', default=[], help='<file>=<name in the game\'s folder>')
     ap.add_argument('--name', default='')
     ap.add_argument('--online-at', type=int, default=300, help='frames after the boot that the screen opens at')
@@ -284,6 +285,9 @@ def main():
     shutil.copy(o.rom, os.path.join(copy, o.game_id + '.z64'))
     for m in o.more_rom:
         shutil.copy(m.rsplit('=', 1)[0], os.path.join(copy, m.rsplit('=', 1)[1]))
+    if o.save:
+        os.makedirs(os.path.join(copy, 'saves'), exist_ok=True)
+        shutil.copy(o.save, os.path.join(copy, 'saves', o.game_id + '.bin'))
     if o.config:
         for name in os.listdir(o.config):
             shutil.copy(os.path.join(o.config, name), os.path.join(copy, name))
