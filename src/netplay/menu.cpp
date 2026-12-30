@@ -45,6 +45,7 @@ using namespace recompui;
 
 constexpr uint16_t DEFAULT_PORT = 7100;
 constexpr int64_t NOTE_MS = 4000;
+constexpr float LABEL_WIDTH = 230.0f;  // "Host's address" on one line
 
 // What the page remembers between runs: the name, the port, the last address joined.
 struct Saved {
@@ -131,6 +132,7 @@ Element* row(Element* parent) {
 
 Button* button(Element* parent, const std::string& s, ButtonStyle style, std::function<void()> pressed) {
     Button* b = page().ctx.create_element<Button>(parent, s, style);
+    b->set_white_space(WhiteSpace::Nowrap);
     b->add_pressed_callback(std::move(pressed));
     return b;
 }
@@ -138,7 +140,7 @@ Button* button(Element* parent, const std::string& s, ButtonStyle style, std::fu
 TextInput* field(Element* parent, const std::string& label, const std::string& value, float width) {
     Element* r = row(parent);
     Label* l = text(r, label, theme::Typography::LabelMD);
-    l->set_width(160.0f);
+    l->set_width(LABEL_WIDTH);
     TextInput* t = page().ctx.create_element<TextInput>(r);
     t->set_width(width);
     t->set_text(value);
@@ -353,7 +355,7 @@ void build_room(const netplay::LobbyView& v) {
     for (int port = 0; port < netplay::PORTS; port++) {
         Element* r = row(p.body);
         Label* l = text(r, "Port " + std::to_string(port + 1), theme::Typography::LabelMD);
-        l->set_width(160.0f);
+        l->set_width(LABEL_WIDTH);
         if (!v.host) {
             text(r, port_name(v, v.ports[port]), theme::Typography::Body);
             continue;
@@ -374,7 +376,7 @@ void build_room(const netplay::LobbyView& v) {
 
     Element* d = row(p.body);
     Label* dl = text(d, "Input delay", theme::Typography::LabelMD);
-    dl->set_width(160.0f);
+    dl->set_width(LABEL_WIDTH);
     if (v.host) {
         std::vector<SelectOption> delays;
         delays.emplace_back("Auto, the least that doesn't stall", "0");
@@ -392,7 +394,7 @@ void build_room(const netplay::LobbyView& v) {
 
     Element* sv = row(p.body);
     Label* sl = text(sv, "Save", theme::Typography::LabelMD);
-    sl->set_width(160.0f);
+    sl->set_width(LABEL_WIDTH);
     if (v.host) {
         std::vector<SelectOption> saves;
         saves.emplace_back("Your save (every player plays on a copy of it)", "host");
