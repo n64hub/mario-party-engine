@@ -7,10 +7,12 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "recompinput/input_state.h"
 #include "recompinput/players.h"
 #include "recompinput/profiles.h"
+#include "recompui/config.h"
 #include "recompui/recompui.h"
 #include "ultramodern/ultramodern.hpp"
 
@@ -50,6 +52,7 @@ struct Room {
     std::atomic<Step> step{Step::Hidden};
     std::function<void(netplay::RoomSound)> sound;
     std::function<void(Element*)> backdrop;
+    std::vector<RoomTab> tabs;
     ContextId ctx = ContextId::null();
     Element* all = nullptr;       // everything drawn
     Element* over_game = nullptr; // what is behind the page: the game, darker, or the launcher's backdrop
@@ -157,7 +160,13 @@ void tick() {
             look::show(r.over_game, r.in_game);
             look::show(r.no_game, !r.in_game);
             look::show(r.all, true);
+            r.screen->clear();  // what a tab left
             r.screen->escape_is_back = !r.in_game;
+            r.screen->tabs.clear();
+            for (size_t i = 0; !r.in_game && i < r.tabs.size(); i++) {
+                r.screen->tabs.push_back(r.tabs[i].text);
+                if (!r.tabs[i].open) r.screen->tab_here = int(i);
+            }
             game_pages().open();
             if (r.sound) r.sound(netplay::RoomSound::Open);
             r.step = Step::Shown;
@@ -193,6 +202,15 @@ void tick() {
     }
 }
 
+// Another of the program's pages, from this one's tabs: in the press's own event, where contexts may be shown and hidden.
+void open_tab(int i) {
+    Room& r = room();
+    if (r.step != Step::Shown || i < 0 || i >= int(r.tabs.size()) || !r.tabs[size_t(i)].open) return;
+    game_pages().back();
+    r.step = Step::Hidden;
+    r.tabs[size_t(i)].open();
+}
+
 Element* whole(Element* parent) {
     Element* e = look::box(parent);
     e->set_inset(0);
@@ -223,6 +241,8 @@ void build(Room& r) {
     r.screen->sound = [](netplay::RoomSound s) {
         if (room().sound) room().sound(s);
     };
+    r.screen->go_tab = open_tab;
+    r.screen->quit = ultramodern::quit;
     r.ctx.close();
     if (prev != ContextId::null()) prev.open();
 }
@@ -239,6 +259,11 @@ void set_room_backdrop(std::function<void(Element*)> build) {
     if (r.step == Step::Hidden) r.backdrop = std::move(build);
 }
 
+void set_room_tabs(std::vector<RoomTab> tabs) {
+    Room& r = room();
+    if (r.step == Step::Hidden) r.tabs = std::move(tabs);
+}
+
 void set_room_skin(netplay::RoomSkin skin) { set_room_sound(std::move(skin.sound)); }
 
 bool show_room() {
@@ -251,8 +276,12 @@ bool show_room() {
     later([] {
         Room& q = room();
         if (q.ctx == ContextId::null()) build(q);
-        if (!q.in_game) hide_context(get_launcher_context_id());
-        show_context(q.ctx, "");
+        show_context(q.ctx, "");  // first: with nothing shown the launcher comes back
+        if (!q.in_game) {
+            for (ContextId under : {get_launcher_context_id(), config::get_config_context_id()}) {
+                if (is_context_shown(under)) hide_context(under);
+            }
+        }
     });
     return true;
 }

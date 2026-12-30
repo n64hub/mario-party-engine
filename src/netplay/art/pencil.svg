@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<!-- The mark of a field to type in, on the online screen (../online_look.cpp), drawn for this program. The .png beside it is this rendered at twice its size, and
+     has to be rendered again after a change. -->
+<g transform="rotate(45 24 24)" stroke="#0b1638" stroke-width="2.4" stroke-linejoin="round">
+<path d="M18.5 5.5a3 3 0 0 1 3-3h5a3 3 0 0 1 3 3v4.5h-11z" fill="#ff8a80"/>
+<path d="M18.5 10h11v4h-11z" fill="#dfe8fa"/>
+<path d="M18.5 14h11v19h-11z" fill="#ffd038"/>
+<path d="M18.5 33h11L24 45z" fill="#fff0d0"/>
+<path d="M22 40.6h4L24 45z" fill="#0b1638"/>
+</g>
+</svg>

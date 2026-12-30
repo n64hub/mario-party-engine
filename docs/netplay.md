@@ -45,7 +45,7 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
 - **Joining.** The guest reads the code, opens a socket, gathers, posts `g <its line>`, waits up to 15 s for the host's
   line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
 - **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
-  host's line came); or the punch's sentence (step 4). Each points to By Address.
+  host's line came); or the punch's sentence (step 4). Each points to the host's address.
 
 `MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
 `MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
@@ -77,8 +77,8 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **Room codes only.** The mailbox carries the offer and the answer (SDP: ICE candidates, the DTLS fingerprint) where
   the desktop carries the punch lines. The guest posts `o <nonce> <offer>`; the host posts `h` when the room opens,
   then `a <nonce> <answer>` for each guest it answers; the guest waits 15 s for the answer and 10 s more for the
-  channel to open. Online play's screen has no By Address there, and there is no Online at all
-  without a mailbox. A note may be 3000 bytes (an SDP with its candidates is 500-1500), sealed as on the desktop.
+  channel to open. Online play's screen has no port or address there, and there is no Online
+  at all without a mailbox. A note may be 3000 bytes (an SDP with its candidates is 500-1500), sealed as on the desktop.
 - **The mailbox is read every second** (`GET <server>/<topic>/json?since=all&poll=1`, XMLHttpRequest from the room's
   thread): a page can't read a stream as it comes. A note is read once (by its id).
 - **ntfy.sh refuses pages.** Its front end answers every publish that carries an `Origin` header (every request a
@@ -541,12 +541,15 @@ under Running it (`MPNET_HOST`, `MPNET_JOIN`, ...) ask no switch: they are the t
 One screen, the same in every game (`src/netplay/online_screen.h`), opened from the start menu and from
 inside the game: from a place of its own among the game's modes, which the game's patches make (Online in a game's own
 menus, below). It is drawn by recompui over the game's picture, in the
-Mario Party 64 look clintosfan designed for these programs' menus: a dark framed panel with a colourful heading, tabs
-in the four players' colours and gold buttons (`src/netplay/online_look.h`; the heading is `art/online_play.svg`,
-drawn for this). It replaces the handover's outside launcher, portable copy, shared-memory room and pinned download.
+Mario Party 64 look clintosfan designed for these programs' menus: the heading in the four players' colours between
+gold stars, a wooden sign under it, a dark see-through panel with a bronze frame, and blue, gold and green buttons
+(`src/netplay/online_look.h`; the heading, star and pencil are the SVGs in `src/netplay/art`, drawn for this). The
+button hints at the bottom have no bar behind them. It replaces the handover's outside launcher, portable copy, shared-memory room and pinned download.
 
-- **The pages.** Host a Room, Join a Room, the player's name, and By Address: hosting on a UDP port (7100 by default)
-  or joining the host's `address:port`, for where a room code doesn't get through. A hosted room's code is put on the
+- **The pages.** The first has everything on it: the player's name at the top, Host a Room on the left (on a UDP port,
+  7100 by default, or with a room code) and Join a Room on the right (the host's `address:port`, for where a room code
+  doesn't get through, or a room code). Choosing a field opens its letters; typing or pasting on it does too. Host and
+  Join act at once on a filled field, and open it, saying why, when it won't do. A hosted room's code is put on the
   clipboard, and Join starts with a code found there. The name, port and last address are kept in `online.txt` in the
   game's config folder. Letters are typed on the keyboard or picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
@@ -625,7 +628,8 @@ if (mp_online_show()) {             // the player chose it
   over it and closes back to it.
 - Start calls `restart_into_match` itself (below); if the new copy can't start, the room says why.
 - C++ opens it with `mp_netplay_menu::show_room` (`src/netplay/room_overlay.h`), which also takes what to draw behind it
-  where no game runs (`set_room_backdrop`).
+  where no game runs (`set_room_backdrop`), and the launcher's tabs to show above it there (`set_room_tabs`: each
+  leaves the screen and opens its own page; the one that opens nothing is this screen).
 
 What the pages say and do is `src/netplay/room_pages.h`, with no drawing: a page is a title, lines of text, a list of
 choices and where the cursor starts, and takes the player's presses. `RoomPage::version` goes up when anything on the

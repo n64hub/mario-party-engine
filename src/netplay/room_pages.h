@@ -10,6 +10,7 @@
 //         const netplay::RoomPage& p = r.page();               // redraw when p.version changed
 //         r.choose(id) / r.turn(id, by) / r.back()             // a page with choices
 //         r.entry_put(c) / r.entry_erase() / r.entry_done()    // one with an entry (a code, a name, an address, a port)
+//         r.type(id, c) / r.paste(id)                      // a letter, or the clipboard's text, on a choice that is a field
 //
 // Text is ASCII, each line a sentence or a short one for a list; what draws it wraps what is too long.
 #pragma once
@@ -25,7 +26,7 @@
 namespace netplay {
 
 // What a page is of, for how it is laid out.
-enum class PageKind { Home, Opening, Entry, ByAddress, Room, Settings, Remove, Leave };
+enum class PageKind { Home, Opening, Entry, Room, Settings, Remove, Leave };
 
 // What choosing it does to the page: Go is the one the page is for (Start, Ready), Back the way out of it.
 enum class PageRole { Plain, Go, Back };
@@ -37,6 +38,7 @@ struct PageChoice {
     std::string help = {};   // a line about it, for while the cursor is on it
     bool can = true;     // false: shown, but choosing it does nothing now
     bool turns = false;  // a setting: left and right change it too (turn)
+    bool field = false;  // something typed: `value` is it as it stands ("" for nothing yet), choosing it opens its entry
     PageRole role = PageRole::Plain;
 
     bool operator==(const PageChoice&) const = default;
@@ -59,7 +61,7 @@ struct RoomPage {
     uint32_t version = 0;  // goes up whenever anything below changes
     uint32_t screen = 0;   // goes up when it is another page: the cursor goes to the choice `at`
     std::string title;
-    bool trouble = false;             // `lines` say what went wrong
+    bool trouble = false;             // the last of `lines` says what went wrong (an entry's: its one)
     std::vector<std::string> lines;
     std::vector<PageChoice> choices;  // empty: nothing to choose yet, or an entry
     int at = 0;                       // the id of the choice the cursor starts on
@@ -89,7 +91,7 @@ struct RoomPagesSetup {
     std::function<std::string()> pasted;             // the clipboard's text (may be null)
     std::function<void(const std::string&)> copied;  // puts a hosted room's code there (may be null)
 
-    // A room by address and port, for where room codes don't get through; no `host` (a web page): no such page.
+    // A room by address and port, for where room codes don't get through; no `host` (a web page): no such choices.
     struct ByAddress {
         std::function<OpenedRoom(uint16_t port, LobbyOptions options)> host;
         std::function<OpenedRoom(const std::string& address, LobbyOptions options)> join;
@@ -101,6 +103,9 @@ struct RoomPagesSetup {
 class RoomPages {
 public:
     enum class State { Closed, Open, Started };
+    // The choices' ids, for what lays a page out by them (the first page: online_screen.cpp).
+    enum Id : int { HOST = 1, JOIN, CODE, NAME, CLOSE, CANCEL, START, READY, SETTINGS, LEAVE, STAY, BACK, REMOVE, DELAY,
+                    SAVE, HOST_PORT, PORT_NUMBER, ADDRESS, JOIN_ADDRESS, PORT = 100, PLAYER = 200 };
     static constexpr int WAY_OUT = 30000;  // back(), as an id no choice has: for a way out drawn beside an entry
 
     explicit RoomPages(RoomPagesSetup setup) : with(std::move(setup)) {}
@@ -112,6 +117,8 @@ public:
 
     void choose(int id);
     void turn(int id, int by);
+    void type(int id, char c);  // on a field of the first page: its entry, with this in it instead of what was there
+    void paste(int id);         // the same with the clipboard's text, for one that takes it
     void back();
 
     void entry_turn(int by);
@@ -125,17 +132,22 @@ public:
     Lobby::Match take_match();
 
 private:
-    enum class At { Home, Opening, EnterCode, EnterName, ByAddress, EnterPort, EnterAddress, Room, Settings, Remove, Leave };
+    enum class At { Home, Opening, EnterCode, EnterName, EnterPort, EnterAddress, Room, Settings, Remove, Leave };
 
     void go(At where);
     void home(const std::string& why);
     void open_room(bool host, std::function<OpenedRoom(LobbyOptions)> open);
     void enter(At what, const std::string& with);
+    bool enter_field(int id);
+    bool entering() const;
+    void host_port();
+    void join_address(const std::string& to);
+    void join_code(const std::string& letters);
+    void refuse(At entry, const std::string& text, const std::string& reason);
     void leave_room();
     RoomPage build() const;
     void build_home(RoomPage& p) const;
     void build_entry(RoomPage& p) const;
-    void build_by_address(RoomPage& p) const;
     void build_room(RoomPage& p) const;
     void build_settings(RoomPage& p) const;
     std::vector<std::string> port_options() const;
@@ -149,6 +161,7 @@ private:
     uint32_t screens = 0;
     RoomPage shown;
     std::string why;       // the home page's or the entry's line
+    int last = HOST;       // the home page's choice last chosen: the cursor is on it again after what it opened
     std::string name;
     std::string port;       // to host on, and the address to join, as last typed
     std::string address;
