@@ -36,6 +36,7 @@
 #include "librecomp/helpers.hpp"
 #include "librecomp/mods.hpp"
 #include "ultramodern/ultramodern.hpp"
+#include "ultramodern/ultra64.h"
 
 #include "../process_threads.h"
 #include "../rewind.h"
@@ -241,6 +242,16 @@ void play_on_save(const std::vector<uint8_t>& given) {
     ultramodern::change_save_file(id, u8"online");
 }
 
+// RT64 presents only a picture that changed, and recompui's boxes and prompts are drawn (and take their keys) only with a
+// present. A game that waits for the others changes nothing, so its boxes would never show, nor the prompt to quit it.
+// The VI's gamma dither is in the comparison and in nothing RT64 draws; it is outside the game's memory too.
+void draw_again() {
+    constexpr uint32_t GAMMA_DITHER_ON = 0x4, GAMMA_DITHER_OFF = 0x8;  // OS_VI_GAMMA_DITHER_*
+    static bool on = false;
+    on = !on;
+    osViSetSpecialFeatures(on ? GAMMA_DITHER_ON : GAMMA_DITHER_OFF);
+}
+
 netplay::Game make_game() {
     Hooks& h = hooks();
     netplay::Game g;
@@ -287,6 +298,7 @@ netplay::Game make_game() {
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {
         mp_netplay_menu::hold(waiting);
+        if (waiting) draw_again();
         if (hold) hold(waiting);
     };
     g.show_message = [show = h.show_message](const std::string& title, const std::string& text) {
