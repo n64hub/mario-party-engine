@@ -48,6 +48,10 @@ void camera_view_cut(void);
 // widened; one that doesn't keeps the piece at 4:3, as camera_view_scissor does.
 s32 camera_view_split(s32 left, s32 right);
 #define CAMERA_VIEW_SPLIT 2
+// Whether the scene playing has its pieces drawn as camera_view_split's while its picture is held to 4:3 with black at the
+// window's sides, each as large as on the console: for a scene whose pieces RT64 stretches to the window on the game's
+// own scissors (Mario Party's Tipsy Tourney with its clouds kept to 4:3). A game's patch sets it as each scene starts.
+void camera_view_split_4x3(s32 drawn);
 // The camera's scissor, a piece of a split screen (camera_view_split) widened to the window's side, in a pass of its
 // own (the depth image set to 0 and back to the one every Mario Party draws its 3D with); any other as
 // camera_view_scissor sets it.
