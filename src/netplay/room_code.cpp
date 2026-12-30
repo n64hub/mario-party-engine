@@ -37,7 +37,7 @@ std::string mailbox_why(const std::string& server, const std::string& detail) {
     return "The room's mailbox (" + server + ") can't be reached: " + detail + ".";  // a page has no other way in
 #else
     return "The room's mailbox (" + server + ") can't be reached: " + detail +
-           ". Host or join By Address instead.";
+           ". Host or join by address instead.";
 #endif
 }
 
@@ -243,7 +243,7 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
 std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std::string& why,
                                     const RoomCodeOptions& opt) {
     if (opt.mailbox.empty()) {
-        why = "Room codes are off (MPNET_MAILBOX=off). Host By Address instead.";
+        why = "Room codes are off (MPNET_MAILBOX=off). Host by address instead.";
         return nullptr;
     }
     UdpSocket sock;
@@ -281,7 +281,7 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
         return nullptr;
     }
     if (opt.mailbox.empty()) {
-        why = "Room codes are off (MPNET_MAILBOX=off). Join By Address instead.";
+        why = "Room codes are off (MPNET_MAILBOX=off). Join by the host's address instead.";
         return nullptr;
     }
     UdpSocket sock;

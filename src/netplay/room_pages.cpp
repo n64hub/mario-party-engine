@@ -21,10 +21,6 @@ constexpr size_t MAX_ADDRESS = 40;
 constexpr size_t MAX_PORT = 5;
 constexpr size_t SHOWN_DIFFERENCES = 3;
 
-// The choices' ids.
-enum : int { HOST = 1, JOIN, PASTE, NAME, CLOSE, CANCEL, START, READY, SETTINGS, LEAVE, STAY, BACK, REMOVE, DELAY, SAVE,
-             BY_ADDRESS, HOST_PORT, PORT_NUMBER, JOIN_ADDRESS, PORT = 100, PLAYER = 200 };
-
 const std::string CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const std::string NAME_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ";
 const std::string ADDRESS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789.:-";
@@ -32,11 +28,19 @@ const std::string PORT_ALPHABET = "1234567890";
 
 const char* const PORT_RANGE = "The port is a number from 1 to 65535.";
 
-// The room code in the clipboard's text, or "".
+// The letters of the room code that is all of the clipboard's text, or "".
 std::string code_in(const std::string& text) {
     RoomSecret secret;
     if (text.size() > 64 || read_room_code(text, secret) != CodeRead::Ok) return "";
-    return room_code_text(secret);
+    std::string code = room_code_text(secret);
+    code.erase(std::remove(code.begin(), code.end(), '-'), code.end());
+    return code;
+}
+
+// The port a text is, or 0.
+uint16_t port_in(const std::string& text) {
+    int number = std::atoi(text.c_str());
+    return number < 1 || number > 65535 ? 0 : uint16_t(number);
 }
 
 std::string dashed(const std::string& letters) {
@@ -123,6 +127,7 @@ void RoomPages::open(const std::string& reason) {
     name = with.name ? with.name() : "";
     port = with.by_address.port ? with.by_address.port() : "";
     address = with.by_address.address ? with.by_address.address() : "";
+    last = HOST;
     home(reason);
     update();
 }
@@ -235,7 +240,6 @@ RoomPage RoomPages::build() const {
         case At::EnterName:
         case At::EnterPort:
         case At::EnterAddress: build_entry(p); break;
-        case At::ByAddress: build_by_address(p); break;
         case At::Room: build_room(p); break;
         case At::Settings: build_settings(p); break;
         case At::Remove:
@@ -261,30 +265,30 @@ void RoomPages::build_home(RoomPage& p) const {
     p.kind = PageKind::Home;
     p.title = "Online Play";
     p.trouble = !why.empty();
-    if (why.empty())
-        p.lines = {"Play with friends on other computers.",
-                   "They connect straight to yours, so play with people you trust."};
-    else p.lines = {why};
-    p.choices = {{HOST, "Host a Room"}, {JOIN, "Join a Room"}};
-    if (with.by_address.host) p.choices.push_back({BY_ADDRESS, "By Address"});
-    p.choices.push_back({NAME, "Name", name.empty() ? std::string("Player") : name});
+    p.lines = {"Everyone must run the same version and mods. The host's settings apply to all.",
+               why.empty() ? "Players connect straight to each other, so play with people you trust." : why};
+    const bool by_address = bool(with.by_address.host);
+    p.choices.push_back({.id = NAME, .text = "Your Name", .value = name.empty() ? std::string("Player") : name,
+                         .help = "What the others see you as.", .field = true});
+    if (by_address) {
+        p.choices.push_back({.id = PORT_NUMBER, .text = "UDP Port", .value = port,
+                             .help = "The port Host Room opens. A room code needs none.", .field = true});
+        p.choices.push_back({.id = HOST_PORT, .text = "Host Room",
+                             .help = "Friends join by your address. The game asks your router to let the port in."});
+    }
+    p.choices.push_back({.id = HOST, .text = "Host with Room Code",
+                         .help = "You get a code to send your friends. Nothing to set up."});
+    if (by_address) {
+        p.choices.push_back({.id = ADDRESS, .text = "Host's Address", .value = address,
+                             .help = "The address and port the host's room shows.", .field = true});
+        p.choices.push_back({.id = JOIN_ADDRESS, .text = "Join by Address",
+                             .help = "Joins the room at that address."});
+    }
+    p.choices.push_back({.id = CODE, .text = "Room Code", .value = dashed(tried),
+                         .help = "The code the host gives you.", .field = true});
+    p.choices.push_back({.id = JOIN, .text = "Join by Room Code", .help = "Joins the room with that code."});
     p.choices.push_back({.id = CLOSE, .text = "Back", .role = PageRole::Back});
-    p.at = HOST;
-}
-
-void RoomPages::build_by_address(RoomPage& p) const {
-    p.kind = PageKind::ByAddress;
-    p.title = "By Address";
-    p.trouble = !why.empty();
-    if (why.empty())
-        p.lines = {"For when a room code doesn't get through.",
-                   "The host's router has to let the port in: the game asks it to, and says how it went."};
-    else p.lines = {why};
-    p.choices = {{HOST_PORT, "Host a Room"},
-                 {JOIN_ADDRESS, "Join a Room"},
-                 {PORT_NUMBER, "Port", port},
-                 {.id = BACK, .text = "Back", .role = PageRole::Back}};
-    p.at = HOST_PORT;
+    p.at = last;
 }
 
 void RoomPages::build_entry(RoomPage& p) const {
@@ -304,8 +308,8 @@ void RoomPages::build_entry(RoomPage& p) const {
             p.done = "Join";
             break;
         case At::EnterPort:
-            p.title = "Port";
-            line = "The UDP port to host on.";
+            p.title = "UDP Port";
+            line = "The port to host on, for a room joined by address.";
             p.columns = 10;
             p.done = "OK";
             break;
@@ -433,34 +437,19 @@ void RoomPages::choose(int id) {
         turn(id, 1);
         return;
     }
+    if (at == At::Home) last = id;
+    if (enter_field(id)) return;
     switch (id) {
         case HOST: open_room(true, with.host); return;
-        case JOIN: {
-            // a code just copied from a chat is most of the way there
-            std::string c = code_in(with.pasted ? with.pasted() : "");
-            c.erase(std::remove(c.begin(), c.end(), '-'), c.end());
-            enter(At::EnterCode, c.empty() ? tried : c);
+        case HOST_PORT: host_port(); return;
+        case JOIN_ADDRESS:
+            if (address.empty()) enter_field(ADDRESS);
+            else join_address(std::string(address));
             return;
-        }
-        case NAME: enter(At::EnterName, name.substr(0, MAX_NAME)); return;
-        case BY_ADDRESS:
-            why.clear();
-            go(At::ByAddress);
+        case JOIN:
+            if (tried.empty()) enter_field(CODE);
+            else join_code(std::string(tried));
             return;
-        case PORT_NUMBER: enter(At::EnterPort, port); return;
-        case JOIN_ADDRESS: enter(At::EnterAddress, address); return;
-        case HOST_PORT: {
-            int number = std::atoi(port.c_str());
-            if (number < 1 || number > 65535) {
-                enter(At::EnterPort, port);
-                why = PORT_RANGE;
-                return;
-            }
-            open_room(true, [open = with.by_address.host, number](LobbyOptions o) {
-                return open(uint16_t(number), std::move(o));
-            });
-            return;
-        }
         case SETTINGS: go(At::Settings); return;
         case REMOVE: go(At::Remove); return;
         case READY:
@@ -481,6 +470,83 @@ void RoomPages::choose(int id) {
         return;
     }
     back();
+}
+
+// The entry of a field of the first page; false: the choice is none.
+bool RoomPages::enter_field(int id) {
+    switch (id) {
+        case NAME: enter(At::EnterName, name.substr(0, MAX_NAME)); return true;
+        case PORT_NUMBER: enter(At::EnterPort, port); return true;
+        case ADDRESS: enter(At::EnterAddress, address); return true;
+        case CODE: {
+            // a code just copied from a chat is most of the way there
+            std::string copied = code_in(with.pasted ? with.pasted() : "");
+            enter(At::EnterCode, copied.empty() ? tried : copied);
+            return true;
+        }
+        default: return false;
+    }
+}
+
+void RoomPages::type(int id, char c) {
+    if (entering()) entry_put(c);  // typed before the entry was drawn
+    if (state != State::Open || at != At::Home) return;
+    const std::string said = why;
+    if (!enter_field(id)) return;
+    typed.clear();
+    entry_put(c);
+    if (typed.empty()) {  // no letter it can have: as if not typed
+        at = At::Home;
+        screens--;
+        why = said;
+        return;
+    }
+    last = id;
+}
+
+void RoomPages::paste(int id) {
+    if (state != State::Open || at != At::Home || !with.pasted || (id != ADDRESS && id != CODE)) return;
+    last = id;
+    enter_field(id);
+    entry_paste();
+}
+
+// What the port, the address and the code do. One that can't be right is its entry, with why.
+void RoomPages::refuse(At entry, const std::string& text, const std::string& reason) {
+    if (at != entry) enter(entry, text);
+    why = reason;
+}
+
+void RoomPages::host_port() {
+    const uint16_t number = port_in(port);
+    if (!number) {
+        refuse(At::EnterPort, port, PORT_RANGE);
+        return;
+    }
+    open_room(true, [open = with.by_address.host, number](LobbyOptions o) { return open(number, std::move(o)); });
+}
+
+void RoomPages::join_address(const std::string& to) {
+    if (to.find(':') == std::string::npos) {
+        refuse(At::EnterAddress, to,
+               "The port is missing: it goes after the address and a colon, like 203.0.113.5:7100.");
+        return;
+    }
+    address = to;
+    if (with.by_address.save_address) with.by_address.save_address(address);
+    open_room(false, [open = with.by_address.join, to](LobbyOptions o) { return open(to, std::move(o)); });
+}
+
+void RoomPages::join_code(const std::string& letters) {
+    RoomSecret secret;
+    const CodeRead read = read_room_code(letters, secret);
+    if (read != CodeRead::Ok) {
+        refuse(At::EnterCode, letters, letters.size() < CODE_LETTERS ? "A room code has 12 letters and digits."
+                                                                     : code_read_why(read, dashed(letters)));
+        return;
+    }
+    tried = letters;
+    open_room(false, [open = with.join, to = room_code_text(secret)](LobbyOptions o) { return open(to, std::move(o)); });
 }
 
 void RoomPages::turn(int id, int by) {
@@ -510,12 +576,8 @@ void RoomPages::back() {
             return;
         case At::EnterCode:
         case At::EnterName:
-        case At::ByAddress: home(""); return;
         case At::EnterPort:
-        case At::EnterAddress:
-            why.clear();
-            go(At::ByAddress);
-            return;
+        case At::EnterAddress: home(""); return;
         case At::Room:
             if (view.players.size() < 2) leave_room();
             else go(At::Leave);
@@ -532,6 +594,11 @@ void RoomPages::enter(At what, const std::string& with_text) {
     why.clear();
     typed = with_text;
     go(what);
+}
+
+bool RoomPages::entering() const {
+    return state == State::Open &&
+           (at == At::EnterCode || at == At::EnterName || at == At::EnterPort || at == At::EnterAddress);
 }
 
 const std::string& RoomPages::alphabet() const {
@@ -553,7 +620,7 @@ size_t RoomPages::entry_max() const {
 }
 
 void RoomPages::entry_put(char c) {
-    if (!shown.typing || typed.size() >= entry_max()) return;
+    if (!entering() || typed.size() >= entry_max()) return;
     if (at == At::EnterCode && c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
     if (at == At::EnterAddress && c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     if (alphabet().find(c) == std::string::npos) return;
@@ -562,7 +629,7 @@ void RoomPages::entry_put(char c) {
 }
 
 void RoomPages::entry_paste() {
-    if (!shown.typing || !with.pasted) return;
+    if (!entering() || !with.pasted) return;
     std::string text = trimmed(with.pasted());
     if (at == At::EnterCode) {
         text = code_in(text);
@@ -579,7 +646,7 @@ void RoomPages::entry_paste() {
 }
 
 void RoomPages::entry_turn(int by) {
-    if (!shown.typing) return;
+    if (!entering()) return;
     if (typed.empty()) {
         entry_next();
         return;
@@ -591,7 +658,7 @@ void RoomPages::entry_turn(int by) {
 }
 
 void RoomPages::entry_next() {
-    if (!shown.typing) return;
+    if (!entering()) return;
     if (typed.size() >= entry_max()) {
         entry_done();
         return;
@@ -603,7 +670,7 @@ void RoomPages::entry_next() {
 }
 
 void RoomPages::entry_erase() {
-    if (!shown.typing) return;
+    if (!entering()) return;
     if (typed.empty()) {
         back();
         return;
@@ -613,7 +680,7 @@ void RoomPages::entry_erase() {
 }
 
 void RoomPages::entry_done() {
-    if (!shown.typing) return;
+    if (!entering()) return;
     switch (at) {
         case At::EnterName:
             name = trimmed(typed);
@@ -621,38 +688,22 @@ void RoomPages::entry_done() {
             home("");
             return;
         case At::EnterPort: {
-            int number = std::atoi(typed.c_str());
-            if (number < 1 || number > 65535) {
+            const uint16_t number = port_in(typed);
+            if (!number) {
                 why = PORT_RANGE;
                 return;
             }
             port = std::to_string(number);
             if (with.by_address.save_port) with.by_address.save_port(port);
-            why.clear();
-            go(At::ByAddress);
+            home("");
             return;
         }
         case At::EnterAddress:
-            if (typed.find(':') == std::string::npos) {
-                why = "The port is missing: it goes after the address and a colon, like 203.0.113.5:7100.";
-                return;
-            }
-            address = typed;
-            if (with.by_address.save_address) with.by_address.save_address(address);
-            open_room(false, [open = with.by_address.join, to = address](LobbyOptions o) {
-                return open(to, std::move(o));
-            });
+            join_address(std::string(typed));
             return;
-        default: break;
+        case At::EnterCode: join_code(std::string(typed)); return;
+        default: return;
     }
-    RoomSecret secret;
-    CodeRead r = read_room_code(typed, secret);
-    if (r != CodeRead::Ok) {
-        why = typed.size() < CODE_LETTERS ? "A room code has 12 letters and digits." : code_read_why(r, dashed(typed));
-        return;
-    }
-    tried = typed;
-    open_room(false, [open = with.join, to = room_code_text(secret)](LobbyOptions o) { return open(to, std::move(o)); });
 }
 
 }  // namespace netplay

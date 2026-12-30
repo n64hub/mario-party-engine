@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include "elements/ui_svg.h"
 #include "recompinput/profiles.h"
+#include "recompinput/promptfont.h"
 #include "recompui/recompui.h"
 
 namespace mp_netplay_menu {
@@ -25,13 +27,36 @@ namespace {
 constexpr float STAGE_W = 1400, STAGE_H = 1080;
 constexpr float PANEL_Y = 184, PANEL_H = 804;
 constexpr float MIDDLE = STAGE_W / 2;
-constexpr float BAR_H = 60;
+constexpr float BAR_H = 60, TABS_H = 76;
 constexpr float BUTTONS_Y = 822, BUTTON_H = 76;
 constexpr size_t CODE_LETTERS = 12;
 
 // An entry's own places, beside the page's choices.
-constexpr int NOWHERE = OnlineScreen::NOWHERE;
-enum : int { LETTERS = 10000, ERASE = 20000, PASTE, DONE };
+enum : int { LETTERS = 10000, ERASE = 20000, PASTE, DONE, TABS = 25000, QUIT = 26000, CLOSE_BAR };
+
+using Pages = netplay::RoomPages;
+
+// The first page's panel, and the two boxes in it: host at the left, join at the right.
+constexpr Rect HOME{120, 262, 1160, 640};
+constexpr Rect HOST_BOX{160, 402, 530, 306}, JOIN_BOX{710, 402, 530, 306};
+constexpr float BOX_HEAD = 54;
+
+// Where the arrows go on the first page, whose two boxes are side by side with different rows in them. A choice that
+// isn't there (a web page has none by address) is passed over, the same way on. 0: nowhere; TABS: up to the tabs.
+struct HomeWay {
+    int from, up, down, left, right;
+};
+constexpr HomeWay HOME_WAYS[] = {
+    {Pages::NAME, TABS, Pages::PORT_NUMBER, 0, 0},
+    {Pages::PORT_NUMBER, Pages::NAME, Pages::HOST_PORT, 0, Pages::ADDRESS},
+    {Pages::HOST_PORT, Pages::PORT_NUMBER, Pages::HOST, 0, Pages::ADDRESS},
+    {Pages::HOST, Pages::HOST_PORT, Pages::CLOSE, 0, Pages::CODE},
+    {Pages::ADDRESS, Pages::NAME, Pages::CODE, Pages::PORT_NUMBER, Pages::JOIN_ADDRESS},
+    {Pages::JOIN_ADDRESS, Pages::NAME, Pages::JOIN, Pages::ADDRESS, 0},
+    {Pages::CODE, Pages::ADDRESS, Pages::CLOSE, Pages::HOST, Pages::JOIN},
+    {Pages::JOIN, Pages::JOIN_ADDRESS, Pages::CLOSE, Pages::CODE, 0},
+    {Pages::CLOSE, Pages::HOST, 0, 0, 0},
+};
 
 float centred(float w) { return MIDDLE - w / 2; }
 
@@ -79,6 +104,15 @@ void in_middle(Element* e, float size, float height) {
     e->set_top((height - size * 1.2f) / 2);
 }
 
+// An icon every game ships (RecompFrontend's settings have them too).
+void icon(Element* parent, const char* file, float size) {
+    Svg* s = get_current_context().create_element<Svg>(parent, file);
+    s->set_width(size);
+    s->set_height(size);
+    s->set_image_color(WHITE);
+    s->set_pointer_events(PointerEvents::None);
+}
+
 // The character a key types, on a US keyboard's places (recompui passes no text on); 0 for a key that types none.
 char character(int key, bool shift) {
     using namespace Rml::Input;
@@ -107,11 +141,18 @@ OnlineScreen::OnlineScreen(ResourceId rid, Element* parent, netplay::RoomPages& 
     bar->set_right(0);
     bar->set_bottom(0);
     bar->set_height(BAR_H);
-    bar->set_background_color(Color{8, 16, 44, 214});
     bar->set_display(Display::Flex);
     bar->set_align_items(AlignItems::Center);
     bar->set_justify_content(JustifyContent::Center);
     bar->set_gap(14);
+    top = box(this);
+    top->set_left(0);
+    top->set_right(0);
+    top->set_top(0);
+    top->set_height(TABS_H);
+    top->set_pointer_events(PointerEvents::Auto);
+    top->set_background_color(Color{8, 16, 44, 236});
+    top->display_hide();
     stage = box(this);
     stage->set_pointer_events(PointerEvents::Auto);
     stage->set_top(0);
@@ -178,9 +219,11 @@ void OnlineScreen::refresh(bool taking) {
 
 void OnlineScreen::clear() {
     stage->clear_children();
+    top->clear_children();
+    top->display_hide();
     shape.clear();
     version = 0;
-    title = help = field = nullptr;
+    title = help = rule = field = nullptr;
     notes = nullptr;
     cells.clear();
     cell_edges.clear();
@@ -190,8 +233,8 @@ void OnlineScreen::clear() {
     way.reset();
 }
 
-Spot* OnlineScreen::spot(Rect r, float radius, const Paint& p, int id) {
-    Spot* s = get_current_context().create_element<Spot>(stage, r, radius, p);
+Spot* OnlineScreen::spot(Rect r, float radius, const Paint& p, int id, Element* on) {
+    Spot* s = get_current_context().create_element<Spot>(on ? on : stage, r, radius, p);
     s->id = id;
     s->chosen = [this, id] { act(id); };
     s->looked = [this, id] {
@@ -213,6 +256,7 @@ Spot* OnlineScreen::choice(const PageChoice& c, Rect r, float size) {
     Shown line;
     line.spot = s;
     line.text = s->say(c.text, size);
+    if (c.role == PageRole::Back) outlined(line.text);
     if (!c.value.empty()) {
         in_middle(line.text, size, r.h);
         line.text->set_left(28);
@@ -240,40 +284,27 @@ void OnlineScreen::rebuild() {
     const RoomPage& p = pages.page();
     building = true;
     // The same page, built again as others come and go, keeps the cursor. Another starts on its own choice, but the
-    // first page and the room on the one the player went on from, when they come back to it.
+    // room on the one the player went on from, when they come back to it.
     if (p.kind == PageKind::Home) from_room = NOWHERE;
-    const int was_at = p.screen == screen              ? at
-                       : p.kind == PageKind::Home ? from_home
+    const int was_at = p.screen == screen         ? at
                        : p.kind == PageKind::Room ? from_room
                                                   : NOWHERE;
     screen = p.screen;
     clear();
     shape = shape_of(p);
 
-    panel(stage, {0, PANEL_Y, STAGE_W, PANEL_H});
-    heading(stage, centred(HEADING_W), 46, 1);
+    const bool home = p.kind == PageKind::Home;
+    const Rect on_panel = home ? HOME : Rect{0, PANEL_Y, STAGE_W, PANEL_H};
+    panel(stage, on_panel);
+    heading(stage, centred(HEADING_W), home ? 55.0f : 46.0f, 1);
 
-    if (p.kind == PageKind::Home) {
-        const float w = 250;
-        Element* pill = box(stage);
-        place(pill, {centred(w), 220, w, 42});
-        pill->set_display(Display::Flex);
-        pill->set_align_items(AlignItems::Center);
-        pill->set_justify_content(JustifyContent::Center);
-        pill->set_border_radius(21);
-        paint(pill, edge_on(pill, 3, 21), PLAYERS[1]);
-        words(pill, "EXPERIMENTAL", 23);
-    } else if (p.kind != PageKind::Room) {
+    if (!home && p.kind != PageKind::Room) {
         title = centred_words(stage, p.title, 42, 220);
         title->set_color(GOLD);
     }
 
     switch (p.kind) {
-        case PageKind::Home:
-        case PageKind::ByAddress:
-            notes = column(stage, {120, 276, STAGE_W - 240, 110}, 6);
-            build_stack(420);
-            break;
+        case PageKind::Home: build_home(); break;
         case PageKind::Opening:
             notes = column(stage, {120, 300, STAGE_W - 240, 560}, 10);
             break;
@@ -292,12 +323,13 @@ void OnlineScreen::rebuild() {
 
     // The way out, on the panel's lower edge.
     for (const PageChoice& c : p.choices) {
-        if (c.role == PageRole::Back) choice(c, {centred(340), PANEL_Y + PANEL_H - 36, 340, 60}, 31);
+        if (c.role == PageRole::Back) choice(c, {centred(340), on_panel.y + on_panel.h - 36, 340, 60}, 31);
     }
     if (p.typing) {  // an entry's is the player's, not a choice of the page
         Spot* s = spot({centred(340), PANEL_Y + PANEL_H - 36, 340, 60}, 16, look::BACK, netplay::RoomPages::WAY_OUT);
-        s->say("Back", 31);
+        outlined(s->say("Back", 31));
     }
+    if (home) build_tabs();
 
     Spot* on = find(was_at);
     if (!on || !on->is_enabled()) on = find(p.at);
@@ -311,8 +343,195 @@ void OnlineScreen::rebuild() {
     building = false;
 }
 
-void OnlineScreen::build_stack(float top) {
-    float y = top;
+// ---- the first page ----
+
+// The program's own tabs, in its settings' size and place there, with this page's lit.
+void OnlineScreen::build_tabs() {
+    if (tabs.empty()) return;
+    top->display_show();
+    constexpr Paint CLEAR{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    constexpr Paint NOTICED{{255, 255, 255, 36}, {255, 255, 255, 14}, {0, 0, 0, 0}};
+    auto on_bar = [&](int id) {
+        Spot* s = spot({0, 0, 0, TABS_H - 16}, 10, CLEAR, id, top);
+        s->set_lit(NOTICED);
+        s->set_position(Position::Relative);  // one after the other, as wide as its words
+        s->set_width_auto();
+        s->set_top(0);
+        s->set_padding_left(24);
+        s->set_padding_right(24);
+        s->set_flex_shrink(0);
+        return s;
+    };
+    top->set_display(Display::Flex);
+    top->set_align_items(AlignItems::Center);
+    for (size_t i = 0; i < tabs.size(); i++) {
+        const bool here = int(i) == tab_here;
+        Spot* s = on_bar(TABS + int(i));
+        s->say(tabs[i], 32)->set_color(here ? GOLD : Color{255, 255, 255, 170});
+        if (!here) continue;
+        Element* line = box(s);
+        line->set_left(24);
+        line->set_right(24);
+        line->set_bottom(2);
+        line->set_height(3);
+        line->set_background_color(GOLD);
+    }
+    Element* rest = get_current_context().create_element<Element>(top, 0, "div", false);
+    rest->set_flex_grow(1);
+    icon(on_bar(QUIT), "icons/Quit.svg", 36);
+    icon(on_bar(CLOSE_BAR), "icons/X.svg", 36);
+}
+
+// A button of the first page, whose words are not only its choice's: the same Join is in two places.
+Spot* OnlineScreen::pill(int id, Rect r, const std::string& text, float size, const Paint& p) {
+    Spot* s = spot(r, r.h / 2, p, id);
+    outlined(s->say(text, size));
+    return s;
+}
+
+// A field: what is in it, cut off where it is longer, and the pencil.
+Spot* OnlineScreen::typed_in(int id, Rect r, const std::string& empty, float size) {
+    Spot* s = spot(r, 12, FIELD, id);
+    s->set_lit(FIELD_LIT);
+    Element* in = box(s);
+    place(in, {16, 0, r.w - 16 - 42, r.h});
+    in->set_overflow(Overflow::Hidden);
+    Shown line;
+    line.spot = s;
+    line.value = words(in, "", size);
+    in_middle(line.value, size, r.h);
+    line.empty = empty;
+    shown.push_back(line);
+    pencil(s, r.w - 38, (r.h - 28) / 2, 28);
+    return s;
+}
+
+void OnlineScreen::build_home() {
+    plank(stage, {centred(880), 168, 880, 37},
+          "Play with friends over network  \u2022  Host or join a room  \u2022  Host checks mod consistency", 19);
+
+    constexpr float W = 214;
+    Element* badge = box(stage);  // on the panel's upper edge
+    place(badge, {centred(W), HOME.y - 11, W, 36});
+    badge->set_display(Display::Flex);
+    badge->set_align_items(AlignItems::Center);
+    badge->set_justify_content(JustifyContent::Center);
+    badge->set_border_radius(18);
+    paint(badge, edge_on(badge, 3, 18), PLAYERS[1]);
+    words(badge, "EXPERIMENTAL", 19);
+
+    // Rounded, with a dark ground that the scene shows through, and an edge.
+    auto area = [&](Rect r, Color ground, Color edge) {
+        Element* e = box(stage);
+        place(e, r);
+        e->set_background_color(ground);
+        e->set_border_radius(18);
+        edge_on(e, 3, 18)->set_border_color(edge);
+    };
+    auto label = [&](const std::string& text, float x, float cy, float w, int rows) {
+        constexpr float SIZE = 25;
+        Label* l = lines(stage, text, SIZE, w);
+        l->set_position(Position::Absolute);
+        l->set_text_align(TextAlign::Left);
+        l->set_left(x);
+        l->set_top(cy - float(rows) * SIZE * 1.3f / 2);
+        return l;
+    };
+
+    const Rect name{HOST_BOX.x, 306, JOIN_BOX.x + JOIN_BOX.w - HOST_BOX.x, 78};
+    area(name, {5, 14, 40, 150}, {88, 190, 104, 255});
+    label("Your Name:", name.x + 26, name.cy(), 150, 1);
+    typed_in(Pages::NAME, {name.x + 186, name.cy() - 27, 340, 54}, "", 28);
+    rule = label("", name.x + 560, name.cy(), name.w - 580, 2);
+    rule->set_font_size(20);
+    rule->set_line_height(26);
+    rule->set_top(name.cy() - 26);
+    rule->set_color(SOFT);
+
+    auto headed = [&](Rect r, const std::string& text, const Paint& p, Color ground) {
+        area(r, ground, p.edge);
+        Element* head = box(stage);
+        place(head, {r.x, r.y, r.w, BOX_HEAD});
+        head->set_display(Display::Flex);
+        head->set_align_items(AlignItems::Center);
+        head->set_justify_content(JustifyContent::Center);
+        head->set_border_radius(18);
+        paint(head, edge_on(head, 3, 18), p);
+        outlined(words(head, text, 30));
+        for (bool right : {false, true}) star(head, right ? r.w - 74 : 34, (BOX_HEAD - 40) / 2, 40);
+    };
+    headed(HOST_BOX, "HOST A ROOM", PLAYERS[1], {120, 18, 40, 120});
+    headed(JOIN_BOX, "JOIN A ROOM", PLAYERS[2], {14, 92, 50, 120});
+
+    // The rows that are there, in the middle of what is left of their box.
+    auto rows = [&](Rect r, std::vector<int> ids, float h, float gap, const std::function<void(int, float)>& row) {
+        ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) { return !choice_of(id); }), ids.end());
+        const float total = float(ids.size()) * (h + gap) - gap;
+        float cy = r.y + BOX_HEAD + (r.h - BOX_HEAD - total) / 2 + h / 2;
+        for (int id : ids) {
+            row(id, cy);
+            cy += h + gap;
+        }
+    };
+    rows(HOST_BOX, {Pages::PORT_NUMBER, Pages::HOST_PORT, Pages::HOST}, 60, 16, [&](int id, float cy) {
+        const float x = HOST_BOX.x + 40, w = HOST_BOX.w - 80;
+        if (id == Pages::PORT_NUMBER) {
+            label("UDP Port:", x + 30, cy, 140, 1);
+            typed_in(id, {x + 180, cy - 27, w - 210, 54}, "", 28);
+        } else {
+            pill(id, {x, cy - 30, w, 60}, choice_of(id)->text, 29, id == Pages::HOST ? GOLD_PILL : BLUE_PILL);
+        }
+    });
+    rows(JOIN_BOX, {Pages::JOIN_ADDRESS, Pages::JOIN}, 66, 40, [&](int id, float cy) {
+        const bool code = id == Pages::JOIN;
+        const float x = JOIN_BOX.x + 22, w = JOIN_BOX.w - 44, button = 104;
+        label(code ? "Room\nCode:" : "Host's\nAddress:", x, cy, 112, 2);
+        typed_in(code ? Pages::CODE : Pages::ADDRESS, {x + 114, cy - 27, w - 114 - button - 12, 54},
+                 code ? "12 letters" : "address:port", 23);
+        pill(id, {x + w - button, cy - 27, button, 54}, "Join", 27, JOIN);
+    });
+
+    help = centred_words(stage, "", 24, 734);
+    help->set_color(WHITE);
+    notes = column(stage, {180, 770, STAGE_W - 360, 84}, 4);
+}
+
+void OnlineScreen::go_home_way(int dx, int dy) {
+    if (at >= TABS) {  // on the bar: along it, and down to the page
+        const Spot* on = find(at);
+        std::vector<Spot*> along;
+        for (Spot* s : spots) {
+            if (s->id >= TABS) along.push_back(s);
+        }
+        const auto it = std::find(along.begin(), along.end(), on);
+        const ptrdiff_t i = it - along.begin() + dx;
+        if (dy > 0) {
+            if (Spot* s = find(Pages::NAME)) s->focus();
+        } else if (dx && it != along.end() && i >= 0 && i < ptrdiff_t(along.size())) {
+            along[size_t(i)]->focus();
+        }
+        return;
+    }
+    for (int id = at; id;) {
+        const auto way_of = std::find_if(std::begin(HOME_WAYS), std::end(HOME_WAYS),
+                                         [&](const HomeWay& w) { return w.from == id; });
+        if (way_of == std::end(HOME_WAYS)) return;
+        id = dx < 0 ? way_of->left : dx > 0 ? way_of->right : dy < 0 ? way_of->up : way_of->down;
+        if (Spot* s = find(id == TABS ? TABS + tab_here : id)) {
+            s->focus();
+            return;
+        }
+    }
+}
+
+void OnlineScreen::open_tab(int i) {
+    if (!takes || !go_tab || i < 0 || i >= int(tabs.size()) || i == tab_here) return;
+    play(RoomSound::Confirm);
+    go_tab(i);
+}
+
+void OnlineScreen::build_stack(float from) {
+    float y = from;
     for (const PageChoice& c : pages.page().choices) {
         if (c.role == PageRole::Back) continue;
         choice(c, {centred(640), y, 640, 84}, 34);
@@ -456,11 +675,12 @@ void OnlineScreen::build_entry() {
 void OnlineScreen::fill() {
     const RoomPage& p = pages.page();
     if (title) title->set_text(p.title);
+    if (rule && !p.lines.empty()) rule->set_text(p.lines[0]);
     if (notes) {
         notes->clear_children();
-        for (const std::string& l : p.lines) {
-            const bool big = p.kind == PageKind::Opening;
-            Label* line = lines(notes, l, big ? 38.0f : 26.0f, STAGE_W - 240);
+        for (size_t i = rule ? 1 : 0; i < p.lines.size(); i++) {
+            const float size = p.kind == PageKind::Opening ? 38.0f : p.kind == PageKind::Home ? 24.0f : 26.0f;
+            Label* line = lines(notes, p.lines[i], size, STAGE_W - (rule ? 360.0f : 240.0f));
             line->set_color(p.trouble ? GOLD : p.kind == PageKind::Room ? WHITE : SOFT);
         }
     }
@@ -486,6 +706,11 @@ void OnlineScreen::fill() {
     for (Shown& s : shown) {
         const PageChoice* c = choice_of(s.spot->id);
         if (!c) continue;
+        if (!s.text) {  // a field
+            s.value->set_text(c->value.empty() ? s.empty : c->value);
+            s.value->set_color(c->value.empty() ? dimmed(SOFT, 0.6f) : GOLD);
+            continue;
+        }
         s.text->set_text(c->text);
         if (s.value) s.value->set_text(c->value);
         s.spot->set_paint(c->role == PageRole::Go ? GO : c->role == PageRole::Back ? look::BACK : BLUE_ROW);
@@ -508,7 +733,7 @@ void OnlineScreen::fill() {
     }
 }
 
-// The strip along the bottom: what the buttons in the player's hands do here.
+// Along the bottom: what the buttons in the player's hands do here.
 void OnlineScreen::hints() {
     const RoomPage& p = pages.page();
     const bool pad = get_cont_active();
@@ -526,6 +751,9 @@ void OnlineScreen::hints() {
         }
         Label* l = words(bar, does, 24);
         l->set_margin_right(34);
+        // Nothing dark is behind them but what the player is looking at.
+        outlined(b);
+        outlined(l);
     };
     std::string choose = "Enter", back = "Backspace";
     if (pad) {
@@ -537,13 +765,14 @@ void OnlineScreen::hints() {
     if (p.typing) {
         if (!pad) hint("Type", false, "or choose the letters");
         if (!pad && p.pastes) hint("Ctrl+V", false, "Paste");
-        hint(choose, pad, "Choose");
         hint(back, pad, "Erase");
+        hint(choose, pad, "Select");
         return;
     }
-    if (p.kind == PageKind::Settings) hint(pad ? "Left and Right" : "Left, Right", false, "Change");
-    hint(choose, pad, "Choose");
     hint(back, pad, "Back");
+    hint(choose, pad, "Select");
+    hint(pad ? PF_DPAD : "Arrows", pad, "Select Option");
+    if (p.kind == PageKind::Settings) hint(pad ? PF_DPAD_LEFT_RIGHT : "Left, Right", pad, "Change");
 }
 
 // ---- presses ----
@@ -579,15 +808,23 @@ void OnlineScreen::act(int id) {
             play(RoomSound::Back);
             pages.back();
             return;
+        case QUIT:
+            if (quit) quit();
+            return;
+        case CLOSE_BAR:
+            play(RoomSound::Back);
+            pages.back();
+            return;
         default: break;
+    }
+    if (id >= TABS && id < QUIT) {
+        open_tab(id - TABS);
+        return;
     }
     const PageChoice* c = choice_of(id);
     if (!c) return;
     play(c->role == PageRole::Back ? RoomSound::Back : c->turns ? RoomSound::Move : RoomSound::Confirm);
-    if (c->role != PageRole::Back) {
-        if (pages.page().kind == PageKind::Home) from_home = id;
-        if (pages.page().kind == PageKind::Room) from_room = id;
-    }
+    if (c->role != PageRole::Back && pages.page().kind == PageKind::Room) from_room = id;
     pages.choose(id);
 }
 
@@ -626,6 +863,8 @@ bool OnlineScreen::handle_navigation_event(Rml::Event& event) {
             pages.turn(at, dx);
         } else if (!any_focused()) {
             if (on && on->is_enabled()) on->focus();
+        } else if (p.kind == PageKind::Home) {
+            go_home_way(dx, dy);
         } else {
             way.go(spots, dx, dy);
         }
@@ -638,6 +877,21 @@ bool OnlineScreen::handle_navigation_event(Rml::Event& event) {
         if (p.typing && !escape) pages.entry_erase();  // the last letter; with none left, back
         else pages.back();
         return taken();
+    }
+    if (p.kind == PageKind::Home && takes) {
+        if (!tabs.empty() && (key == Rml::Input::KI_F16 || key == Rml::Input::KI_F17)) {  // the shoulder buttons
+            open_tab(tab_here + (key == Rml::Input::KI_F16 ? -1 : 1));
+            return taken();
+        }
+        // Typing on a field goes into it.
+        const PageChoice* c = any_focused() ? choice_of(at) : nullptr;
+        if (c && c->field) {
+            const char typed_now = ctrl ? 0 : character(key, shift);
+            if (ctrl && key == Rml::Input::KI_V) pages.paste(at);
+            else if (typed_now && typed_now != ' ') pages.type(at, typed_now);
+            else return false;
+            return taken();
+        }
     }
     if (p.typing && takes) {
         if (ctrl) {

@@ -62,12 +62,12 @@ std::string why_failed(const Candidates& mine, const Candidates& theirs) {
     else if (theirs.nat == NatKind::Symmetric) who = "The other player's router";
     if (!who.empty())
         return who + " gives each connection its own port (a symmetric NAT), so joining without port forwarding "
-                     "could not get through. Join By Address instead, with the host's port forwarded "
+                     "could not get through. Join by the host's address instead, with their port forwarded "
                      "(or opened by UPnP).";
     if (mine.nat == NatKind::NoStun || theirs.nat == NatKind::NoStun)
         return std::string(mine.nat == NatKind::NoStun ? "This PC" : "The other player's PC") +
-               " could not reach a STUN server, so its public address is unknown. Join By Address instead.";
-    return "No reply got through the routers in time. Join By Address instead, with the host's port "
+               " could not reach a STUN server, so its public address is unknown. Join by the host's address instead.";
+    return "No reply got through the routers in time. Join by the host's address instead, with their port "
            "forwarded (or opened by UPnP).";
 }
 
@@ -216,7 +216,7 @@ PunchResult punch(UdpSocket& sock, const Candidates& mine, const Candidates& the
         Addr from;
         int n = sock.recv_from(buf, sizeof buf, from, (int)(next_round > now ? next_round - now : 0));
         if (n < 0) {
-            res.why = "The network socket failed while joining. Join By Address instead.";
+            res.why = "The network socket failed while joining. Join by the host's address instead.";
             return res;
         }
         if (n == 0 || !is_theirs(buf, (size_t)n, mine, theirs) || !from_theirs(theirs, from)) continue;

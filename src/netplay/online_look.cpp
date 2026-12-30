@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cmath>
 
+#include "RmlUi/Core/PropertyDictionary.h"
+#include "RmlUi/Core/StyleSheetSpecification.h"
 #include "elements/ui_image.h"
 
-// art/online_play.png, made into a source file by sources.cmake.
-extern const unsigned char mp_online_play_png[];
-extern const unsigned int mp_online_play_png_size;
+// art/*.png, made into a source file by sources.cmake.
+extern const unsigned char mp_online_play_png[], mp_star_png[], mp_pencil_png[];
+extern const unsigned int mp_online_play_png_size, mp_star_png_size, mp_pencil_png_size;
 
 namespace mp_netplay_menu::look {
 
@@ -18,24 +20,49 @@ namespace {
 
 // A name that starts with ? is one of recompui's queued images, not a file's.
 const char* const HEADING = "?/mp-netplay/online_play";
+const char* const STAR = "?/mp-netplay/star";
+const char* const PENCIL = "?/mp-netplay/pencil";
 
 struct Wood {
     Color colour;
     float width;
 };
 constexpr Wood WOOD[] = {{{96, 56, 22, 255}, 3}, {{206, 150, 88, 255}, 8}, {{120, 74, 34, 255}, 3}};
-constexpr float WOOD_WIDTH = 14;
 constexpr float PANEL_RADIUS = 38;
 
-class Heading : public Image {
+class Picture : public Image {
 public:
-    Heading(ResourceId rid, Element* parent) : Image(rid, parent, HEADING) {
+    Picture(ResourceId rid, Element* parent, const char* name) : Image(rid, parent, name) {
         set_position(Position::Absolute);
         set_pointer_events(PointerEvents::None);
     }
 
 protected:
-    std::string_view get_type_name() override { return "MpOnlineHeading"; }
+    std::string_view get_type_name() override { return "MpOnlinePicture"; }
+};
+
+void picture(Element* parent, const char* name, Rect r) {
+    static const bool queued = [] {
+        auto queue = [](const char* as, const unsigned char* png, unsigned int size) {
+            const char* bytes = reinterpret_cast<const char*>(png);
+            queue_image_from_bytes_file(as, std::vector<char>(bytes, bytes + size));
+        };
+        queue(HEADING, mp_online_play_png, mp_online_play_png_size);
+        queue(STAR, mp_star_png, mp_star_png_size);
+        queue(PENCIL, mp_pencil_png, mp_pencil_png_size);
+        return true;
+    }();
+    (void)queued;
+    place(get_current_context().create_element<Picture>(parent, name), r);
+}
+
+// recompui's Style has no setter for RmlUi's font effects.
+struct Outline : Style {
+    Outline() {
+        Rml::PropertyDictionary properties;
+        Rml::StyleSheetSpecification::ParsePropertyDeclaration(properties, "font-effect", "outline(2dp #081024d8)");
+        for (const auto& [id, property] : properties.GetProperties()) set_property(id, property);
+    }
 };
 
 }  // namespace
@@ -83,6 +110,13 @@ Label* lines(Element* parent, const std::string& text, float size, float width) 
     l->set_white_space(WhiteSpace::Preline);
     l->set_text_align(TextAlign::Center);
     return l;
+}
+
+void outlined(Element* words) {
+    static Outline* outline = new Outline;  // never destroyed: the elements keep it
+    constexpr std::string_view NAME = "mp_online_outline";
+    words->add_style(outline, NAME);
+    words->set_style_enabled(NAME, true);
 }
 
 Element* edge_on(Element* parent, float width, float radius) {
@@ -133,15 +167,24 @@ Element* framed(Element* parent, float padding) {
     return e;
 }
 
-void heading(Element* parent, float x, float y, float scale) {
-    static const bool queued = [] {
-        const char* bytes = reinterpret_cast<const char*>(mp_online_play_png);
-        queue_image_from_bytes_file(HEADING, std::vector<char>(bytes, bytes + mp_online_play_png_size));
-        return true;
-    }();
-    (void)queued;
-    place(get_current_context().create_element<Heading>(parent), {x, y, HEADING_W * scale, HEADING_H * scale});
+void plank(Element* parent, Rect r, const std::string& text, float size) {
+    Element* e = box(parent);
+    place(e, r);
+    e->set_display(Display::Flex);
+    e->set_align_items(AlignItems::Center);
+    e->set_justify_content(JustifyContent::Center);
+    e->set_border_radius(10);
+    paint(e, edge_on(e, 3, 10), {{156, 98, 48, 255}, {104, 58, 24, 255}, {62, 32, 10, 255}});
+    words(e, text, size);
 }
+
+void heading(Element* parent, float x, float y, float scale) {
+    picture(parent, HEADING, {x, y, HEADING_W * scale, HEADING_H * scale});
+}
+
+void star(Element* parent, float x, float y, float size) { picture(parent, STAR, {x, y, size, size}); }
+
+void pencil(Element* parent, float x, float y, float size) { picture(parent, PENCIL, {x, y, size, size}); }
 
 // ---- a spot ----
 
@@ -169,6 +212,11 @@ void Spot::set_paint(const Paint& p) {
     repaint();
 }
 
+void Spot::set_lit(const Paint& p) {
+    noticed = p;
+    repaint();
+}
+
 Label* Spot::say(const std::string& text, float size) { return words(this, text, size); }
 
 Label* Spot::say_value(const std::string& text, float size) {
@@ -179,7 +227,7 @@ Label* Spot::say_value(const std::string& text, float size) {
 
 void Spot::repaint() {
     const bool lit = has_focus || has_mouse;
-    paint(this, edge, lit ? LIT : colours);
+    paint(this, edge, lit ? noticed : colours);
     if (value) value->set_color(lit ? WHITE : GOLD);
     set_opacity(is_enabled() ? 1.0f : 0.45f);
     show(ring, has_focus);

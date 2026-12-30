@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<!-- The online screen's gold star (../online_look.cpp), drawn for this program. The .png beside it is this rendered at twice its size, and
+     has to be rendered again after a change. -->
+<defs><linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe75c"/><stop offset="1" stop-color="#ffb412"/></linearGradient></defs>
+<path d="M24.00,7.50L28.97,18.66L41.12,19.94L32.05,28.11L34.58,40.06L24.00,33.96L13.42,40.06L15.95,28.11L6.88,19.94L19.03,18.66Z" fill="none" stroke="#7a3d00" stroke-width="8" stroke-linejoin="round"/>
+<path d="M24.00,7.50L28.97,18.66L41.12,19.94L32.05,28.11L34.58,40.06L24.00,33.96L13.42,40.06L15.95,28.11L6.88,19.94L19.03,18.66Z" fill="url(#gold)" stroke="#e89400" stroke-width="2.8" stroke-linejoin="round"/>
+<path d="M24.00,14.50L26.49,20.08L32.56,20.72L28.02,24.81L29.29,30.78L24.00,27.73L18.71,30.78L19.98,24.81L15.44,20.72L21.51,20.08Z" fill="#fff3a0" opacity=".75"/>
+</svg>

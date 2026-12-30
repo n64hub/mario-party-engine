@@ -153,14 +153,14 @@ bool play(Copy& a, Copy* b, const std::function<bool()>& done) {
 bool meet(Copy& host, Copy& guest) {
     host.pages.open();
     guest.pages.open();
-    if (!host.press("Host") || !play(host, nullptr, [&] { return host.titled("Room Code"); })) return false;
+    if (!host.press("Host with") || !play(host, nullptr, [&] { return host.titled("Room Code"); })) return false;
     guest.clipboard = "join me: " + CODE;  // not a code alone: not taken
-    guest.press("Join");
+    guest.press("Room Code");
     CHECK(guest.pages.page().entry.empty(), "\"%s\" from a chat line", guest.pages.page().entry.c_str());
     guest.pages.back();
     guest.pages.update();
     guest.clipboard = " " + CODE + "\n";
-    guest.press("Join");
+    guest.press("Room Code");
     CHECK(guest.pages.page().typing && guest.pages.page().entry == CODE, "pasted: \"%s\"",
           guest.pages.page().entry.c_str());
     guest.pages.entry_done();
@@ -206,10 +206,10 @@ void test_match() {
 void test_entry() {
     Copy host("Ann"), guest("Bob");
     host.pages.open();
-    host.press("Host");
+    host.press("Host with");
     if (!play(host, nullptr, [&] { return host.titled("Room Code"); })) return;
     guest.pages.open();
-    guest.press("Join");
+    guest.press("Room Code");
     auto enter = [&](const std::string& code) {
         std::string letters;
         for (char c : code) {
@@ -247,26 +247,26 @@ void test_entry() {
     guest.pages.back();
     guest.pages.update();
     guest.press("Leave Room");
-    guest.press("Join");
+    guest.press("Room Code");
     guest.pages.entry_erase();
     guest.pages.update();
     CHECK(guest.choice("Host"), "erasing with no letter left isn't back");
-    guest.press("Join");
+    guest.press("Room Code");
     for (char c : CODE) guest.pages.entry_put(c);
     room_port = 1;  // nobody is there
     guest.pages.update();
     guest.pages.entry_done();
     guest.pages.update();
     guest.press("Cancel");
-    guest.press("Join");
+    guest.press("Room Code");
     CHECK(guest.pages.page().entry == CODE, "\"%s\" to try again", guest.pages.page().entry.c_str());
 }
 
 void test_name() {
     Copy host("");
     host.pages.open();
-    CHECK(host.choice("Name: Player"), "no name yet");
-    host.press("Name");
+    CHECK(host.choice("Your Name: Player"), "no name yet");
+    host.press("Your Name");
     CHECK(host.pages.page().entry.empty(), "no name to change");
     host.pages.entry_turn(1);  // A
     host.pages.entry_turn(1);  // B
@@ -279,8 +279,8 @@ void test_name() {
     CHECK(host.pages.page().entry == "Bab", "\"%s\"", host.pages.page().entry.c_str());
     host.pages.entry_done();
     host.pages.update();
-    CHECK(host.name == "Bab" && host.choice("Name: Bab"), "\"%s\"", host.name.c_str());
-    host.press("Host");
+    CHECK(host.name == "Bab" && host.choice("Your Name: Bab"), "\"%s\"", host.name.c_str());
+    host.press("Host with");
     play(host, nullptr, [&] { return host.says("Bab (you): host"); });
 }
 
@@ -310,7 +310,7 @@ void test_settings() {
     host.press("Remove");
     host.press("Bob");
     play(host, &guest, [&] { return guest.choice("Host") && !host.choice("Remove"); });
-    CHECK(!guest.says("Play with friends"), "removed without why");
+    CHECK(guest.pages.page().trouble, "removed without why");
 }
 
 void test_leave() {
@@ -326,7 +326,7 @@ void test_leave() {
     host.press("Close Room");
     CHECK(host.choice("Host"), "closed");
     play(guest, nullptr, [&] { return guest.choice("Host") != nullptr; });
-    CHECK(!guest.says("Play with friends"), "closed without why");
+    CHECK(guest.pages.page().trouble, "closed without why");
     guest.press("Back");
     CHECK(guest.pages.update() == RoomPages::State::Closed, "Back on the first page");
 }
@@ -336,7 +336,7 @@ void test_cancel() {
     host.open_ms = 300;
     host.pages.open();
     room_port = 0;
-    host.press("Host");
+    host.press("Host with");
     CHECK(host.says("Opening"), "opening");
     host.press("Cancel");
     CHECK(host.choice("Host"), "cancelled");
@@ -347,14 +347,14 @@ void test_cancel() {
     CHECK(dropped != 0, "it never opened");
     UdpSocket s;
     CHECK(s.open(dropped), "the dropped room holds port %u", unsigned(dropped));
-    host.press("Host");
+    host.press("Host with");
     play(host, nullptr, [&] { return host.titled("Room Code"); });
 }
 
 void test_redraw() {
     Copy host("Ann");
     host.pages.open();
-    host.press("Host");
+    host.press("Host with");
     if (!play(host, nullptr, [&] { return host.titled("Room Code"); })) return;
     uint32_t v = host.pages.page().version, screen = host.pages.page().screen;
     for (int i = 0; i < 50; i++) {
@@ -368,9 +368,10 @@ void test_failed() {
     Copy host("Host");
     host.cannot_host = "No mailbox. Host or join By Address instead.";
     host.pages.open();
-    host.press("Host");
+    host.press("Host with");
     play(host, nullptr, [&] { return host.says("No mailbox"); });
-    CHECK(host.choice("Host") != nullptr && host.choice("By Address"), "not on the first page");
+    CHECK(host.choice("Host with") && host.choice("Host Room") && host.pages.page().trouble, "not on the first page");
+    CHECK(host.pages.page().at == RoomPages::HOST, "the cursor isn't on what failed");
 }
 
 void type(Copy& c, const std::string& text) {
@@ -393,9 +394,8 @@ void test_address() {
     }
     const std::string number = std::to_string(free_port);
     host.pages.open();
-    host.press("By Address");
-    CHECK(host.choice("Port: 7100"), "the saved port");
-    host.press("Port");
+    CHECK(host.choice("UDP Port: 7100"), "the saved port");
+    host.press("UDP Port");
     type(host, "70000");
     host.pages.entry_done();
     host.pages.update();
@@ -403,14 +403,15 @@ void test_address() {
     type(host, number);
     host.pages.entry_done();
     host.pages.update();
-    CHECK(host.port == number && host.choice("Port: " + number), "\"%s\" kept", host.port.c_str());
-    host.press("Host");
+    CHECK(host.port == number && host.choice("UDP Port: " + number), "\"%s\" kept", host.port.c_str());
+    CHECK(host.pages.page().at == RoomPages::PORT_NUMBER, "the cursor isn't on the port again");
+    host.press("Host Room");
     if (!play(host, nullptr, [&] { return host.says("Players join at 127.0.0.1:" + number); })) return;
     CHECK(host.pages.page().code.empty(), "a code");
 
     guest.pages.open();
-    guest.press("By Address");
-    guest.press("Join");
+    guest.press("Join by Address");
+    CHECK(guest.pages.page().typing, "joined with no address");
     type(guest, "127.0.0.1");
     guest.pages.entry_done();
     guest.pages.update();
@@ -419,18 +420,40 @@ void test_address() {
     guest.pages.entry_done();
     if (!play(host, &guest, [&] { return host.says("Bob: not ready") && guest.choice("Ready"); })) return;
     CHECK(guest.address == "127.0.0.1:" + number, "\"%s\" kept", guest.address.c_str());
+    guest.pages.back();
+    guest.pages.update();
+    guest.press("Leave Room");
+    CHECK(guest.choice("Host's Address: 127.0.0.1:" + number), "the address isn't on the first page");
+    guest.press("Join by Address");
+    CHECK(!guest.pages.page().typing, "asked for the address it has");
+    play(host, &guest, [&] { return host.says("Bob: not ready") && guest.choice("Ready"); });
+
+    Copy bad("Dan");
+    bad.port = "0";
+    bad.address = "127.0.0.1";
+    bad.pages.open();
+    bad.press("Host Room");
+    CHECK(bad.pages.page().typing && bad.says("from 1 to 65535"), "hosted on port 0");
+    bad.pages.back();
+    bad.pages.update();
+    bad.press("Join by Address");
+    CHECK(bad.pages.page().typing && bad.says("port is missing"), "joined without a port");
 
     RoomPagesSetup without = Copy("Cid").setup();
     without.by_address = {};
     RoomPages pages(std::move(without));
     pages.open();
-    for (auto& c : pages.page().choices) CHECK(c.text != "By Address", "there without its hooks");
+    std::vector<int> ids;
+    for (auto& c : pages.page().choices) ids.push_back(c.id);
+    CHECK((ids == std::vector<int>{RoomPages::NAME, RoomPages::HOST, RoomPages::CODE, RoomPages::JOIN,
+                                   RoomPages::CLOSE}),
+          "by address without its hooks");
 }
 
 void test_keys() {
     Copy guest("Bob");
     guest.pages.open();
-    guest.press("Join");
+    guest.press("Room Code");
     std::string small;
     for (char c : CODE) small += c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
     type(guest, "0O1I " + small + "AAAA");
@@ -448,18 +471,39 @@ void test_keys() {
           guest.pages.page().entry.c_str());
     guest.pages.back();
     guest.pages.update();
-    guest.press("Name");
+    guest.press("Your Name");
     type(guest, "Bobby Bobson the 3rd");
     CHECK(guest.pages.page().entry == "Bobby Bobs", "\"%s\"", guest.pages.page().entry.c_str());
     guest.pages.back();
     guest.pages.update();
     CHECK(guest.name == "Bob", "\"%s\" saved by going back", guest.name.c_str());
-    guest.press("By Address");
-    guest.press("Join");
+    guest.press("Host's Address");
     guest.clipboard = " Example.COM:7100\nmore";
     guest.pages.entry_paste();
     guest.pages.update();
     CHECK(guest.pages.page().entry == "example.com:7100", "\"%s\"", guest.pages.page().entry.c_str());
+    guest.pages.back();
+    guest.pages.update();
+    CHECK(guest.choice("Host's Address")->value.empty(), "the address kept by going back");
+
+    // On the first page itself: a letter on a field starts it over, one it can't have does nothing.
+    uint32_t screen = guest.pages.page().screen;
+    guest.pages.type(RoomPages::PORT_NUMBER, 'x');
+    guest.pages.type(RoomPages::HOST, 'x');
+    guest.pages.paste(RoomPages::NAME);
+    guest.pages.update();
+    CHECK(!guest.pages.page().typing && guest.pages.page().screen == screen, "a letter no port has");
+    guest.pages.type(RoomPages::PORT_NUMBER, '8');
+    guest.pages.entry_put('1');  // before the page is drawn again
+    guest.pages.update();
+    CHECK(guest.pages.page().typing && guest.pages.page().entry == "81", "\"%s\"", guest.pages.page().entry.c_str());
+    guest.pages.back();
+    guest.pages.update();
+    CHECK(guest.port == "7100" && guest.pages.page().at == RoomPages::PORT_NUMBER, "\"%s\"", guest.port.c_str());
+    guest.clipboard = CODE;
+    guest.pages.paste(RoomPages::CODE);
+    guest.pages.update();
+    CHECK(guest.pages.page().entry == CODE, "\"%s\" pasted", guest.pages.page().entry.c_str());
 }
 
 }  // namespace

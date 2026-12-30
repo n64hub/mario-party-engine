@@ -25,17 +25,24 @@ set(MP_NETPLAY_CORE_SOURCES
     webrtc.cpp
 )
 list(TRANSFORM MP_NETPLAY_CORE_SOURCES PREPEND ${CMAKE_CURRENT_LIST_DIR}/)
-# The online screen's heading (art/online_play.png, drawn in art/online_play.svg) as a source file, so that a game has
-# no file more to ship. Its path ends like the netplay's own, for what tells those by it.
+# The online screen's pictures (art/<name>.png, drawn in art/<name>.svg) as a source file, so that a game has no file
+# more to ship: each is mp_<name>_png. Its path ends like the netplay's own, for what tells those by it.
 set(MP_ONLINE_PLAY_CPP ${CMAKE_BINARY_DIR}/mario-party-engine/src/netplay/online_play_png.cpp)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/art/online_play.png)
-file(READ ${CMAKE_CURRENT_LIST_DIR}/art/online_play.png MP_ONLINE_PLAY_BYTES HEX)
-string(REGEX REPLACE "(..)" "0x\\1," MP_ONLINE_PLAY_BYTES "${MP_ONLINE_PLAY_BYTES}")
-file(CONFIGURE OUTPUT ${MP_ONLINE_PLAY_CPP} CONTENT
-"extern const unsigned char mp_online_play_png[] = {@MP_ONLINE_PLAY_BYTES@};
-extern const unsigned int mp_online_play_png_size = sizeof(mp_online_play_png);
-" @ONLY)
+set(MP_ONLINE_PLAY_CODE "")
+foreach(MP_ONLINE_PLAY_ART online_play star pencil)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_LIST_DIR}/art/${MP_ONLINE_PLAY_ART}.png)
+    file(READ ${CMAKE_CURRENT_LIST_DIR}/art/${MP_ONLINE_PLAY_ART}.png MP_ONLINE_PLAY_BYTES HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," MP_ONLINE_PLAY_BYTES "${MP_ONLINE_PLAY_BYTES}")
+    string(APPEND MP_ONLINE_PLAY_CODE
+"extern const unsigned char mp_${MP_ONLINE_PLAY_ART}_png[] = {${MP_ONLINE_PLAY_BYTES}};
+extern const unsigned int mp_${MP_ONLINE_PLAY_ART}_png_size = sizeof(mp_${MP_ONLINE_PLAY_ART}_png);
+")
+endforeach()
+file(CONFIGURE OUTPUT ${MP_ONLINE_PLAY_CPP} CONTENT "@MP_ONLINE_PLAY_CODE@" @ONLY)
 unset(MP_ONLINE_PLAY_BYTES)
+unset(MP_ONLINE_PLAY_CODE)
+unset(MP_ONLINE_PLAY_ART)
 set(MP_NETPLAY_SOURCES
     ${MP_NETPLAY_CORE_SOURCES}
     ${CMAKE_CURRENT_LIST_DIR}/engine_native.cpp

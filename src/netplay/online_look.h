@@ -1,5 +1,5 @@
 // How online play's screens look, over any of the games: a dark panel in a wooden frame, coloured buttons with a light
-// edge, the players' four colours, and the heading's picture (art/online_play.svg). Drawn for this program in the style
+// edge, the players' four colours, a plank of wood, and the pictures (art/*.svg). Drawn for this program in the style
 // clintosfan proposed for the programs' menus; no game's art is in it. online_screen.cpp's pages and menu.cpp's boxes
 // are made of these.
 //
@@ -29,7 +29,7 @@ inline constexpr recompui::Color SOFT{196, 214, 246, 255};  // text beside what 
 inline constexpr recompui::Color GOLD{255, 208, 56, 255};
 inline constexpr recompui::Color GREEN{124, 232, 132, 255};
 inline constexpr recompui::Color RED{255, 134, 122, 255};
-inline constexpr recompui::Color PANEL{11, 24, 62, 236};
+inline constexpr recompui::Color PANEL{11, 24, 62, 222};  // what is behind it shows through, faintly
 inline constexpr recompui::Color CELL{9, 20, 54, 255};
 inline constexpr recompui::Color EDGE{96, 150, 222, 255};
 
@@ -41,6 +41,12 @@ inline constexpr Paint BLUE_ROW{{38, 74, 142, 255}, {18, 38, 90, 255}, {96, 150,
 inline constexpr Paint LIT{{255, 178, 62, 255}, {226, 106, 14, 255}, {255, 224, 120, 255}};
 inline constexpr Paint GO{{92, 220, 108, 255}, {20, 142, 54, 255}, {176, 255, 176, 255}};
 inline constexpr Paint BACK{{255, 222, 84, 255}, {238, 158, 16, 255}, {150, 88, 0, 255}};
+inline constexpr Paint BLUE_PILL{{70, 142, 242, 255}, {22, 66, 176, 255}, {255, 208, 56, 255}};
+inline constexpr Paint GOLD_PILL{{255, 214, 78, 255}, {226, 138, 12, 255}, {255, 240, 170, 255}};
+inline constexpr Paint JOIN{{92, 220, 108, 255}, {20, 142, 54, 255}, {255, 208, 56, 255}};
+// A field to type in stays dark while it is noticed, so that what is in it reads the same.
+inline constexpr Paint FIELD{{5, 12, 36, 255}, {12, 26, 66, 255}, {96, 150, 222, 255}};
+inline constexpr Paint FIELD_LIT{{16, 38, 92, 255}, {26, 58, 128, 255}, {255, 208, 56, 255}};
 inline constexpr Paint PLAYERS[4] = {
     {{66, 172, 255, 255}, {18, 92, 214, 255}, {12, 58, 148, 255}},
     {{255, 104, 96, 255}, {208, 28, 40, 255}, {138, 12, 24, 255}},
@@ -57,6 +63,8 @@ recompui::Element* box(recompui::Element* parent);
 recompui::Label* words(recompui::Element* parent, const std::string& text, float size);
 // Words that wrap, in the middle of `width`.
 recompui::Label* lines(recompui::Element* parent, const std::string& text, float size, float width);
+// A dark line round words that lie on a light or a busy ground.
+void outlined(recompui::Element* words);
 // A gradient covers its own element's border, so the edge round one is an element on top of it.
 recompui::Element* edge_on(recompui::Element* parent, float width, float radius);
 void paint(recompui::Element* e, recompui::Element* edge, const Paint& p, float by = 1.0f);
@@ -65,9 +73,15 @@ void paint(recompui::Element* e, recompui::Element* edge, const Paint& p, float 
 recompui::Element* panel(recompui::Element* parent, Rect r);
 recompui::Element* framed(recompui::Element* parent, float padding);
 
+// A plank, with words on it.
+void plank(recompui::Element* parent, Rect r, const std::string& text, float size);
+
 // ONLINE PLAY, HEADING_W by HEADING_H at scale 1.
 inline constexpr float HEADING_W = 720, HEADING_H = 120;
 void heading(recompui::Element* parent, float x, float y, float scale);
+// Square ones, `size` across.
+void star(recompui::Element* parent, float x, float y, float size);
+void pencil(recompui::Element* parent, float x, float y, float size);
 
 // Something to choose: by a click, or by the menus' Accept (Enter) while it has the focus. It is painted in its own
 // colours, and in LIT while it is noticed.
@@ -80,6 +94,7 @@ public:
 
     Spot(recompui::ResourceId rid, recompui::Element* parent, Rect r, float radius, const Paint& p);
     void set_paint(const Paint& p);
+    void set_lit(const Paint& p);  // instead of LIT
     recompui::Label* say(const std::string& text, float size);  // in its middle
     recompui::Label* say_value(const std::string& text, float size);  // gold, and white while LIT, where gold is lost
     bool focused() const { return has_focus; }
@@ -91,7 +106,7 @@ protected:
 private:
     void repaint();
 
-    Paint colours;
+    Paint colours, noticed = LIT;
     recompui::Element* edge = nullptr;
     recompui::Element* ring = nullptr;
     recompui::Label* value = nullptr;
