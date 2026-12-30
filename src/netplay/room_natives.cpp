@@ -5,13 +5,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "recomp.h"
 #include "librecomp/helpers.hpp"
 
 #include "engine_native.h"
 #include "menu.h"
+#include "room_overlay.h"
 #include "room_pages.h"
 
 namespace {
@@ -82,7 +86,9 @@ extern "C" void mp_room_page(uint8_t* rdram, recomp_context* ctx) {
     using guest::RoomPageChoice;
     gpr out = ctx->r4;
     const netplay::RoomPage& p = mp_netplay_menu::game_pages().page();
-    size_t lines = std::min<size_t>(p.lines.size(), ROOM_LINES);
+    std::vector<std::string> text = p.players;
+    text.insert(text.end(), p.lines.begin(), p.lines.end());
+    size_t lines = std::min<size_t>(text.size(), ROOM_LINES);
     size_t choices = std::min<size_t>(p.choices.size(), ROOM_CHOICES);
     put_word(rdram, out, offsetof(RoomPage, version), p.version);
     put_word(rdram, out, offsetof(RoomPage, screen), p.screen);
@@ -94,14 +100,16 @@ extern "C" void mp_room_page(uint8_t* rdram, recomp_context* ctx) {
     put_text(rdram, out, offsetof(RoomPage, title), ROOM_TEXT, p.title);
     put_text(rdram, out, offsetof(RoomPage, entry), ROOM_TEXT, p.entry);
     for (size_t i = 0; i < lines; i++) {
-        put_text(rdram, out, offsetof(RoomPage, lines) + i * ROOM_LINE, ROOM_LINE, p.lines[i]);
+        put_text(rdram, out, offsetof(RoomPage, lines) + i * ROOM_LINE, ROOM_LINE, text[i]);
     }
     for (size_t i = 0; i < choices; i++) {
         size_t at = offsetof(RoomPage, choices) + i * sizeof(RoomPageChoice);
         put_word(rdram, out, at + offsetof(RoomPageChoice, id), uint32_t(p.choices[i].id));
         put_word(rdram, out, at + offsetof(RoomPageChoice, can), p.choices[i].can);
         put_word(rdram, out, at + offsetof(RoomPageChoice, turns), p.choices[i].turns);
-        put_text(rdram, out, at + offsetof(RoomPageChoice, text), ROOM_TEXT, p.choices[i].text);
+        const netplay::PageChoice& c = p.choices[i];
+        put_text(rdram, out, at + offsetof(RoomPageChoice, text), ROOM_TEXT,
+                 c.value.empty() ? c.text : c.text + ": " + c.value);
     }
 }
 
@@ -119,4 +127,53 @@ extern "C" void mp_room_press(uint8_t* rdram, recomp_context* ctx) {
         case guest::ROOM_ENTRY_DONE: pages.entry_done(); break;
         default: break;
     }
+}
+
+// ---- the engine's own screen over the game (room_overlay.h) ----
+//
+//     if (mp_online_on()) ...            // whether the game's menu shows its way in
+//     if (mp_online_show()) {            // the player chose it
+//         while (mp_online_showing()) {
+//             <a frame of the menu>;
+//             <play the game's sound for mp_online_sound(), when it isn't 0>;
+//         }
+//     }
+
+namespace {
+
+std::mutex sounds_mutex;
+std::deque<netplay::RoomSound> sounds;  // the screen's, for the game's thread to play
+
+}  // namespace
+
+extern "C" void mp_online_on(uint8_t* rdram, recomp_context* ctx) {
+    _return<uint32_t>(ctx, mp_netplay_menu::game_pages_on() && !mp_netplay::session());
+}
+
+extern "C" void mp_online_show(uint8_t* rdram, recomp_context* ctx) {
+    {
+        std::lock_guard<std::mutex> lock(sounds_mutex);
+        sounds.clear();
+    }
+    mp_netplay_menu::set_room_sound([](netplay::RoomSound sound) {
+        std::lock_guard<std::mutex> lock(sounds_mutex);
+        if (sounds.size() < 8) sounds.push_back(sound);
+    });
+    _return<uint32_t>(ctx, mp_netplay_menu::show_room());
+}
+
+extern "C" void mp_online_showing(uint8_t* rdram, recomp_context* ctx) {
+    _return<uint32_t>(ctx, mp_netplay_menu::room_showing());
+}
+
+// The next sound to play: 1 the screen opened, 2 it closed, 3 the cursor moved, 4 something was chosen, 5 a step back;
+// 0 for none.
+extern "C" void mp_online_sound(uint8_t* rdram, recomp_context* ctx) {
+    std::lock_guard<std::mutex> lock(sounds_mutex);
+    int32_t sound = 0;
+    if (!sounds.empty()) {
+        sound = int32_t(sounds.front()) + 1;
+        sounds.pop_front();
+    }
+    _return<int32_t>(ctx, sound);
 }

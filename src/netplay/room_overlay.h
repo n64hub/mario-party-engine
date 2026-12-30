@@ -1,30 +1,43 @@
-// Online over the running game, for a game with no menu of its own to put it in: the room's pages (room_pages.h) in a
-// window over the game's picture, in the look the game supplies (room_skin.h), with the game's pads its own only once
-// the room is gone. The game plays on behind it, or stands still, as it likes. Start starts every copy again into the
-// match (mp_netplay::restart_into_match).
+// Online play's screen over the running game, or over the launcher before the game runs: the room's pages
+// (room_pages.h) drawn by online_screen.h, the same in every game. The game's own menu has the way in, and waits:
 //
-//     mp_netplay_menu::set_room_skin(skin);         // once, when the game's own images are at hand (its ROM is loaded)
-//     if (mp_netplay_menu::game_pages_on()) ...     // menu.h: whether the game shows its Online at all
-//     mp_netplay_menu::show_room();                 // the player chose Online
+//     mp_netplay_menu::set_room_sound(play);        // once; may be left out
+//     if (mp_netplay_menu::game_pages_on()) ...     // menu.h: whether the game shows its way in at all
+//     mp_netplay_menu::show_room();                 // the player chose it
 //     while (mp_netplay_menu::room_showing()) ...   // the game's menu waits; false: back to it
 //
-// The room takes A, B, Start, the D-pad and the stick of every player's own controls. It is drawn on recompui's layer
-// in the 320x240 the skin's images are of, as large as the window has room for, in its middle.
+// A game's patches do this with room_natives.cpp's mp_online_ natives. While the screen shows, the controllers and the
+// keyboard are its own; the game gets them back once the buttons that closed it are let go. The game plays on behind
+// it, or stands still, as it likes. Start starts every copy again into the match (mp_netplay::restart_into_match), or,
+// before the game runs, starts the game on it.
 #pragma once
+
+#include <functional>
 
 #include "room_skin.h"
 
+namespace recompui {
+class Element;
+}
+
 namespace mp_netplay_menu {
 
-// The look. Its sound is called on the UI's thread. A room that has been shown keeps the look it had.
-void set_room_skin(netplay::RoomSkin skin);
+// The game's sounds for what the player does there. Called on the menus' thread, not the game's: hand it over.
+void set_room_sound(std::function<void(netplay::RoomSound)> sound);
 
-// Shows the room (any thread). False, and nothing shown, without a look, without game_pages_on(), in a match, or while
-// one is up already.
+// Draws what is behind the screen before the game runs, into the element given (as large as the window). Without one it
+// is a plain night blue. For a program whose launcher has a scene of its own; set it before the first show_room.
+void set_room_backdrop(std::function<void(recompui::Element* parent)> build);
+
+// Shows the screen (any thread). False, and nothing shown, where there is no online play (menu.h's game_pages_on, or
+// add_option's rules before the game runs), in a match, or while it is up already.
 bool show_room();
 
-// From show_room until the room is gone and the pads are the game's again (any thread). It stays true while this copy
-// closes for the match; where the game starts again in place, the room goes as it does.
+// From show_room until the screen is gone and the controllers are the game's again (any thread). It stays true while
+// this copy closes for the match; where the game starts again in place, the screen goes as it does.
 bool room_showing();
+
+// What a game called when each drew the room in a look of its own: only its sound is used now.
+void set_room_skin(netplay::RoomSkin skin);
 
 }  // namespace mp_netplay_menu

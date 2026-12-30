@@ -1,9 +1,7 @@
-// The look a game gives its room (room_screen.h draws the pages in it, room_overlay.h shows them over the game): the
-// window's frame, the font's letters, the cursor and the sounds. A game fills one from its own ROM, so the engine
-// holds no art of any game's.
+// What a game gave its online room when each drew it in a look of its own. The room is drawn the same in every game now
+// (online_look.h) and only RoomSound and the skin's `sound` are used; the rest is here for the games that still fill one.
 //
-// Every size is a pixel of the N64's 320x240 screen, which the room is laid out on whatever the window's size, and one
-// texel of an image is one of those pixels.
+// Every size is a pixel of the N64's 320x240 screen, and one texel of an image is one of those pixels.
 #pragma once
 
 #include <cstdint>

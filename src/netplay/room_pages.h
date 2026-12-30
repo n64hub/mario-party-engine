@@ -1,7 +1,7 @@
-// Online inside a game's own menus: the pages of a room (host or join by room code, the room with its players, the
-// host's settings, Start) as lines of text and a list of choices, with no drawing in them. A game shows each page in
-// its own menu's look and hands the player's presses in, so the pages, their wording and what a press does are the
-// same in every game, and the same room (lobby.h) as the start menu's Online (menu.h) opens.
+// Online play's pages: a room hosted or joined, by its code or by address and port, the room with its players, the
+// host's settings, Start. Text, a list of choices and what a press does, with no drawing in them, so that they can be
+// tested alone (test/room_pages.cpp). The engine draws them for every game (online_screen.h) over the game or, before it
+// is started, over the launcher; a game's patches can show them too (room_natives.cpp).
 //
 //     netplay::RoomPages& r = mp_netplay_menu::game_pages();   // menu.h: this game's, with its room codes and name
 //     r.open();
@@ -9,10 +9,9 @@
 //         if (r.update() != RoomPages::State::Open) ...        // Closed: the player left Online; Started: take_match
 //         const netplay::RoomPage& p = r.page();               // redraw when p.version changed
 //         r.choose(id) / r.turn(id, by) / r.back()             // a page with choices
-//         r.entry_turn(by) / r.entry_next() / r.entry_erase()  // one with an entry (a code or a name, by controller)
+//         r.entry_put(c) / r.entry_erase() / r.entry_done()    // one with an entry (a code, a name, an address, a port)
 //
-// Text is ASCII, each line a sentence or a short one for a list; the game wraps what is too long for its window. Only
-// room codes are here: a room by address and port is the start menu's.
+// Text is ASCII, each line a sentence or a short one for a list; what draws it wraps what is too long.
 #pragma once
 
 #include <cstdint>
@@ -25,27 +24,60 @@
 
 namespace netplay {
 
+// What a page is of, for how it is laid out.
+enum class PageKind { Home, Opening, Entry, ByAddress, Room, Settings, Remove, Leave };
+
+// What choosing it does to the page: Go is the one the page is for (Start, Ready), Back the way out of it.
+enum class PageRole { Plain, Go, Back };
+
 struct PageChoice {
     int id = 0;        // the same choice keeps its id when others come and go (a player joins): keep the cursor on it
     std::string text;
-    bool can = true;   // false: shown, but choosing it does nothing now
+    std::string value = {};  // what a setting is now
+    std::string help = {};   // a line about it, for while the cursor is on it
+    bool can = true;     // false: shown, but choosing it does nothing now
     bool turns = false;  // a setting: left and right change it too (turn)
+    PageRole role = PageRole::Plain;
 
     bool operator==(const PageChoice&) const = default;
 };
 
+// One of the game's four controller ports, in the room.
+struct PagePort {
+    enum class Mood { Empty, Wait, Good, Bad };
+    std::string name;   // whose controller plays it; empty: nobody's
+    std::string state;  // "Host", "Ready", "Not ready", ...
+    std::string ping;   // "23 ms"; empty for the host
+    bool you = false;
+    Mood mood = Mood::Empty;
+
+    bool operator==(const PagePort&) const = default;
+};
+
 struct RoomPage {
+    PageKind kind = PageKind::Home;
     uint32_t version = 0;  // goes up whenever anything below changes
     uint32_t screen = 0;   // goes up when it is another page: the cursor goes to the choice `at`
     std::string title;
+    bool trouble = false;             // `lines` say what went wrong
     std::vector<std::string> lines;
     std::vector<PageChoice> choices;  // empty: nothing to choose yet, or an entry
     int at = 0;                       // the id of the choice the cursor starts on
 
-    // An entry: `entry` as typed so far, the letter at `entry_at` (its last) the one up and down turn.
+    // A room.
+    std::string code;                  // its host's, to give to the others
+    std::vector<std::string> players;  // a line for each
+    std::vector<PagePort> ports;       // PORTS of them
+
+    // An entry: `entry` as typed so far, the letter at `entry_at` (its last, -1 with none) the one up and down turn.
     bool typing = false;
     std::string entry;
-    int entry_at = 0;
+    int entry_at = -1;
+    size_t entry_max = 0;
+    std::string letters;       // what it can have in it
+    int columns = 0;           // the letters in rows of this many
+    bool pastes = false;       // the clipboard's text can go in it
+    std::string done;          // what ending it does: "Join", "OK"
 };
 
 struct RoomPagesSetup {
@@ -56,11 +88,20 @@ struct RoomPagesSetup {
     std::function<void(const std::string&)> save_name;
     std::function<std::string()> pasted;             // the clipboard's text (may be null)
     std::function<void(const std::string&)> copied;  // puts a hosted room's code there (may be null)
+
+    // A room by address and port, for where room codes don't get through; no `host` (a web page): no such page.
+    struct ByAddress {
+        std::function<OpenedRoom(uint16_t port, LobbyOptions options)> host;
+        std::function<OpenedRoom(const std::string& address, LobbyOptions options)> join;
+        std::function<std::string()> port, address;  // as saved between runs
+        std::function<void(const std::string&)> save_port, save_address;
+    } by_address;
 };
 
 class RoomPages {
 public:
     enum class State { Closed, Open, Started };
+    static constexpr int OUT = 30000;  // back(), as an id no choice has: for a way out drawn beside an entry
 
     explicit RoomPages(RoomPagesSetup setup) : with(std::move(setup)) {}
 
@@ -75,6 +116,8 @@ public:
 
     void entry_turn(int by);
     void entry_next();   // the next letter; past the last one, done
+    void entry_put(char c);  // a letter typed or picked; one the entry can't have in it is passed over
+    void entry_paste();      // the clipboard's text
     void entry_erase();  // the last letter; with none left, back
     void entry_done();
 
@@ -82,15 +125,17 @@ public:
     Lobby::Match take_match();
 
 private:
-    enum class At { Home, Opening, EnterCode, EnterName, Room, Settings, Remove, Leave };
+    enum class At { Home, Opening, EnterCode, EnterName, ByAddress, EnterPort, EnterAddress, Room, Settings, Remove, Leave };
 
     void go(At where);
     void home(const std::string& why);
-    void open_room(bool host, const std::string& code);
+    void open_room(bool host, std::function<OpenedRoom(LobbyOptions)> open);
+    void enter(At what, const std::string& with);
     void leave_room();
     RoomPage build() const;
     void build_home(RoomPage& p) const;
     void build_entry(RoomPage& p) const;
+    void build_by_address(RoomPage& p) const;
     void build_room(RoomPage& p) const;
     void build_settings(RoomPage& p) const;
     std::vector<std::string> port_options() const;
@@ -105,11 +150,15 @@ private:
     RoomPage shown;
     std::string why;       // the home page's or the entry's line
     std::string name;
+    std::string port;       // to host on, and the address to join, as last typed
+    std::string address;
     std::string typed;
+    std::string tried;      // the code last typed, until its room opened
     RoomOpener opener;
     bool hosting = false;  // what is being opened
     std::unique_ptr<Lobby> lobby;
     std::string code;
+    std::string reached;    // where players join a room by address
     std::shared_ptr<PortForward> forward;
     LobbyView view;
     int64_t pings_at = 0;  // when the pings shown were taken: they change ten times a second, the page once

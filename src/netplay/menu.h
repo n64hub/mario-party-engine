@@ -1,16 +1,12 @@
-// The Online menu: a page of the game's start menu (recompui, in the game's own window) to host a room or join one
-// by address:port, the room (lobby.h: the players, their ping and whether they are ready, whose controller plays each
-// port, the input delay and the save), and Start, which starts the game on the match (mp_netplay::play_match). Then,
-// over the game, the match's boxes: waiting for a player, a player left, a difference mended or the turn restarted.
+// Online play in a game: which game it is and how its rooms open, the way in from a start menu where there is one, and
+// the match's boxes over the game (waiting for a player, a player left, a difference mended or the turn restarted). The
+// player's way in is in the running game's own menus: room_overlay.h draws the room there, room_pages.h is what is on it.
 //
-// A game adds it in its on_launcher_init, among the start menu's options, once it has called
-// mp_netplay::register_game() (engine_native.h); a game that hasn't shows no Online, and none shows it with
-// MPNET_ONLINE=0, nor a web page without MPNET_ONLINE=1 (netplay::online_menu_on):
+// A game says it is there in its on_launcher_init, once it has called mp_netplay::register_game() (engine_native.h); one
+// that hasn't has no online play, and none has it with MPNET_ONLINE=0, nor a web page without MPNET_ONLINE=1
+// (netplay::online_menu_on):
 //
-//     auto* options = menu->init_game_options_menu(game_id, mod_game_id, name, thumbnail);
-//     options->add_start_game_or_load_rom_option();
 //     mp_netplay_menu::add_option(options, game_id, mod_game_id);
-//     options->add_setup_controls_option(); ...
 //
 // From drwienerful's mario-party-netplay-handover (docs/netplay-ui.md, docs/netplay-lobby-v2.md: the pages and their
 // wording), Copyright (C) 2026 drwienerful, GPL-3.0-or-later.
@@ -32,12 +28,14 @@ class RoomPages;
 
 namespace mp_netplay_menu {
 
-// Adds "Online (Experimental)" to the start menu: nothing when the game hasn't registered for online play, nor where
-// it is switched off (netplay::online_menu_on).
-void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id);
+// Sets online play up for this game (menu.cpp keeps the ids and the room codes). `in_start_menu` adds an "Online Play"
+// option to the start menu too, for a program whose launcher is a scene of the game's own; a web page always gets it,
+// since it can't start the game again into a match.
+void add_option(recompui::GameOptionsMenu* menu, std::u8string game_id, std::string mod_game_id,
+                bool in_start_menu = false);
 
-// Room codes (the hole punch through a mailbox): when set, the page offers "Host with a room code" and a Room code
-// field. Each runs on a thread of its own and may take seconds; null with why when it fails. add_option sets
+// Room codes (the hole punch through a mailbox): what "Host a Room" and "Join a Room"
+// do. Each runs on a thread of its own and may take seconds; null with why when it fails. add_option sets
 // room_code.h's (host_by_code, join_by_code) unless MPNET_MAILBOX=off; set_room_codes replaces them.
 struct RoomCodes {
     std::function<std::unique_ptr<netplay::Lobby>(netplay::LobbyOptions options, std::string& code, std::string& why)>
@@ -48,13 +46,16 @@ struct RoomCodes {
 };
 void set_room_codes(RoomCodes codes);
 
-// Online inside the running game, in its own menus: the pages of a room (room_pages.h) with this game's identity, the
-// room codes and the name the start menu's Online uses. A game shows its Online only when game_pages_on(): where the
-// start menu shows one and there are room codes (not in a page, which can't start the game again into a match). When
-// the pages say Started, the game calls mp_netplay::restart_into_match(game_pages().take_match(), why). A game that can't
-// put them in a menu of its own has the engine draw them over it (room_overlay.h).
+// Whether this program has online play at all, and whether the running game shows its way in: not in a page, which can't
+// start the game again into a match.
+bool rooms_on();
 bool game_pages_on();
+// The pages of a room with this game's identity, its room codes and the saved name. Started: the match goes to
+// mp_netplay::restart_into_match in a running game, or to start_game_on before it runs.
 netplay::RoomPages& game_pages();
+
+// Starts the game on the match, from the launcher (not on the UI's thread).
+void start_game_on(netplay::Lobby::Match match);
 
 // The match's boxes over the game (engine_native.cpp calls these; any thread).
 void hold(bool waiting);                                       // waiting for a player: a box until it ends
