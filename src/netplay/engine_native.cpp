@@ -42,6 +42,7 @@
 #include "menu.h"
 #include "pads.h"
 #include "relaunch.h"
+#include "room_overlay.h"
 #ifdef MP_ROLLBACK_PROOF
 #include "rollback_proof.h"
 #endif
@@ -532,6 +533,16 @@ extern "C" void mp_netplay_flush(uint8_t* rdram, recomp_context* ctx) {
         match_on = phase == Phase::On;
     }
     if (phase != Phase::On || !current) {
+        // MPNET_ONLINE_AT=N: a test. Online play's screen opens N flushes after the game's boot, as its menu opens it.
+        static uint32_t online_at = [] {
+            const char* s = std::getenv("MPNET_ONLINE_AT");
+            return s ? uint32_t(std::strtoul(s, nullptr, 10)) : 0u;
+        }();
+        if (online_at && flushes >= online_at) {
+            online_at = 0;
+            std::fprintf(stderr, "[netplay] test: online play's screen %s\n",
+                         mp_netplay_menu::show_room() ? "opens" : "can't open");
+        }
         mp_rewind::frame(rdram);
         _return<uint32_t>(ctx, 0);
         return;

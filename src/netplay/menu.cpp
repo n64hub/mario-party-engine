@@ -327,15 +327,21 @@ netplay::RoomPages& game_pages() {
             saved.name = name;
             store_saved(saved);
         };
+        // MPNET_CLIPBOARD=0: a test on somebody's PC leaves theirs alone.
+        static const bool clipboard = [] {
+            const char* v = std::getenv("MPNET_CLIPBOARD");
+            return !v || std::string_view(v) != "0";
+        }();
         s.pasted = [] {
             std::string text;
+            if (!clipboard) return text;
             if (char* t = SDL_GetClipboardText()) {
                 text = t;
                 SDL_free(t);
             }
             return text;
         };
-        s.copied = [](const std::string& code) { SDL_SetClipboardText(code.c_str()); };
+        s.copied = [](const std::string& code) { if (clipboard) SDL_SetClipboardText(code.c_str()); };
         return s;
     }());
     return pages;

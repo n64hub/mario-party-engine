@@ -96,7 +96,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
     ap.add_argument('--check', action='store_true')
-    for a in ('--game-zip', '--rom', '--remote-rom', '--game-id', '--ssh', '--remote', '--menu', '--local-config', '--remote-config'):
+    for a in ('--game-zip', '--rom', '--remote-rom', '--game-id', '--ssh', '--remote', '--local-config', '--remote-config'):
         ap.add_argument(a, default='')
     ap.add_argument('--host', choices=('local', 'remote'), default='local')
     ap.add_argument('--seconds', type=float, default=300)
@@ -154,8 +154,6 @@ def main():
              '--window', o.local_window if where == 'local' else o.remote_window]
         for e in o.env:
             a += ['--env', e]
-        if o.menu:
-            a += ['--menu', o.menu]
         return a
 
     here = [sys.executable, '-I', os.path.join(HERE, 'pc_seat.py')] + seat('local') + [
@@ -221,7 +219,7 @@ def main():
 
     code = until('code', lambda: get(o.host, 'code.txt'), o.wait)
     if code:
-        until('the guest\'s start menu', lambda: get(guest, 'state.txt') == 'window', o.wait)
+        until('the guest\'s online screen', lambda: get(guest, 'state.txt') == 'window', o.wait)
         put(guest, 'join.txt', code)
         if until('the guest in the room', lambda: get(guest, 'state.txt') == 'room', 180):
             put(o.host, 'start.txt', 'go')

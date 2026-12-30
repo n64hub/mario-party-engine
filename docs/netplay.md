@@ -475,6 +475,8 @@ is online only through online play's screen (below). For a test, set these befor
 | `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
 | `MPNET_RESTART_AT=<n>[x<k>]` | a test: the game starts over in place n frames after its boot, k times (1), and connects on the boot after |
+| `MPNET_ONLINE_AT=<n>` | a test: online play's screen opens n frames after the game's boot, wherever the game is |
+| `MPNET_CLIPBOARD=0` | a test: a room's code neither goes to the clipboard nor comes from it |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
 | `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
 | `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |

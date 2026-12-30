@@ -1,11 +1,14 @@
 """One player's PC in a match between real computers, played by itself: it starts a released game in a portable copy of
-its own, works the Online menu with keys as a player does (hosts with a room code, or joins by one), plays emulated
-pads, and leaves the copy's recording, timing log and pictures in a folder. two_pc.py runs one on each of two machines
+its own, works online play's screen over the running game with keys as a player does (hosts with a room code, or joins
+by one), so that the match starts the game over as a player's does, plays emulated pads, and leaves the copy's recording, timing log and pictures in a folder. two_pc.py runs one on each of two machines
 and compares what they leave. np_test.py is the test for one machine; this one is for a real network between two.
 
   python -I pc_seat.py host|join --game <release folder> --exe <program> --rom <ROM> --game-id <id> --out <dir>
       [--seconds 300] [--pads random:1 | script:<file>] [--window 1280x720] [--config <folder>] [--name Player]
-      [--env NAME=VALUE]... [--menu <keys>] [--players 2]
+      [--env NAME=VALUE]... [--online-at 300]
+
+The screen opens by itself, --online-at frames after the game's boot (MPNET_ONLINE_AT): the way to it through each
+game's own menus is that game's to check.
 
 The two talk through files in --out: a host writes the room's code to code.txt; a guest waits for join.txt, which
 two_pc.py fills with it; a host presses Start when start.txt is there; both end at --seconds or when stop.txt is.
@@ -29,7 +32,7 @@ import time
 import zlib
 
 WINDOWS = os.name == 'nt'
-CODE = re.compile(rb'Room code: ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})')
+CODE = re.compile(rb'Room Code: ([0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})')
 
 
 def scan(read, regions):
@@ -51,7 +54,7 @@ def scan(read, regions):
 
 class WindowsGame:
     KEYS = {'down': (0x28, 0x150), 'up': (0x26, 0x148), 'left': (0x25, 0x14B), 'right': (0x27, 0x14D),
-            'enter': (0x0D, 0x1C), 'tab': (0x09, 0x0F), 'escape': (0x1B, 0x01)}
+            'enter': (0x0D, 0x1C), 'tab': (0x09, 0x0F), 'backspace': (0x08, 0x0E)}
 
     def __init__(self, cmd, cwd, env, log):
         from ctypes import wintypes
@@ -98,9 +101,13 @@ class WindowsGame:
         self.u.PostMessageW(self.hwnd, 0x101, vk, ctypes.c_long(0xC0000001 | (sc << 16)).value)
 
     def type(self, text):
-        for c in text:
-            self.u.PostMessageW(self.hwnd, 0x102, ord(c), 1)
-            time.sleep(0.08)
+        for c in text.replace('-', ''):
+            vk = ord(c.upper())
+            sc = self.u.MapVirtualKeyW(vk, 0)
+            self.u.PostMessageW(self.hwnd, 0x100, vk, (sc << 16) | 1)
+            time.sleep(0.06)
+            self.u.PostMessageW(self.hwnd, 0x101, vk, ctypes.c_long(0xC0000001 | (sc << 16)).value)
+            time.sleep(0.06)
 
     def shot(self, path):
         pid, r = self.w.DWORD(), self.w.RECT()
@@ -165,7 +172,7 @@ class WindowsGame:
 
 class WineGame:
     KEYS = {'down': 'Down', 'up': 'Up', 'left': 'Left', 'right': 'Right', 'enter': 'Return', 'tab': 'Tab',
-            'escape': 'Escape'}
+            'backspace': 'BackSpace'}
 
     def __init__(self, cmd, cwd, env, log):
         prefix = os.path.join(os.path.expanduser('~'), 'wine')
@@ -199,7 +206,7 @@ class WineGame:
 
     def type(self, text):
         self.x('xdotool', 'windowfocus', self.hwnd)
-        self.x('xdotool', 'type', '--delay', '90', text)
+        self.x('xdotool', 'type', '--delay', '90', text.replace('-', '').lower())
 
     def shot(self, path):
         self.x('import', '-window', self.hwnd, '-resize', '640x', path)
@@ -253,13 +260,12 @@ def main():
     for a in ('--game', '--exe', '--rom', '--game-id', '--out'):
         ap.add_argument(a, required=True)
     ap.add_argument('--seconds', type=float, default=300)
-    ap.add_argument('--players', type=int, default=2)
     ap.add_argument('--pads', default='')
     ap.add_argument('--window', default='1280x720')
     ap.add_argument('--config', default='', help='a folder of settings (general.json, graphics.json, sound.json, ...)')
     ap.add_argument('--more-rom', action='append', default=[], help='<file>=<name in the game\'s folder>')
     ap.add_argument('--name', default='')
-    ap.add_argument('--menu', default='down,enter', help='keys from the start menu to Online')
+    ap.add_argument('--online-at', type=int, default=300, help='frames after the boot that the screen opens at')
     ap.add_argument('--env', action='append', default=[])
     ap.add_argument('--shot-every', type=float, default=15)
     o = ap.parse_args()
@@ -284,14 +290,15 @@ def main():
     with open(os.path.join(copy, 'online.txt'), 'w') as fh:
         fh.write('name=%s\nport=7100\naddress=\n' % (o.name or o.role))
     # the last frames' memory kept: a first difference then leaves both copies' memory at the very frame
-    env = dict(os.environ, MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'), MPNET_SNAPS='32')
+    env = dict(os.environ, MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'), MPNET_SNAPS='32',
+               MPNET_ONLINE_AT=str(o.online_at), MPNET_CLIPBOARD='0')
     if o.pads.startswith('script:'):
         shutil.copy(o.pads[7:], os.path.join(copy, 'pads.txt'))
         o.pads = 'script:pads.txt'  # beside the program: the same name on Windows and under Wine
     if o.pads:
         env['MPNET_PADS'] = o.pads
     env.update(e.split('=', 1) for e in o.env)
-    game = (WindowsGame if WINDOWS else WineGame)([os.path.join(copy, o.exe), '--window', o.window], copy, env, open(f('game.log'), 'w'))
+    game = (WindowsGame if WINDOWS else WineGame)([os.path.join(copy, o.exe), '--boot', '--window', o.window], copy, env, open(f('game.log'), 'w'))
     shots = [0]
 
     def shot(name):
@@ -321,7 +328,7 @@ def main():
 
     def content(name):
         try:
-            with open(f(name)) as fh:
+            with open(f(name), errors='replace') as fh:
                 return fh.read().strip()
         except OSError:
             return ''
@@ -329,14 +336,15 @@ def main():
     rc = 1
     try:
         wait('window', game.find_window, 90)
-        time.sleep(12)  # its start menu, drawn and taking keys
-        shot('start-menu')
-        state('window')
-        keys(o.menu)
-        time.sleep(1.5)
+        opened = "[netplay] test: online play's screen "
+        wait('online screen', lambda: opened in content('game.log'), 120)
+        if opened + 'opens' not in content('game.log'):
+            raise RuntimeError("online play's screen can't open")
+        time.sleep(2)
         shot('online')
+        state('window')
         if o.role == 'host':
-            keys('tab,enter')
+            keys('enter')  # Host a Room
             code = wait('room code', game.code, 40, 2)
             with open(f('code.txt'), 'w') as fh:
                 fh.write(code)
@@ -344,14 +352,14 @@ def main():
             shot('room')
             wait('start.txt', lambda: os.path.exists(f('start.txt')), 1800)
             shot('ready')
-            keys('enter')
+            keys('left,enter')  # Start, at the left of Settings
         else:
             code = wait('join.txt', lambda: content('join.txt'), 1800)
-            keys('tab,tab,tab,tab')
+            keys('down,enter')  # Join a Room
             game.type(code)
             time.sleep(0.5)
-            t = time.time()
-            keys('tab,enter')
+            shot('code')
+            keys('enter')
             time.sleep(10)
             shot('joined')
             keys('enter')  # Ready

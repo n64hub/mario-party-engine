@@ -261,9 +261,10 @@ void RoomPages::build_home(RoomPage& p) const {
     p.kind = PageKind::Home;
     p.title = "Online Play";
     p.trouble = !why.empty();
-    p.lines = {why.empty() ? "Play with friends on other computers. They connect straight to yours, so play with people "
-                             "you trust."
-                           : why};
+    if (why.empty())
+        p.lines = {"Play with friends on other computers.",
+                   "They connect straight to yours, so play with people you trust."};
+    else p.lines = {why};
     p.choices = {{HOST, "Host a Room"}, {JOIN, "Join a Room"}};
     if (with.by_address.host) p.choices.push_back({BY_ADDRESS, "By Address"});
     p.choices.push_back({NAME, "Name", name.empty() ? std::string("Player") : name});
@@ -275,9 +276,10 @@ void RoomPages::build_by_address(RoomPage& p) const {
     p.kind = PageKind::ByAddress;
     p.title = "By Address";
     p.trouble = !why.empty();
-    p.lines = {why.empty() ? "For when a room code doesn't get through. The host's router has to let the port in: the "
-                             "game asks it to, and says how it went."
-                           : why};
+    if (why.empty())
+        p.lines = {"For when a room code doesn't get through.",
+                   "The host's router has to let the port in: the game asks it to, and says how it went."};
+    else p.lines = {why};
     p.choices = {{HOST_PORT, "Host a Room"},
                  {JOIN_ADDRESS, "Join a Room"},
                  {PORT_NUMBER, "Port", port},
