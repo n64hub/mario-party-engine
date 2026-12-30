@@ -81,6 +81,7 @@ public:
     Spot(recompui::ResourceId rid, recompui::Element* parent, Rect r, float radius, const Paint& p);
     void set_paint(const Paint& p);
     recompui::Label* say(const std::string& text, float size);  // in its middle
+    recompui::Label* say_value(const std::string& text, float size);  // gold, and white while LIT, where gold is lost
     bool focused() const { return has_focus; }
 
 protected:
@@ -93,6 +94,7 @@ private:
     Paint colours;
     recompui::Element* edge = nullptr;
     recompui::Element* ring = nullptr;
+    recompui::Label* value = nullptr;
     bool has_focus = false, has_mouse = false;
 };
 

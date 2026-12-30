@@ -216,10 +216,9 @@ Spot* OnlineScreen::choice(const PageChoice& c, Rect r, float size) {
     if (!c.value.empty()) {
         in_middle(line.text, size, r.h);
         line.text->set_left(28);
-        line.value = s->say(c.value, size);
+        line.value = s->say_value(c.value, size);
         in_middle(line.value, size, r.h);
         line.value->set_right(c.turns ? 64 : 28);
-        line.value->set_color(GOLD);
     }
     if (c.turns) {
         for (bool right : {false, true}) {

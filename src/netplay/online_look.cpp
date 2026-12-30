@@ -171,8 +171,16 @@ void Spot::set_paint(const Paint& p) {
 
 Label* Spot::say(const std::string& text, float size) { return words(this, text, size); }
 
+Label* Spot::say_value(const std::string& text, float size) {
+    value = say(text, size);
+    repaint();
+    return value;
+}
+
 void Spot::repaint() {
-    paint(this, edge, has_focus || has_mouse ? LIT : colours);
+    const bool lit = has_focus || has_mouse;
+    paint(this, edge, lit ? LIT : colours);
+    if (value) value->set_color(lit ? WHITE : GOLD);
     set_opacity(is_enabled() ? 1.0f : 0.45f);
     show(ring, has_focus);
 }

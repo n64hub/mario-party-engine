@@ -119,7 +119,7 @@ Overlay& overlay() {
 }
 
 std::string overlay_line(Overlay& o) {
-    if (o.waiting) return "Waiting for the other players…";
+    if (o.waiting) return "Waiting for the other players...";
     if (netplay::now_ms() < o.note_until) return o.note;
     return "";
 }
