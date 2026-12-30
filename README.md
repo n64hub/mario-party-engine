@@ -30,7 +30,8 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   console's overscan border, where its 3D below it shows what a TV's overscan hid (Mario Party's Mini-Game Stadium
   results, whose coin columns go on down under the podiums to the screen's last line). In a 4:3 scene whose sides a
   zoomed picture fills, a split screen's pieces are widened over it as any other's are, their shapes kept (Mario
-  Party's Tipsy Tourney's four views).
+  Party's Tipsy Tourney's four views); one a game's patch names (`camera_view_split_4x3`) has them drawn so at 4:3's
+  size while its sides are black.
 - `patches/board_back.c`: a board's background past 4:3, the tiles a game's patch picks drawn as quads at their
   places on the map, kept to the picture's aspect and moved by an interpolated scroll. A map no wider than 4:3 (a
   board's opening scene), or a scene a game's patch says the game draws at 4:3 (board_back_scene_widest), keeps black
