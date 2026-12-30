@@ -106,6 +106,8 @@ constexpr size_t LINK_PROBE_BYTES = 64;  // the reports in one such, of its last
 constexpr uint32_t LINK_PROBE_SPAN = 4;
 constexpr int64_t LINK_WAIT_MS = 1500;   // a guest link not heard by then goes through the host (said, and its delay)
 constexpr uint32_t LINK_SPAN = 64;       // a live link's PEER: the reports of the last LINK_SPAN frames at most
+constexpr int64_t HOST_HEARD_MS = 2000;  // a guest heard the host within this: the host is there
+constexpr int64_t HOST_ENDS_MS = 5000;   // and it waits this much longer than the host for a player who is gone
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
 constexpr int64_t HOLD_EVERY_MS = 16;
@@ -1611,7 +1613,7 @@ struct Session::State {
                 break;
             case BYE:
                 if (started && !ended) {
-                    end_match(END_LEFT, "Player " + std::to_string(s + 1) + " left the match");
+                    end_match(END_LEFT, players(1u << s) + " left the match", 1u << s);
                 }
                 break;
         }
@@ -1816,9 +1818,12 @@ struct Session::State {
             case BYE:
                 if (started && !ended) {
                     uint8_t code = r.u8();
+                    uint32_t who = r.u8() & ((1u << seats) - 1) & ~(1u << seat);  // not this copy: then it's the host's end
+                    if (r.bad) who = 0;
                     end_match(code == END_DESYNC ? END_DESYNC : END_LEFT,
                               code == END_DESYNC ? "The game went out of step and couldn't be repaired"
-                                                 : "The host ended the match");
+                              : !who             ? "The host ended the match"
+                                     : players(who) + (code == END_TIMEOUT ? " stopped answering" : " left the match"));
                 }
                 break;
         }
@@ -1978,7 +1983,29 @@ struct Session::State {
         }
     }
 
-    void end_match(uint32_t code, const std::string& why) {
+    // "Player 2 and Player 3", of a mask of seats.
+    static std::string players(uint32_t who) {
+        std::string text;
+        for (int s = 0; s < MAX_SEATS; s++) {
+            if (who & (1u << s)) {
+                who &= ~(1u << s);
+                text += (text.empty() ? "" : who ? ", " : " and ") + ("Player " + std::to_string(s + 1));
+            }
+        }
+        return text;
+    }
+
+    // The players frame t waits for.
+    uint32_t missing(uint32_t t) const {
+        uint32_t who = 0;
+        for (int s = 0; s < seats; s++) {
+            if (s != seat && reps[s].upto <= t) who |= 1u << s;
+        }
+        return who;
+    }
+
+    // who: the players it ended for, a mask of seats the host tells the others (none: the host ended it).
+    void end_match(uint32_t code, const std::string& why, uint32_t who = 0) {
         if (ended) {
             return;
         }
@@ -1989,6 +2016,7 @@ struct Session::State {
         Writer w;
         head(w, BYE);
         w.u8(uint8_t(code));
+        w.u8(uint8_t(who));
         for (int k = 0; k < 3; k++) {
             for (int s = 0; s < (host ? seats : 1); s++) {
                 if (host && s == 0) continue;
@@ -2133,6 +2161,10 @@ struct Session::State {
         }
     }
 
+    bool host_heard() const {
+        return now_ms() - peers[0].heard < HOST_HEARD_MS;
+    }
+
     void pump(bool force) {
         receive();
         make_frames();
@@ -2142,9 +2174,11 @@ struct Session::State {
         send_due(force);
     }
 
-    // Seconds with no word from the copy the frame waits for, past which the match ends.
+    // Seconds with no word from the copy the frame waits for, past which the match ends. A guest who still hears the host
+    // leaves it to the host, who knows which player is gone and tells everyone.
     bool gave_up(int64_t since) {
         int64_t limit = int64_t(cfg.give_up_ms) * (played < 60 ? 3 : 1);
+        if (!host && host_heard()) limit += HOST_ENDS_MS;
         return now_ms() - since > limit;
     }
 
@@ -2711,7 +2745,9 @@ struct Session::State {
                 hold(true, last_hold);
             }
             if (gave_up(t0)) {
-                end_match(END_TIMEOUT, host ? "A player stopped answering" : "The host stopped answering");
+                uint32_t who = missing(t);
+                bool named = who && (host || host_heard());
+                end_match(END_TIMEOUT, (named ? players(who) : std::string("The host")) + " stopped answering", who);
                 break;
             }
             sock_wait(WAIT_STEP_MS);

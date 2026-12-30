@@ -244,6 +244,7 @@ void play_on_save(const std::vector<uint8_t>& given) {
 
 // RT64 presents only a picture that changed, and recompui's boxes and prompts are drawn (and take their keys) only with a
 // present. A game that waits for the others changes nothing, so its boxes would never show, nor the prompt to quit it.
+// (rt64-web 0e1b040 presents a frame it has already shown again once the game draws no more, but at a VI that changed.)
 // The VI's gamma dither is in the comparison and in nothing RT64 draws; it is outside the game's memory too.
 void draw_again() {
     constexpr uint32_t GAMMA_DITHER_ON = 0x4, GAMMA_DITHER_OFF = 0x8;  // OS_VI_GAMMA_DITHER_*
