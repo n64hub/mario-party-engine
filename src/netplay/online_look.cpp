@@ -137,7 +137,7 @@ Element* panel(Element* parent, Rect r) {
     float in = 0;
     for (const Wood& w : WOOD) {
         inner = box(parent);
-        place(inner, {r.x + in, r.y + in, r.w - 2 * (in + w.width), r.h - 2 * (in + w.width)});
+        place(inner, {r.x + in, r.y + in, r.w - 2 * in, r.h - 2 * in});
         inner->set_border_width(w.width);
         inner->set_border_color(w.colour);
         inner->set_border_radius(PANEL_RADIUS - in);

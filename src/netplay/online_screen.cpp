@@ -351,23 +351,26 @@ void OnlineScreen::build_tabs() {
     top->display_show();
     constexpr Paint CLEAR{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
     constexpr Paint NOTICED{{255, 255, 255, 36}, {255, 255, 255, 14}, {0, 0, 0, 0}};
-    auto on_bar = [&](int id) {
+    auto on_bar = [&](int id, float padding) {
         Spot* s = spot({0, 0, 0, TABS_H - 16}, 10, CLEAR, id, top);
         s->set_lit(NOTICED);
         s->set_position(Position::Relative);  // one after the other, as wide as its words
         s->set_width_auto();
         s->set_top(0);
-        s->set_padding_left(24);
-        s->set_padding_right(24);
+        s->set_padding_left(padding);
+        s->set_padding_right(padding);
         s->set_flex_shrink(0);
         return s;
     };
     top->set_display(Display::Flex);
     top->set_align_items(AlignItems::Center);
+    top->set_padding_right(8);
     for (size_t i = 0; i < tabs.size(); i++) {
         const bool here = int(i) == tab_here;
-        Spot* s = on_bar(TABS + int(i));
-        s->say(tabs[i], 32)->set_color(here ? GOLD : Color{255, 255, 255, 170});
+        Spot* s = on_bar(TABS + int(i), 24);
+        Label* name = s->say(tabs[i], 36);
+        name->set_letter_spacing(2.5f);
+        name->set_color(here ? GOLD : Color{255, 255, 255, 170});
         if (!here) continue;
         Element* line = box(s);
         line->set_left(24);
@@ -378,8 +381,8 @@ void OnlineScreen::build_tabs() {
     }
     Element* rest = get_current_context().create_element<Element>(top, 0, "div", false);
     rest->set_flex_grow(1);
-    icon(on_bar(QUIT), "icons/Quit.svg", 36);
-    icon(on_bar(CLOSE_BAR), "icons/X.svg", 36);
+    icon(on_bar(QUIT, 12), "icons/Quit.svg", 32);
+    icon(on_bar(CLOSE_BAR, 12), "icons/X.svg", 32);
 }
 
 // A button of the first page, whose words are not only its choice's: the same Join is in two places.
