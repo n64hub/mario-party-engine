@@ -643,7 +643,8 @@
 //   from the goal ledge. Every tile a rectangle in the span is drawn with has its pair key turned, game frame by game
 //   frame of a new scale (unpair_tile), which draws the same. The scene steps at the game's frame rate
 //   while it zooms, as on the console, and is paired again once the scale holds. Vine With Me has since drawn its zoom
-//   uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it. This flipped the tile's mirror bit
+//   uncut instead (mp_hud_uncut_start, below), which pairs every rectangle of it, and so has Toadstool Titan
+//   (mp_hud_uncut_rect). This flipped the tile's mirror bit
 //   until N64Recomp-browser v0.333.0, whose RT64 pairs rectangles whatever a mirror bit without a mask says: Mario
 //   Party 3's Toadstool Titan, zooming in on the winner, had some of its room's rectangles paired again and some not,
 //   a step across its walls and a dark band along the screen's bottom in the frames between
@@ -679,6 +680,17 @@
 //   is held where it was: the row of tiles is sized a row farther in a few game frames of the zoom, rows it loaded but
 //   drew in no frame before, and that strip went unpaired in the first of them. The right edge is held only where the
 //   tile has the texel size the texels were loaded in. The start sends a gEXEnable before the scene.
+// - mp_hud_uncut_rect, from a game's hook just after its function wrote a texture rectangle, between
+//   mp_hud_uncut_start and mp_hud_uncut_end, with the address of the display list's pointer it draws through, the
+//   rectangle's edges as the game worked them out before it cut them (quarter pixels, signed) and the texels its upper
+//   left corner has there (10.5): the rectangle just written is drawn with those, as RT64's extended one, and
+//   mp_hud_uncut_end leaves it as it is. For a scene whose function leaves out a piece wholly off the screen, where
+//   the game's hooks have it drawn too: mp_hud_uncut_end works out a cut edge from what is left of the rectangle, and
+//   nothing is left of that one. Mario Party 3's Toadstool Titan zooms its room, 8 by 6 pieces, in on the winner. A
+//   piece that had just left the screen was in the frame before and not in this one, so in the frames between the two,
+//   where the rest of the room was drawn partway, nothing was drawn at the side it left by, a black strip up to 4
+//   of 640 pixels wide. The room was kept unpaired as it zoomed (mp_hud_rescaled_start) and stepped at the game's
+//   frame rate, sliding against the players, who are drawn between.
 // - mp_hud_uncut_split, from the same hook as mp_hud_uncut_start, with its key and the first row of a split screen's
 //   lower piece, for a scene that draws both pieces: each rectangle whose top is on that row or under it is drawn with
 //   its tile's pair key another (KEY_LOWER, which draws the same), so RT64
@@ -6992,6 +7004,25 @@ extern "C" void mp_hud_uncut_start(uint8_t* rdram, gpr gfx, uint32_t key) {
     emit(rdram, gfx, &command, 1);
     uncut[key].start = (int32_t)MEM_W(0, gfx);
     zoomed_uncut = zoomed_uncut || (zoomed_start != 0);
+}
+
+extern "C" void mp_hud_uncut_rect(uint8_t* rdram, gpr gfx, int32_t ulx, int32_t uly, int32_t lrx, int32_t lry, int32_t s,
+                                  int32_t t) {
+    // The rectangle just written: gSPTextureRectangle's command, then its texels and its steps in two halves.
+    gpr rect = (gpr)(int32_t)MEM_W(0, gfx) - 24;
+    uint32_t w1 = (uint32_t)MEM_W(4, rect);
+    if ((((uint32_t)MEM_W(0, rect) >> 24) != 0xE4) || (((uint32_t)MEM_W(8, rect) >> 24) != 0xE1) ||
+        (((uint32_t)MEM_W(16, rect) >> 24) != 0xF1)) {
+        return;
+    }
+    uint32_t steps = (uint32_t)MEM_W(20, rect);
+    GfxCommand commands[3];
+    gEXTextureRectangle(&commands[0], G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, ulx, uly, lrx, lry, (w1 >> 24) & 7, s, t,
+                        (int16_t)(steps >> 16), (int16_t)(steps & 0xFFFF));
+    for (int c = 0; c < 3; c++) {
+        MEM_W(c * 8, rect) = (int32_t)commands[c].values.word0;
+        MEM_W(c * 8 + 4, rect) = (int32_t)commands[c].values.word1;
+    }
 }
 
 extern "C" void mp_hud_uncut_end(uint8_t* rdram, gpr gfx, uint32_t key) {
