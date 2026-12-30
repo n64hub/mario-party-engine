@@ -482,19 +482,34 @@ static s32 right_edge(s32 right) {
     return (right == SCREEN_LAST) ? SCREEN_W : right;
 }
 
-// The right edge of a view past the screen's (324) as the screen's, in a 4:3 picture whose sides a zoomed map fills: Mario
-// Party's Tipsy Tourney gives its right-hand views either.
+// Whether the scene playing has its pieces drawn as a split screen's while the picture is held to 4:3
+// (camera_view_split_4x3).
+static s32 split_4x3;
+
+void camera_view_split_4x3(s32 drawn) {
+    split_4x3 = drawn;
+}
+
+// Whether a picture held to 4:3 has its pieces drawn as a split screen's at 4:3's own size, black at the window's sides.
+static s32 split_held(void) {
+    return split_4x3 && board_back_4x3() && !board_back_sides_filled();
+}
+
+// The right edge of a view past the screen's (324) as the screen's, in a 4:3 picture whose pieces are drawn as a split
+// screen's: Mario Party's Tipsy Tourney gives its right-hand views either.
 static s32 filled_right(s32 right) {
-    return (board_back_sides_filled() && (right > SCREEN_W)) ? SCREEN_W : right;
+    return ((board_back_sides_filled() || split_held()) && (right > SCREEN_W)) ? SCREEN_W : right;
 }
 
 // A picture held to 4:3 keeps its pieces there, but one whose sides a zoomed map fills has them widened over the map,
 // their shapes kept. Mario Party's Tipsy Tourney's four views were taken out to the window's sides by their scissor
 // alone, each in a pass RT64 did not fit to 4:3, which it drew as wide as the window: the boxes and the players in them
-// a third too wide at 16:9 (n64hub/mario-party-trinity-recomp#829).
+// a third too wide at 16:9 (n64hub/mario-party-trinity-recomp#829). With its clouds kept to 4:3 its views, on the game's
+// own scissors, were stretched the same, all but the first, and cut at 4:3's edges: its pieces are drawn as a split
+// screen's there too, as wide as 4:3 (split_held).
 s32 camera_view_split(s32 left, s32 right) {
     right = right_edge(filled_right(right));
-    if ((left >= right) || (board_back_4x3() && !board_back_sides_filled())) {
+    if ((left >= right) || (board_back_4x3() && !board_back_sides_filled() && !split_held())) {
         return FALSE;
     }
     // A piece at the screen's left or right side, the other edge inside it (as the pieces slide in from the whole
@@ -504,11 +519,14 @@ s32 camera_view_split(s32 left, s32 right) {
 }
 
 // How much wider than 4:3 a split screen's pieces are drawn, as a width over 4:3's: the window's, or a scene's widest
-// where that is narrower (board_back_widest).
+// where that is narrower (board_back_widest); 1 for a picture held to 4:3 (split_held).
 static f32 split_times(void) {
     f32 widest = board_back_widest();
     f32 times = mp_aspect_ratio() / WIDEST_4X3;
 
+    if (split_held()) {
+        return 1.0f;
+    }
     if ((widest > WIDEST_4X3) && (widest / WIDEST_4X3 < times)) {
         return widest / WIDEST_4X3;
     }
