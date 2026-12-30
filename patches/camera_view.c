@@ -460,33 +460,13 @@ void camera_view_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bottom) {
     if ((left < right) && ((left == SCREEN_W / 2) || (right == SCREEN_W / 2)) && !board_back_4x3()) {
         split_whole(gfx);
     }
-    // A 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): its edges from the window's centre, as
-    // far from it as from the screen's middle, and a piece from one side of the screen (and short of the other) in a
-    // pass of its own (new_pass), which RT64 fits to 4:3 as it fits a quarter, its edge at that side as far from the
-    // centre as a split screen's fitted piece's (split_centre_x): at the window's side. Mario Party's Tipsy Tourney's
-    // quarters (0 to 156, and 164 to 320 or 324) all had their edges from the centre unscaled, which RT64 draws as 4:3's
-    // pixels only in a pass it fits to 4:3 and stretched to the window in any other: at FINISH, the cameras zoomed in
-    // on the boxes, Mario's view, the one so fitted, was cut at 4:3's left edge with the clouds past it (97% of its
-    // floor's rows left of x 152 at 1024x540), while the other three went on to the window's sides. An origin at the
-    // window's side instead stops at the HUD's in a fitted pass: under the HUD placement 16:9 at 1024x540, 32 pixels
-    // short. The whole screen keeps its edges from the centre unscaled, inside 4:3 where its pass is fitted.
+    // The whole screen's camera of a 4:3 picture whose sides a zoomed map fills (board_back_sides_filled): its edges from
+    // the window's centre, as far from it as from the screen's middle. A piece of a split screen there is widened as any
+    // other's is (camera_view_split).
     if (board_back_sides_filled() && (left < right)) {
         s32 left_x = left - SCREEN_W / 2;
-        s32 right_x = right - SCREEN_W / 2;
+        s32 right_x = ((right > SCREEN_W) ? SCREEN_W : right) - SCREEN_W / 2;
 
-        if (right > SCREEN_W) {
-            right = SCREEN_W;
-        }
-        if ((left == 0) != (right_edge(right) == SCREEN_W)) {
-            f32 times = split_times();
-
-            if (left == 0) {
-                left_x = split_centre_x(left, times);
-            } else {
-                right_x = split_centre_x(right, times);
-            }
-            new_pass(gfx);
-        }
         gEXEnable((*gfx)++);
         gEXSetScissor((*gfx)++, G_SC_NON_INTERLACE, G_EX_ORIGIN_CENTER, G_EX_ORIGIN_CENTER, left_x, top, right_x,
                       bottom);
@@ -502,9 +482,34 @@ static s32 right_edge(s32 right) {
     return (right == SCREEN_LAST) ? SCREEN_W : right;
 }
 
+// Whether the scene playing has its pieces drawn as a split screen's while the picture is held to 4:3
+// (camera_view_split_4x3).
+static s32 split_4x3;
+
+void camera_view_split_4x3(s32 drawn) {
+    split_4x3 = drawn;
+}
+
+// Whether a picture held to 4:3 has its pieces drawn as a split screen's at 4:3's own size, black at the window's sides.
+static s32 split_held(void) {
+    return split_4x3 && board_back_4x3() && !board_back_sides_filled();
+}
+
+// The right edge of a view past the screen's (324) as the screen's, in a 4:3 picture whose pieces are drawn as a split
+// screen's: Mario Party's Tipsy Tourney gives its right-hand views either.
+static s32 filled_right(s32 right) {
+    return ((board_back_sides_filled() || split_held()) && (right > SCREEN_W)) ? SCREEN_W : right;
+}
+
+// A picture held to 4:3 keeps its pieces there, but one whose sides a zoomed map fills has them widened over the map,
+// their shapes kept. Mario Party's Tipsy Tourney's four views were taken out to the window's sides by their scissor
+// alone, each in a pass RT64 did not fit to 4:3, which it drew as wide as the window: the boxes and the players in them
+// a third too wide at 16:9 (n64hub/mario-party-trinity-recomp#829). With its clouds kept to 4:3 its views, on the game's
+// own scissors, were stretched the same, all but the first, and cut at 4:3's edges: its pieces are drawn as a split
+// screen's there too, as wide as 4:3 (split_held).
 s32 camera_view_split(s32 left, s32 right) {
-    right = right_edge(right);
-    if ((left >= right) || board_back_4x3()) {
+    right = right_edge(filled_right(right));
+    if ((left >= right) || (board_back_4x3() && !board_back_sides_filled() && !split_held())) {
         return FALSE;
     }
     // A piece at the screen's left or right side, the other edge inside it (as the pieces slide in from the whole
@@ -514,11 +519,14 @@ s32 camera_view_split(s32 left, s32 right) {
 }
 
 // How much wider than 4:3 a split screen's pieces are drawn, as a width over 4:3's: the window's, or a scene's widest
-// where that is narrower (board_back_widest).
+// where that is narrower (board_back_widest); 1 for a picture held to 4:3 (split_held).
 static f32 split_times(void) {
     f32 widest = board_back_widest();
     f32 times = mp_aspect_ratio() / WIDEST_4X3;
 
+    if (split_held()) {
+        return 1.0f;
+    }
     if ((widest > WIDEST_4X3) && (widest / WIDEST_4X3 < times)) {
         return widest / WIDEST_4X3;
     }
@@ -646,6 +654,7 @@ void camera_view_split_scissor(Gfx** gfx, s32 left, s32 top, s32 right, s32 bott
         camera_view_scissor(gfx, left, top, right, bottom);
         return;
     }
+    right = filled_right(right);
     times = split_times();
     // A piece whose shape does not fit its pass is fitted after all where it is the frame's last, with the HUD the game
     // draws after it in its pass, the whole screen's width (split_fitted_pass), taken as the piece of the camera the
