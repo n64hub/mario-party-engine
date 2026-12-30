@@ -1697,21 +1697,6 @@ namespace {
         return false;
     }
 
-    // How much further right than x, its middle, the sprite being drawn is drawn, in quarter pixels: 0 but for one of a
-    // sliding group (mp_hud_slide_group), width wide on the screen, not at rest.
-    int32_t slide_out(uint8_t* rdram, gpr sprite, float x, float width) {
-        for (const Slide& known : slides) {
-            if ((known.group == 0) || !has_member(rdram, known.group, slide_members, sprite)) {
-                continue;
-            }
-            // How far it has to go, as a share of the way from wholly past the edge it comes from.
-            const float left = x - known.rest;
-            const float way = ((left < 0.0f) ? known.rest : (SCREEN_W - known.rest)) + width / 2.0f;
-            return (way > 0.0f) ? (int32_t)std::lround(left / way * (float)reach_past_4x3() * 4.0f) : 0;
-        }
-        return 0;
-    }
-
     // The side of the window this sprite's group, or this member of it, is drawn at, as mp_hud_side_sprites and
     // mp_hud_side_member set: -1 left, 1 right, 0 none.
     int side_of(uint8_t* rdram, gpr sprite) {
@@ -1790,6 +1775,21 @@ namespace {
         float wide = (half > 0.0f) ? half * 2.0f : SCREEN_H * picture_aspect();
         int32_t reach = (int32_t)std::ceil((wide - SCREEN_W) / 2.0f);
         return std::min(std::max(reach, 0), REACH_MOST);
+    }
+
+    // How much further right than x, its middle, the sprite being drawn is drawn, in quarter pixels: 0 but for one of a
+    // sliding group (mp_hud_slide_group), width wide on the screen, not at rest.
+    int32_t slide_out(uint8_t* rdram, gpr sprite, float x, float width) {
+        for (const Slide& known : slides) {
+            if ((known.group == 0) || !has_member(rdram, known.group, slide_members, sprite)) {
+                continue;
+            }
+            // How far it has to go, as a share of the way from wholly past the edge it comes from.
+            const float left = x - known.rest;
+            const float way = ((left < 0.0f) ? known.rest : (SCREEN_W - known.rest)) + width / 2.0f;
+            return (way > 0.0f) ? (int32_t)std::lround(left / way * (float)reach_past_4x3() * 4.0f) : 0;
+        }
+        return 0;
     }
 
     // How far right of the x they are drawn at the rectangles of a sprite moved right by sprite_reach are to be, in
