@@ -283,7 +283,8 @@ def main():
             shutil.copy(os.path.join(o.config, name), os.path.join(copy, name))
     with open(os.path.join(copy, 'online.txt'), 'w') as fh:
         fh.write('name=%s\nport=7100\naddress=\n' % (o.name or o.role))
-    env = dict(os.environ, MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'))
+    # the last frames' memory kept: a first difference then leaves both copies' memory at the very frame
+    env = dict(os.environ, MPNET_LOG=out, MPNET_RECORD=f('match.rec'), MPNET_LAG=f('lag.txt'), MPNET_SNAPS='32')
     if o.pads.startswith('script:'):
         shutil.copy(o.pads[7:], os.path.join(copy, 'pads.txt'))
         o.pads = 'script:pads.txt'  # beside the program: the same name on Windows and under Wine

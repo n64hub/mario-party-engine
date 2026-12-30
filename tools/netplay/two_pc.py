@@ -132,9 +132,9 @@ def main():
     def scp(*a):
         subprocess.run(['scp', '-q', '-r', *a], check=True)
 
-    r = ssh('mkdir -p %s/runs %s/tools && mkdir %s %s/remote && cd %s && (test -d games/%s || (test -f zips/%s && '
-            'mkdir -p games && cd games && python3 -m zipfile -e ../zips/%s .)) && test -f games/%s/%s && echo ok'
-            % (o.remote, o.remote, far, far, o.remote, top, zname, zname, top, exe))
+    r = ssh('mkdir -p %s/runs %s/tools && cd %s && (test -d games/%s || (test -f zips/%s && '
+            'mkdir -p games && cd games && python3 -m zipfile -e ../zips/%s .)) && test -f games/%s/%s && '
+            'mkdir %s %s/remote && echo ok' % (o.remote, o.remote, o.remote, top, zname, zname, top, exe, far, far))
     if 'ok' not in r.stdout:
         sys.exit('the remote side has no game: %s' % r.stderr)
     scp(os.path.join(HERE, 'pc_seat.py'), os.path.join(HERE, 'pc_seat.sh'), '%s:%s/tools/' % (o.ssh, o.remote))

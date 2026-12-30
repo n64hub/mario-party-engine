@@ -296,8 +296,10 @@ Each copy describes itself as a list of items (`game_set.h`): the program (its v
 executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), the
 settings two copies must share to stay in step, and the play options. A guest whose program, ROM, mods or settings
 differ from the host's is refused, and both sides are told what differs, one line each ("Player 2 has a different ROM
-from the host's", "Player 2 lacks the mod ..."). Play options are never a reason to refuse: the host's apply for the
-match (Board Movement, Map Scrolling, Character Models, Input Lag, whatever the game lists).
+from the host's", "Player 2 lacks the mod ..."). The settings are the ones a game lists in `Hooks::settings` because
+they change what it computes (Board Movement, Map Scrolling, Character Models, Message Box Text; Mario Party 1's and
+2's 2D Backgrounds too). Play options (`Hooks::options`) are never a reason to refuse: the host's apply for the match
+(Mario Party 3's skips). Everything else (the window's shape, frame rate, resolution, sound) is each player's own.
 
 ### Saves over the network
 
@@ -801,63 +803,66 @@ and 4 players, 1800 frames (30 s) each, at 60 frames a second, and prints this t
 one thing at a time: `rttN` is a steady N ms round trip on every link (each guest's to the host, and in 3-4 player
 matches every two guests' own); `jitterN` is a 60 ms round trip with up to N ms more each way, packet by packet;
 `lossN` is a 60 ms round trip losing N% of packets each way; `bad` and `awful` are the CI's (all of it at once).
-Measured on the build server (32 cores, other teams' jobs beside it), 18 Dec 2026: before every two guests linked
-straight (the reports of 3-4 player matches through the host) and after. The before run had the server at a load of
-6-11, the after one at 25-36.
+Measured on the build server (32 cores, other teams' jobs beside it): 18 Dec 2026, when the delay followed the worst of
+a seat's last windows, and 30 Dec 2026, with the delay its last windows needed but for one (Input delay above). `home`
+(two homes in one country) is new on 30 Dec. 37 of the 39 matches held their limits the first time; `jitter5` at 2 and 3
+players stalled for 0.2-0.3 s at the same instant as every other match running, the server's own stop, and are the
+numbers of their second run, as are `rtt200` at 2 and 3.
 
 | Network | Players | Delay (frames) | Stall ms/min | Longest stall ms | Input to screen p50 / p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| lan | 2 | 1-2 → 1-2 | 219.1 → 150.0 | 17.5 → 21.4 | 17.3 / 34.4 → 18.2 / 34.9 |
-| lan | 3 | 1-2 → 1-2 | 301.5 → 94.3 | 24.3 → 21.7 | 33.7 / 37.5 → 20.6 / 33.9 |
-| lan | 4 | 1-2 → 1-2 | 320.0 → 28.2 | 25.1 → 5.5 | 33.8 / 45.6 → 23.1 / 32.2 |
-| rtt30 | 2 | 2-3 → 2-3 | 136.1 → 76.0 | 13.1 → 22.3 | 33.9 / 50.4 → 34.8 / 52.1 |
-| rtt30 | 3 | 2-3 → 2-3 | 232.2 → 21.1 | 15.1 → 10.6 | 50.6 / 55.9 → 34.9 / 51.3 |
-| rtt30 | 4 | 2-4 → 2-3 | 230.5 → 65.6 | 15.2 → 14.3 | 54.6 / 70.7 → 36.6 / 51.4 |
-| rtt60 | 2 | 2-4 → 2-4 | 289.3 → 85.9 | 22.2 → 23.3 | 50.7 / 68.2 → 51.0 / 68.1 |
-| rtt60 | 3 | 2-6 → 2-3 | 369.8 → 114.4 | 27.4 → 29.5 | 83.8 / 101.5 → 52.1 / 55.0 |
-| rtt60 | 4 | 2-6 → 2-4 | 263.3 → 185.1 | 27.4 → 36.2 | 83.8 / 101.4 → 52.2 / 68.9 |
-| rtt120 | 2 | 4-6 → 4-6 | 184.8 → 231.6 | 49.2 → 50.2 | 84.0 / 101.4 → 85.1 / 106.5 |
-| rtt120 | 3 | 4-9 → 4-6 | 232.5 → 271.4 | 54.1 → 64.9 | 134.7 / 159.5 → 85.5 / 104.2 |
-| rtt120 | 4 | 4-9 → 4-6 | 300.1 → 319.6 | 54.8 → 68.0 | 134.7 / 161.5 → 85.4 / 103.7 |
-| rtt200 | 2 | 7-9 → 7-9 | 274.5 → 263.1 | 87.3 → 85.4 | 117.8 / 152.6 → 118.6 / 154.9 |
-| rtt200 | 3 | 7-14 → 7-9 | 319.5 → 234.8 | 52.2 → 90.6 | 217.1 / 247.6 → 118.5 / 151.0 |
-| rtt200 | 4 | 7-14 → 7-8 | 277.7 → 290.9 | 52.2 → 99.5 | 221.2 / 249.7 → 119.3 / 146.0 |
-| jitter5 | 2 | 3-4 → 3-4 | 88.0 → 139.0 | 13.5 → 18.6 | 51.0 / 75.5 → 51.6 / 73.4 |
-| jitter5 | 3 | 3-6 → 3-4 | 113.7 → 159.7 | 20.2 → 23.6 | 84.0 / 108.2 → 53.8 / 71.9 |
-| jitter5 | 4 | 3-6 → 3-4 | 183.2 → 165.2 | 24.5 → 31.0 | 84.5 / 107.6 → 53.6 / 73.0 |
-| jitter20 | 2 | 3-4 → 3-4 | 417.4 → 355.9 | 18.0 → 32.5 | 67.4 / 71.5 → 68.4 / 71.1 |
-| jitter20 | 3 | 3-7 → 3-5 | 358.8 → 453.8 | 21.5 → 56.7 | 117.3 / 121.3 → 68.8 / 84.4 |
-| jitter20 | 4 | 3-7 → 3-5 | 400.5 → 405.3 | 44.7 → 52.1 | 118.0 / 122.7 → 69.0 / 85.5 |
-| jitter50 | 2 | 5-6 → 5-6 | 434.2 → 360.9 | 55.8 → 56.4 | 100.5 / 107.1 → 101.5 / 106.1 |
-| jitter50 | 3 | 5-10 → 5-7 | 547.6 → 434.3 | 70.1 → 52.6 | 167.3 / 174.2 → 102.1 / 118.8 |
-| jitter50 | 4 | 5-10 → 5-6 | 552.1 → 409.3 | 45.6 → 60.8 | 168.4 / 177.0 → 102.6 / 113.4 |
-| loss1 | 2 | 2-4 → 2-5 | 238.6 → 103.7 | 23.6 → 28.4 | 67.5 / 71.0 → 67.7 / 84.2 |
-| loss1 | 3 | 2-6 → 2-5 | 148.6 → 158.3 | 30.3 → 32.2 | 84.5 / 101.5 → 56.4 / 72.6 |
-| loss1 | 4 | 2-5 → 2-5 | 234.1 → 172.7 | 30.4 → 31.6 | 84.6 / 89.4 → 68.5 / 72.1 |
-| loss5 | 2 | 2-5 → 2-6 | 397.4 → 232.9 | 31.5 → 29.6 | 67.6 / 84.8 → 68.2 / 101.6 |
-| loss5 | 3 | 2-7 → 2-6 | 427.5 → 284.4 | 27.3 → 27.9 | 93.3 / 117.1 → 70.0 / 102.8 |
-| loss5 | 4 | 2-8 → 2-5 | 655.2 → 424.0 | 40.6 → 36.5 | 100.6 / 137.2 → 79.8 / 82.4 |
-| bad | 2 | 8-10 → 8-10 | 816.2 → 564.1 | 99.5 → 79.5 | 152.5 / 170.6 → 153.3 / 171.7 |
-| bad | 3 | 8-17 → 8-10 | 999.6 → 711.8 | 84.9 → 118.4 | 283.7 / 295.7 → 157.6 / 173.1 |
-| bad | 4 | 8-18 → 8-10 | 985.1 → 724.6 | 74.8 → 111.2 | 283.7 / 301.2 → 166.4 / 172.9 |
-| awful | 2 | 16-19 → 16-19 | 1056.7 → 738.1 | 227.3 → 224.9 | 303.7 / 326.4 → 306.8 / 339.4 |
-| awful | 3 | 16-35 → 16-19 | 1432.6 → 1170.2 | 94.1 → 253.2 | 544.9 / 590.0 → 311.4 / 334.9 |
-| awful | 4 | 16-35 → 16-19 | 1521.1 → 1097.6 | 93.7 → 274.0 | 565.6 / 594.9 → 319.1 / 340.3 |
+| lan | 2 | 1-2 → 1 | 150.0 → 0.0 | 21.4 → 0.0 | 18.2 / 34.9 → 17.1 / 17.4 |
+| lan | 3 | 1-2 → 1 | 94.3 → 0.0 | 21.7 → 0.0 | 20.6 / 33.9 → 17.2 / 17.4 |
+| lan | 4 | 1-2 → 1 | 28.2 → 0.0 | 5.5 → 0.0 | 23.1 / 32.2 → 17.6 / 17.8 |
+| home | 2 | 1-3 | 194.7 | 34.6 | 50.4 / 52.7 |
+| home | 3 | 1-4 | 197.7 | 28.4 | 50.6 / 68.8 |
+| home | 4 | 1-4 | 314.7 | 43.2 | 55.7 / 72.4 |
+| rtt30 | 2 | 2-3 → 2 | 76.0 → 0.0 | 22.3 → 0.0 | 34.8 / 52.1 → 34.1 / 37.7 |
+| rtt30 | 3 | 2-3 → 2 | 21.1 → 0.0 | 10.6 → 0.0 | 34.9 / 51.3 → 37.2 / 38.4 |
+| rtt30 | 4 | 2-3 → 2 | 65.6 → 0.0 | 14.3 → 0.0 | 36.6 / 51.4 → 33.9 / 39.8 |
+| rtt60 | 2 | 2-4 → 2-3 | 85.9 → 46.0 | 23.3 → 23.1 | 51.0 / 68.1 → 50.5 / 53.0 |
+| rtt60 | 3 | 2-3 → 2-3 | 114.4 → 64.9 | 29.5 → 32.5 | 52.1 / 55.0 → 53.8 / 54.1 |
+| rtt60 | 4 | 2-4 → 2-3 | 185.1 → 64.7 | 36.2 → 32.4 | 52.2 / 68.9 → 50.6 / 54.3 |
+| rtt120 | 2 | 4-6 → 4-5 | 231.6 → 97.5 | 50.2 → 48.9 | 85.1 / 106.5 → 83.8 / 89.4 |
+| rtt120 | 3 | 4-6 → 4-5 | 271.4 → 117.7 | 64.9 → 59.0 | 85.5 / 104.2 → 84.2 / 89.1 |
+| rtt120 | 4 | 4-6 → 4-5 | 319.6 → 110.5 | 68.0 → 55.4 | 85.4 / 103.7 → 83.9 / 88.7 |
+| rtt200 | 2 | 7-9 → 7 | 263.1 → 156.6 | 85.4 → 78.7 | 118.6 / 154.9 → 117.2 / 130.3 |
+| rtt200 | 3 | 7-9 → 7 | 234.8 → 177.2 | 90.6 → 89.1 | 118.5 / 151.0 → 117.2 / 133.7 |
+| rtt200 | 4 | 7-8 → 6-7 | 290.9 → 313.9 | 99.5 → 83.9 | 119.3 / 146.0 → 117.3 / 133.2 |
+| jitter5 | 2 | 3-4 → 3 | 139.0 → 40.5 | 18.6 → 10.2 | 51.6 / 73.4 → 50.8 / 58.7 |
+| jitter5 | 3 | 3-4 → 3 | 159.7 → 48.5 | 23.6 → 20.2 | 53.8 / 71.9 → 51.4 / 62.3 |
+| jitter5 | 4 | 3-4 → 3 | 165.2 → 57.2 | 31.0 → 28.7 | 53.6 / 73.0 → 55.5 / 58.5 |
+| jitter20 | 2 | 3-4 → 3-4 | 355.9 → 469.5 | 32.5 → 42.9 | 68.4 / 71.1 → 67.2 / 69.4 |
+| jitter20 | 3 | 3-5 → 3-4 | 453.8 → 352.3 | 56.7 → 30.4 | 68.8 / 84.4 → 68.8 / 69.8 |
+| jitter20 | 4 | 3-5 → 3-4 | 405.3 → 439.8 | 52.1 → 46.0 | 69.0 / 85.5 → 67.9 / 69.7 |
+| jitter50 | 2 | 5-6 → 5-6 | 360.9 → 459.0 | 56.4 → 40.6 | 101.5 / 106.1 → 100.8 / 106.9 |
+| jitter50 | 3 | 5-7 → 5-6 | 434.3 → 577.1 | 52.6 → 61.3 | 102.1 / 118.8 → 103.2 / 109.3 |
+| jitter50 | 4 | 5-6 → 5-6 | 409.3 → 580.0 | 60.8 → 72.4 | 102.6 / 113.4 → 102.1 / 110.9 |
+| loss1 | 2 | 2-5 → 2-3 | 103.7 → 104.2 | 28.4 → 22.2 | 67.7 / 84.2 → 50.5 / 54.0 |
+| loss1 | 3 | 2-5 → 2-4 | 158.3 → 154.4 | 32.2 → 27.1 | 56.4 / 72.6 → 52.0 / 67.8 |
+| loss1 | 4 | 2-5 → 2-4 | 172.7 → 205.4 | 31.6 → 28.1 | 68.5 / 72.1 → 52.0 / 70.7 |
+| loss5 | 2 | 2-6 → 2-4 | 232.9 → 256.4 | 29.6 → 28.0 | 68.2 / 101.6 → 67.1 / 67.7 |
+| loss5 | 3 | 2-6 → 2-4 | 284.4 → 594.0 | 27.9 → 33.9 | 70.0 / 102.8 → 75.8 / 76.0 |
+| loss5 | 4 | 2-5 → 2-4 | 424.0 → 466.2 | 36.5 → 35.8 | 79.8 / 82.4 → 69.5 / 70.9 |
+| bad | 2 | 8-10 → 9 | 564.1 → 430.9 | 79.5 → 72.9 | 153.3 / 171.7 → 151.3 / 167.1 |
+| bad | 3 | 8-10 → 8-10 | 711.8 → 622.9 | 118.4 → 112.6 | 157.6 / 173.1 → 153.4 / 168.9 |
+| bad | 4 | 8-10 → 8-10 | 724.6 → 869.0 | 111.2 → 104.8 | 166.4 / 172.9 → 167.9 / 174.1 |
+| awful | 2 | 16-19 → 16-19 | 738.1 → 746.2 | 224.9 → 202.5 | 306.8 / 339.4 → 311.3 / 328.8 |
+| awful | 3 | 16-19 → 16-20 | 1170.2 → 1258.9 | 253.2 → 242.7 | 311.4 / 334.9 → 317.1 / 345.7 |
+| awful | 4 | 16-19 → 16-19 | 1097.6 → 1324.5 | 274.0 → 299.1 | 319.1 / 340.3 → 318.3 / 338.5 |
 
 What it shows:
 
-- **Three and four players now play at two players' delay.** A guest's report goes straight to every other copy, one
-  link, as in a 2 player match, so the guests' delay and input to screen are the 2 player ones: on `bad`, 8-10 frames
-  and 173 ms at p95 at 4 players (8-18 and 301 ms before), on `rtt200` 7-8 and 146 ms (7-14 and 250 ms). Before, a
-  guest's report went to the host and then on to the other guests, two links, about a whole round trip.
-- **Two players: unchanged** (the same code path; the differences are the server's load and the run's luck).
+- **Three and four players play at two players' delay.** A guest's report goes straight to every other copy, one link,
+  as in a 2 player match, so the guests' delay and input to screen are the 2 player ones.
+- **One late packet no longer raises the delay.** On a steady line the delay now stays at what the line needs: one frame
+  on a LAN (17 ms from input to screen, no stalls), two at 30 ms, and at `loss1` 54 ms at p95 for 2 players (84 before),
+  at `loss5` 68 (102 before). The late packet itself is a short stall instead, so with much loss or jitter the stalls
+  grow a little (`loss5` at 3 players: 284 to 594 ms a minute, none longer than 34 ms).
 - **Stalls stay under a second a minute**, below `awful`'s: a packet now and then later than the last ones were
   (jitter, a loss). The direct links don't add any.
 - **A pair that can't link** (`emu.py --no-link 1-2`, the CI's `4p bad, 1-2 via the host`) plays through the host at
   the old delay (16-17 frames on `bad`, 285-290 ms at p95). Its first 1.5 s hitch (about 1 s of stall) until the guests
   say the link didn't open and the host raises both seats' delay to the way through it.
-- **LAN hitches.** At one frame of delay a LAN match has a few short hitches (up to about 20 ms, under 0.2 s a
-  minute in all; scheduling, mostly, and more on a busy machine); a player who would rather have none sets the room's
-  input delay to 2.
 
 What rollback would hide of this lag, and what it would take: [netplay-rollback.md](netplay-rollback.md).
