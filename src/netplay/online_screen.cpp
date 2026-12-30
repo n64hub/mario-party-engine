@@ -217,6 +217,8 @@ void OnlineScreen::refresh(bool taking) {
 }
 
 void OnlineScreen::clear() {
+    // The context keeps a bare pointer to the choice it focuses when it is shown again: gone with the choices.
+    get_current_context().set_autofocus_element(nullptr);
     stage->clear_children();
     top->clear_children();
     top->display_hide();
