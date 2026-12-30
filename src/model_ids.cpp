@@ -40,6 +40,13 @@
 //   took its step from the other's part, as long as they lie apart, and Mario Party 3's Awful Tower, its blocks
 //   falling side by side a slot each, had two of them trade models every game frame for half a second, one of them
 //   paired with nothing (n64hub/mario-party-3-recomp#387).
+//   Nor does a slot keep or take a model that another slot of its data, queued for the same draw and still to be drawn,
+//   goes on from far more closely, by the matrix its game says. As the camera pans down that tower's blocks at the
+//   start, 150 units apart in columns and 12000 from the eye, a block that comes into view or goes out of it moves all
+//   after it a slot along, and one slot's block then lies within a fiftieth of its neighbour's place: it kept the
+//   neighbour's model or took it, and the neighbour, drawn after it, had a new one or another neighbour's. The blocks
+//   so paired with nothing were put at their new places in the frame between and stood still in the next, two steps of
+//   the pan in one (n64hub/mario-party-trinity-recomp#833).
 //   A slot leapt away where its first part lies off its way by a twentieth of its distance from the eye more than its
 //   step of the frame before was long, and only where that part had a step. Mario Party 1's Desert Dash, a team over
 //   the finish line, swings its camera round the line, the sand's near parts moving up to three tenths of their
@@ -1084,6 +1091,8 @@ namespace {
     // its distance from the eye, and a quarter of it from where a copy first drawn in the frame before was.
     constexpr float COPY_NEAR = 0.02f;
     constexpr float COPY_NEW = 0.25f;
+    // How much nearer to a model's way another slot's part must lie to have the model of the two: a quarter as far off it.
+    constexpr float CLAIMING = 0.25f;
     // How much a part drawn once may change its distance from the eye, at most, as a camera turns about its eye: a
     // hundredth.
     constexpr float SAME_DISTANCE = 0.01f;
@@ -2337,6 +2346,54 @@ namespace {
         return result;
     }
 
+    // Whether another slot of the same data, queued for the same draw and not drawn yet, goes on from a model (part_id,
+    // with no copy's number) that a slot's part lies off by off: where its same part, by the matrix its game says, lies
+    // within COPY_NEAR of the model's way and less than a quarter as far off it (CLAIMING), and no nearer to the way of
+    // another of that data's models (the header says why). off is a share of the distance from the eye (off_its_way).
+    bool claimed(uint8_t* rdram, uint32_t slot, uint32_t part_id, float off, int32_t frame) {
+        constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
+        constexpr uint32_t PART_BITS = PARTS - 1;
+        const uint32_t camera = camera_of(part_id);
+        const uint32_t model = part_id >> MODEL_SHIFT;
+        if (off <= NEW_PLACE) {
+            return false;
+        }
+        for (int32_t place = 0; place < queued_end; place++) {
+            const QueuedAt& at = queued_at[place];
+            const uint32_t id = queued[place];
+            if ((at.queueing != queueing) || (at.mtx == 0) || ((id >> 30) != (ID_BASE >> 30)) ||
+                (camera_of(id) != camera) || (((id ^ part_id) & PART_BITS) != 0)) {
+                continue;
+            }
+            const uint32_t other = (id >> MODEL_SHIFT) & (SLOTS - 1);
+            if ((other == slot) || (slot_data[other] != slot_data[slot]) || (held[camera][other].frame == frame)) {
+                continue;
+            }
+            float origin[3];
+            for (int k = 0; k < 3; k++) {
+                origin[k] = element(rdram, at.mtx, 12 + k);
+            }
+            const float its = off_its_way(rdram, part_id, origin, frame);
+            if ((its < 0.0f) || (its > COPY_NEAR) || (its >= CLAIMING * off)) {
+                continue;
+            }
+            bool elsewhere = false;
+            for (auto it = followed.begin(); !elsewhere && (it != followed.end()); ++it) {
+                if ((it->first == model) || (it->second.data != slot_data[slot]) || (it->second.frame != frame - 1) ||
+                    (camera_of(it->first << MODEL_SHIFT) != camera)) {
+                    continue;
+                }
+                const float there =
+                    off_its_way(rdram, (part_id & ~MODEL_BITS) | (it->first << MODEL_SHIFT), origin, frame);
+                elsewhere = (there >= 0.0f) && (there <= its);
+            }
+            if (!elsewhere) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Whether a slot's first part drawn in this frame, at origin, went with its camera from a copy of it (part_id, with
     // no copy's number) drawn in the frame before: whether a part of another slot, queued for the same draw and drawn
     // once in the frame before, turned that copy's place off it as it turned itself, to within a hundredth of how far
@@ -2437,9 +2494,9 @@ namespace {
     // in it (the header says how): the model they were drawn as in the frame before, where that part goes on from its
     // copy there, or all of them do by a deal of their numbers (dealt_on), and no other slot took that model yet; or else
     // that of another slot of its camera with its data drawn in the frame before, not taken yet, whose same part it goes
-    // on from; or else that of one that looks alike, whose slot left it (the header says why); or else, where it leapt
-    // off its way or its model was taken, or is another slot's that goes on with it, a model neither frame drew; or else
-    // the one it had.
+    // on from, neither of them where a slot still to be drawn goes on from it far more closely (claimed); or else that of
+    // one that looks alike, whose slot left it (the header says why); or else, where it leapt off its way or its model
+    // was taken, or is another slot's that goes on with it, a model neither frame drew; or else the one it had.
     uint32_t followed_id(uint8_t* rdram, uint32_t id, int32_t place, const float origin[3], int32_t frame) {
         constexpr uint32_t MODEL_BITS = ~0u << MODEL_SHIFT;
         constexpr uint32_t GENERATION_BITS = (GENERATIONS - 1) << (GENERATION_SHIFT - MODEL_SHIFT);
@@ -2484,6 +2541,11 @@ namespace {
             const bool went = !leapt && own_free && (own_off > COPY_NEAR) &&
                               ((dealt_on(rdram, part_of(own), place, frame) != 0) ||
                                went_with_queue(rdram, part_of(own), origin, frame));
+            // Its own left to another slot that goes on with it, this one drawn at another's place.
+            if (!leapt && !went && own_free && (own_off >= 0.0f) &&
+                claimed(rdram, slot, part_of(own), own_off, frame)) {
+                own_free = false;
+            }
             if (leapt || (!went && (!own_free || (own_off < 0.0f) || (own_off > COPY_NEAR)))) {
                 // The nearest other, of the lowest number where two lie as near.
                 uint32_t best = 0;
@@ -2498,7 +2560,8 @@ namespace {
                     shared = true;
                     float off = (f.frame == frame - 1) ? off_its_way(rdram, part_of(other), origin, frame) : -1.0f;
                     if ((off >= 0.0f) && (off <= COPY_NEAR) &&
-                        ((best == 0) || (off < best_off) || ((off == best_off) && (other < best)))) {
+                        ((best == 0) || (off < best_off) || ((off == best_off) && (other < best))) &&
+                        !claimed(rdram, slot, part_of(other), off, frame)) {
                         best = other;
                         best_off = off;
                     }
