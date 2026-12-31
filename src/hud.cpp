@@ -5199,9 +5199,10 @@ namespace {
     // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as
     // it is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel.
     // drawn is how wide and tall a sprite is on the screen (0 where that isn't known): by its rectangles' steps, the
-    // texels its picture has, and a tile that holds the picture's last row or column is cut there instead. The texel
-    // the rectangles reach goes on and back by a few as a sprite grows or shrinks, and with it went the tile's size and
-    // RT64's texture hash, so RT64 paired none of its strips and drew them a game step at a time.
+    // texels its picture has, and a tile that holds the picture's last row or column is cut there instead, and one of
+    // the rows above its last row's strip in no row. The texel the rectangles reach goes on and back by a few as a
+    // sprite grows or shrinks, and with it went the tile's size and RT64's texture hash, so RT64 paired none of its
+    // strips and drew them a game step at a time.
     void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
                         const std::vector<bool>& is_rect, const std::array<float, 2>& drawn) {
         int count = (int)commands.size();
@@ -5301,6 +5302,11 @@ namespace {
             const TextureRect& r = rects[first_rect - is_rect.begin()];
             texels = {std::lround(drawn[0] * r.dsdx / 1024.0f), std::lround(drawn[1] * r.dtdy / 1024.0f)};
         }
+        // The last row of all its tiles, counted from the picture's first.
+        int64_t deepest = 0;
+        for (const auto& [at, reached] : reach) {
+            deepest = std::max(deepest, (int64_t)((read[at].w1 & 0xFFF) >> 2));
+        }
         for (const auto& [at, reached] : reach) {
             uint32_t w0 = commands[at].w0, w1 = commands[at].w1;
             // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2), and where each
@@ -5319,6 +5325,12 @@ namespace {
                 if ((last[axis] != INT64_MIN) && (last[axis] != INT64_MAX) && (texels[axis] > 0) &&
                     (own >= tile_first[axis]) && (own <= tile_last[axis]) && (last[axis] <= own + 1)) {
                     last[axis] = own;
+                }
+                // A strip above the picture's last one holds rows of the picture down to its own last, and is left
+                // whole. One loaded by a LoadBlock from an image of its own isn't met by the next above (image_of), and
+                // cut by its reach it changed size with the sprite's scale as the last one did.
+                if ((axis == 1) && (own > tile_last[1]) && (texels[1] - 1 <= deepest)) {
+                    continue;
                 }
                 if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
                     (last[axis] < tile_first[axis]) || (((w1 >> shift[axis]) & 3) != 0)) {
