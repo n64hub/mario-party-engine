@@ -27,9 +27,9 @@
 //   party is the game's own (what it would save of a party, packed its way), a whole number of words and at most 64 KB;
 //   it travels with the host's save and is in nobody's save file, so a party its players chose not to save stays
 //   unsaved. turn_saved is called on every copy, and does nothing outside a match; with size 0 once the game is back in
-//   its menus, with no party to go on with: the match would start again from its beginning, on the save as it is. go_on fills party in and gives 1,
-//   the same on every copy from the match's start to its end, so the patch acts on it once, at its boot; it is 0, and
-//   party as it was, when the match starts again from its beginning.
+//   its menus, with no party to go on with: the match would start again from its beginning, on the save as it is.
+//   go_on fills party in and gives 1, the same on every copy from the match's start to its end, so the patch acts on it
+//   once, at its boot; it is 0, and party as it was, when the match starts again from its beginning.
 //
 // and, once its hooks are filled, it calls register_game(): the game then has online play (menu.h), whose room hands
 // the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the
