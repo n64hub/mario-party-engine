@@ -11,7 +11,7 @@
 //
 // Build (a C++17 compiler, from the engine's root):
 //   c++ -std=c++17 -O1 -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp src/netplay/punch.cpp
-//       tools/netplay/punch_cli.cpp -o punch_cli          (on one line; Windows: add -lws2_32 with MinGW)
+//       tools/netplay/punch_cli.cpp -o punch_cli -pthread (on one line; Windows: add -lws2_32 with MinGW)
 
 #include "punch.h"
 #include "stun.h"
@@ -35,6 +35,94 @@ static int failures = 0;
             failures++;                                                                                                \
         }                                                                                                              \
     } while (0)
+
+static Addr addr(const char* text) {
+    Addr a;
+    CHECK(parse_addr(text, a));
+    return a;
+}
+
+static Candidates side(uint64_t nonce, std::vector<Addr> addrs) {
+    Candidates c;
+    c.nonce = nonce;
+    c.nat = NatKind::Cone;
+    c.addrs = std::move(addrs);
+    return c;
+}
+
+// Where a peer's probe may come from. The nonces are right each time: every holder of the room code has them.
+static void selftest_from() {
+    const uint64_t kMine = 1, kTheirs = 2;
+    uint8_t ask[22] = {'M', 'P', 'H', 'P', 2, 0, 0, 0, 0, 0, 0, 0, 0, kTheirs, 0, 0, 0, 0, 0, 0, 0, kMine};
+    UdpSocket none;  // not open: the answers go nowhere
+    auto takes = [&](std::vector<Addr> mine, std::vector<Addr> theirs, const char* from) {
+        Punch p(side(kMine, std::move(mine)), side(kTheirs, std::move(theirs)), {});
+        return p.take(none, ask, sizeof ask, addr(from));
+    };
+    const Addr ours = addr("203.0.113.10:4000"), same = addr("203.0.113.10:5000"), other = addr("203.0.113.20:5000");
+    const Addr six = addr("[2001:db8::7]:5000");
+    CHECK(takes({ours}, {other, six}, "203.0.113.20:5000"));
+    CHECK(takes({ours}, {other, six}, "203.0.113.20:9999"));       // its router gave the probe another port
+    CHECK(takes({ours}, {other, six}, "[2001:db8::7]:5000"));
+    CHECK(!takes({ours}, {other, six}, "[2001:db8::8]:5000"));     // another holder of the code
+    CHECK(!takes({ours}, {other, six}, "203.0.113.30:5000"));
+    CHECK(!takes({ours}, {other}, "100.64.1.2:5000"));             // two public addresses: no provider's NAT in common
+    // One: two homes behind one provider's NAT, unless this PC has 100.64 on another network card (a VPN), which
+    // test_punch.sh checks too.
+    const bool vpn = local_ip_toward(addr("100.64.1.2:5000")) != local_ip_toward(addr("8.8.8.8:53"));
+    CHECK(takes({ours}, {same}, "100.64.1.2:5000") == !vpn);
+    if (vpn) printf("selftest: 100.64 is a VPN's here, refused\n");
+    CHECK(!takes({ours}, {same}, "10.0.0.9:5000"));                // but only from the provider's range
+    CHECK(!takes({ours}, {same}, "100.128.0.1:5000"));
+    CHECK(!takes({addr("10.0.0.2:1")}, {addr("10.0.0.2:2")}, "100.64.1.2:5000"));  // a LAN address says nothing
+    CHECK(takes({ours}, {other, addr("100.64.1.2:5000")}, "100.64.1.2:7000"));     // named in the line (UPnP told it)
+    ask[13]++;
+    CHECK(!takes({ours}, {other}, "203.0.113.20:5000"));           // someone else's nonce
+}
+
+// Two sides on this machine, each with dead addresses beside a live one: both end on the same live way.
+static void selftest_ways() {
+    UdpSocket s[2], dead;
+    CHECK(s[0].open(0) && s[1].open(0) && dead.open(0));
+    Addr one = addr("[::1]:1");
+    one.port = 0;
+    const bool six = s[0].open6(one) && s[1].open6(one);
+    const Addr nobody{0x7f000001, dead.local_addr().port};
+    auto four = [&](int i) { return Addr{0x7f000001, s[i].local_addr().port}; };
+    for (int way = 0; way < 2; way++) {
+        if (way == 1 && !six) {
+            printf("selftest: this machine has no ::1, so no punch over it\n");
+            break;
+        }
+        Candidates c[2];
+        PunchResult r[2];
+        PunchOptions opt;
+        opt.timeout_ms = 3000;
+        for (int i = 0; i < 2; i++) c[i] = side(100 + i, {nobody, way ? s[i].local_addr6() : four(i)});
+        std::thread t([&] { r[1] = punch(s[1], c[1], c[0], opt); });
+        r[0] = punch(s[0], c[0], c[1], opt);
+        // the second to be done may need an answer from the first, as from the room it goes on to
+        std::thread late([&] {
+            for (int64_t end = now_ms() + 300; now_ms() < end;) {
+                uint8_t buf[64];
+                Addr from;
+                int n = s[0].recv_from(buf, sizeof buf, from, 20);
+                if (n > 0) punch_answer_late(s[0], buf, (size_t)n, from, c[0], c[1]);
+            }
+        });
+        t.join();
+        late.join();
+        for (int i = 0; i < 2; i++) {
+            CHECK(r[i].ok);
+            CHECK(r[i].peer == c[1 - i].addrs[1]);
+        }
+    }
+    // nobody there: the sentence names what was tried
+    PunchOptions quick;
+    quick.timeout_ms = 200;
+    PunchResult no = punch(s[0], side(1, {four(0), addr("[2001:db8::1]:1")}), side(2, {nobody}), quick);
+    CHECK(!no.ok && no.why.find("Tried: the home network; the other player's PC has no IPv6.") != std::string::npos);
+}
 
 static int selftest() {
     // RFC 5769 §2.2, the sample IPv4 response: XOR-MAPPED-ADDRESS 192.0.2.1:32853. Its MESSAGE-INTEGRITY and
@@ -83,17 +171,31 @@ static int selftest() {
     CHECK(!parse_addr("203.0.113.7:65536", a));
     CHECK(!parse_addr("1.2.3.4.5:6", a));
     CHECK(!parse_addr("1.2.3.4:5 ", a));
+    CHECK(parse_addr("[2001:db8::7]:3478", a) && a.is6() && a.port == 3478 && to_string(a) == "[2001:db8::7]:3478");
+    CHECK(!parse_addr("[2001:db8::7]", a) && !parse_addr("2001:db8::7:3478", a) && !parse_addr("[1.2.3.4]:5", a));
+    CHECK(!parse_addr("[::ffff:1.2.3.4]:5", a));  // an IPv4 address in IPv6's clothes
 
     Candidates c;
     c.nonce = 0x0123456789abcdefULL;
     c.nat = NatKind::Cone;
     c.addrs = {Addr{0xcb00710a, 40000}, Addr{0x0a000002, 5000}};
     std::string line = encode(c);
-    CHECK(line == "mpp1 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000");
+    CHECK(line == "mpp2 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000");
     Candidates back;
+    c.addrs.push_back(addr("[2001:db8::7]:5000"));
+    line = encode(c);
+    CHECK(line == "mpp2 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000 [2001:db8::7]:5000");
     CHECK(decode(line, back) && back.nonce == c.nonce && back.nat == c.nat && back.addrs == c.addrs);
+    CHECK(back.version == 2);
+    // version 1, a game from before IPv6: read, and written without the IPv6 address
+    CHECK(decode("mpp1 0123456789abcdef cone 1.2.3.4:5", back) && back.version == 1);
+    c.version = 1;
+    CHECK(encode(c) == "mpp1 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000");
+    CHECK(!decode("mpp1 0123456789abcdef cone [2001:db8::7]:5", back));
+    CHECK(!decode("mpp3 0123456789abcdef cone 1.2.3.4:5", back));           // a newer version
+    CHECK(line_version("mpp1 x") == 1 && line_version("mpp3 x") == 3 && line_version("mpp12 ") == 12);
+    CHECK(line_version("") == 0 && line_version("mpp") == 0 && line_version("mpp2") == 0 && line_version("mpq2 x") == 0);
     CHECK(!decode("mpp1 0123456789abcdef cone", back));                     // no address
-    CHECK(!decode("mpp2 0123456789abcdef cone 1.2.3.4:5", back));           // another version
     CHECK(!decode("mpp1 0123456789ABCDEF cone 1.2.3.4:5", back));           // upper case is not what encode writes
     CHECK(!decode("mpp1 0123456789abcdef open 1.2.3.4:5", back));           // no such kind
     CHECK(!decode("mpp1 0123456789abcdef cone 1.2.3.4:5 x", back));         // junk
@@ -103,6 +205,9 @@ static int selftest() {
 
     uint8_t probe[22] = {'M', 'P', 'H', 'P', 1};
     CHECK(punch_is_probe(probe, 22) && !punch_is_probe(probe, 21) && !stun_looks_like(probe, 22));
+
+    selftest_from();
+    selftest_ways();
 
     printf("selftest: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

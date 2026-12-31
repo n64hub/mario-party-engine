@@ -8,6 +8,8 @@ servers, stun_server.py), then play a match in step. Checks:
                the clear, X-Firebase: no
     typo       a code with a typo is refused at once, saying so
     no-room    a good code nobody hosts: the guest gives up saying no room has that code
+    versions   a guest whose host's game is older or newer is told which of the two must update, at once; a host
+               posts an older guest a line that guest can read, with no IPv6 address in it
     relaunch   a host and a guest by code each hand the room's match to a new copy of the program (relaunch.h, as a
                game whose room is in its own menus starts again into the match), which play it on the same ports
 
@@ -200,7 +202,7 @@ def test_sealed(log_path, code):
     check(len(topics) == 1, f"all on one topic: {sorted(topics)}")
     plain = code.replace("-", "").lower()
     check(all(plain not in t.lower() and t.startswith("mpnet-") for t in topics), "the topic is not the code")
-    leaked = [p["body"] for p in posts if "mpp1" in p["body"] or "127.0.0.1" in p["body"] or " " in p["body"]]
+    leaked = [p["body"] for p in posts if "mpp" in p["body"] or "127.0.0.1" in p["body"] or " " in p["body"]]
     check(not leaked, f"no note in the clear ({len(leaked)} were)")
     check(all(p["headers"].get("X-Firebase", "").lower() == "no" for p in posts), "every note says X-Firebase: no")
 
@@ -214,6 +216,34 @@ def test_refused(emu, env, code, expect, log_dir, what):
     room = res.get("room", "")
     check(rc != 0 and expect.lower() in room.lower(), f"refused, saying \"{room}\" ({took:.1f} s)")
     return took
+
+
+def note(emu, env, code, text, log_dir, name, answer=None):
+    """Puts a note in the room's mailbox as another copy of the game would; the answer to it, when one is wanted."""
+    p = Proc(name, [emu, "--note", code, text] + (["--answer", answer] if answer else []), env, log_dir)
+    rc, res = p.result(20)
+    return res.get("note", "") if rc == 0 else None
+
+
+def test_versions(emu, env, log_dir):
+    for version, says in ((1, "older version than yours"), (3, "newer version than yours")):
+        code = code_of(os.urandom(7))
+        line = f"h mpp{version} 0123456789abcdef cone 127.0.0.1:9"
+        check(note(emu, env, code, line, log_dir, f"note{version}") is not None, f"a host's version {version} line")
+        took = test_refused(emu, env, code, says, log_dir, f"version-{version}-host")
+        check(took < 7, "at once")  # not after the 8 s a host's line may take here
+    print("version-1-guest: a room gets an older guest's line", flush=True)
+    host = Proc("version-host", [emu, "--host-code", "--room-seconds", "12", "--frames", "10"],
+                {**env, "MPNET_IPV6": "::1"}, log_dir)
+    try:
+        line = host.wait_line('{"code"', 30)
+        check(line is not None, "the host made a room code")
+        if line:
+            got = note(emu, env, json.loads(line)["code"], "g mpp1 00000000000000aa cone 127.0.0.1:9", log_dir,
+                       "note-guest", answer="h mpp1 ")
+            check(bool(got) and "127.0.0.1:" in got and "[" not in got, f"it is answered with one it can read: {got}")
+    finally:
+        host.stop()
 
 
 def main():
@@ -248,6 +278,7 @@ def main():
                 stun.append(f"127.0.0.1:{port}")
             env["MPNET_MAILBOX"] = line.split()[-1]
             env["MPNET_STUN"] = ",".join(stun)
+            env["MPNET_UPNP"] = "0"  # no asking this network's router
             code = test_match(emu, env, frames, log_dir, 2, 60)
             if code:
                 test_sealed(post_log, code)
@@ -258,6 +289,7 @@ def main():
                 # A good code nobody hosts.
                 took = test_refused(emu, env, code_of(os.urandom(7)), "no room", log_dir, "no-room")
                 check(took < 30, "the guest gave up within the wait for the host's line")
+            test_versions(emu, env, log_dir)
             test_relaunch(emu, env, frames, log_dir)
     finally:
         for s in servers:
