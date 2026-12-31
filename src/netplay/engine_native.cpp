@@ -395,6 +395,9 @@ netplay::Game make_game() {
         }
         return out;
     };
+    g.use_registers = [](const std::vector<netplay::Game::Outside::Process>& processes) {
+        for (const auto& p : processes) mp_prc_place_set_registers(p.key, p.registers);
+    };
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {
         mp_netplay_menu::hold(waiting);

@@ -759,6 +759,7 @@ struct Player {
     uint32_t save_at = 100;
     double loss = 0;
     std::function<Game::Outside(uint32_t)> outside;  // the state it says it has outside its memory, by frame
+    std::vector<Game::Outside::Process> registers;   // what a repair brought of it
     // results
     uint32_t repaired = 0;         // the repairs that took, in its last match
     int matches = 0;               // it was connected in
@@ -792,6 +793,7 @@ struct Player {
             g.quitting = [&quits] { return quits.load(); };
             std::unique_ptr<Session> held;
             if (outside) g.outside = [this, &held] { return outside(held->frame_number()); };
+            g.use_registers = [this](const std::vector<Game::Outside::Process>& p) { registers = p; };
             held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
             Session& s = *held;
             UdpSocket sock = std::move(kept);
@@ -1059,10 +1061,11 @@ void test_back_diff() {
 // out. The calls' numbers are each copy's own.
 using Numbers = std::function<uint32_t(uint32_t frame)>;
 
-std::function<Game::Outside(uint32_t)> sleeper(uint64_t build, uint64_t exact, Numbers calls, uint64_t registers = 5) {
+std::function<Game::Outside(uint32_t)> sleeper(uint64_t build, uint64_t exact, Numbers calls, uint32_t register_s0 = 5) {
     return [=](uint32_t frame) {
         return Game::Outside{
-            build, exact + frame, {{0x80100000, 0x80001000, 0x80200000, calls(frame), registers + frame}}};
+            build, build ? exact + frame : 0,
+            {{0x80100000, 0x80001000, 0x80200000, calls(frame), {register_s0 + frame}}}};
     };
 }
 
@@ -1088,13 +1091,15 @@ void test_place() {
         {"two builds, two numbers in the guest", sleeper(7, 1, round), sleeper(8, 4, split), 150, true, true},
         {"two builds, two numbers in the host", sleeper(7, 1, split), sleeper(8, 4, round), 150, true, true},
         {"two builds, one behind", sleeper(7, 1, round), sleeper(8, 1, late), 150, false, true},
-        {"two builds, other registers", sleeper(7, 1, round), sleeper(8, 1, round, 1005), 150, false, true},
+        {"one build, other registers", sleeper(7, 1, round), sleeper(7, 1, round, 1005), 150, true, true},
+        {"two builds, other registers", sleeper(7, 1, round), sleeper(8, 1, round, 1005), 150, true, true},
         {"two builds, a new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_too), 150, true, true},
         {"two builds, a new place in one", sleeper(7, 1, round), sleeper(8, 4, fresh), 150, false, true},
         {"two builds, the next new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_second), 150, false, true},
         {"a page, the same place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }), 150, true, true},
         {"a page, a new place", sleeper(7, 1, fresh), sleeper(0, 0, [](uint32_t) { return 0; }), 150, true, true},
-        {"a page, another place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }, 1005), 150, false, true},
+        {"a page, other registers", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }, 1005), 150, false,
+         true},
         {"another place, no turn saved", sleeper(7, 1, round), sleeper(7, 1001, round), 20, false, false},
     };
     std::vector<std::thread> all;
@@ -1117,13 +1122,16 @@ void test_place() {
             }
             room.check(c.name, c.repaired ? 1 : 2, !c.repaired);
             CHECK(room[1].repaired == (c.repaired ? 1u : 0u), "%s: %u repairs", c.name, room[1].repaired);
+            const auto& got = room[1].registers;
+            CHECK(c.repaired ? got.size() == 1 && got[0].registers[0] > 150 && got[0].registers[0] < 250 : got.empty(),
+                  "%s: the host's registers didn't come", c.name);
         });
     }
     for (auto& t : all) t.join();
 
     // what was out of step tells nothing, nor what comes after
     PlaceLog log;
-    auto one = [](uint32_t calls) { return std::vector<PlaceLog::Process>{{1, 2, 3, calls, 0}}; };
+    auto one = [](uint32_t calls) { return std::vector<PlaceLog::Process>{{1, 2, 3, calls, {}}}; };
     for (uint32_t f = 0; f < 40; f++) log.add(f, one(1 + f / 10));
     CHECK(log.last(one(2), 40, {})[0].frame == 19, "last at 2: %u", log.last(one(2), 40, {})[0].frame);
     CHECK(log.last(one(2), 40, {{15, 30}})[0].frame == 14, "in a gap: %u", log.last(one(2), 40, {{15, 30}})[0].frame);

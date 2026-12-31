@@ -124,7 +124,8 @@ constexpr uint32_t RS_TRIES = 3;
 constexpr uint32_t RS_CHECK = 60;        // frames a repair must hold before its tries are given back
 constexpr int64_t RS_GIVE_UP_MS = 20000;
 constexpr uint32_t RS_MAX_AREAS = 100;   // more differ than this (3 MB): restart instead
-// Area hashes in one RSYNC: 8 MB's 256 go in two, a game's memory past them (Game::rdram_size, 16 MB at most) in more.
+// Area hashes in one RSYNC: 8 MB's 256 and the registers' go in three, a bigger game's memory (16 MB
+// at most) in more.
 constexpr uint32_t RS_AREAS_PER_PKT = 128;
 uint32_t rs_parts(uint32_t areas) { return (areas + RS_AREAS_PER_PKT - 1) / RS_AREAS_PER_PKT; }
 constexpr uint32_t RS_PER_PKT = 5;       // pieces in one RSYNC
@@ -2159,7 +2160,7 @@ struct Session::State {
         rs_same_calls = false;
         rs_ndiff = -1;
         rs_their_got = 0;
-        rs_their.assign(game.rdram_size / BUCKET_SIZE, 0);
+        rs_their.assign(rs_areas(), 0);
         say("seat %d: repair %u (try %u of %u) at frame %u", s, rs_seq, p.rs_tries, RS_TRIES, rs_at);
     }
 
@@ -2432,11 +2433,44 @@ struct Session::State {
         return game.waiting(w) && host;
     }
 
-    // ---- repair, host side ----
-    void host_snapshot(const uint8_t* mem) {
+    // ---- repair, both sides ----
+    // What a repair compares and brings over: RDRAM, then one area more with the processes' registers.
+    static constexpr size_t REGISTERS = sizeof(PlaceLog::Process::registers);
+    uint32_t rs_areas() const { return game.rdram_size / BUCKET_SIZE + 1; }
+
+    void rs_take(const uint8_t* mem) {
         rs_mem.assign(mem, mem + game.rdram_size);
         mask.blank(rs_mem.data());
-        uint32_t areas = game.rdram_size / BUCKET_SIZE;
+        rs_mem.resize(size_t(rs_areas()) * BUCKET_SIZE, 0);
+        uint8_t* at = rs_mem.data() + game.rdram_size;
+        for (const PlaceLog::Process& p : outside.processes) {
+            if (at + REGISTERS > rs_mem.data() + rs_mem.size()) {
+                break;
+            }
+            std::memcpy(at, p.registers.data(), REGISTERS);
+            at += REGISTERS;
+        }
+    }
+
+    // The guest, whose processes are the host's: the registers that came.
+    void use_registers() {
+        const uint8_t* at = rs_mem.data() + game.rdram_size;
+        for (PlaceLog::Process& p : outside.processes) {
+            if (at + REGISTERS > rs_mem.data() + rs_mem.size()) {
+                break;
+            }
+            std::memcpy(p.registers.data(), at, REGISTERS);
+            at += REGISTERS;
+        }
+        if (game.use_registers) {
+            game.use_registers(outside.processes);
+        }
+    }
+
+    // ---- repair, host side ----
+    void host_snapshot(const uint8_t* mem) {
+        rs_take(mem);
+        uint32_t areas = rs_areas();
         rs_area.resize(areas);
         for (uint32_t b = 0; b < areas; b++) {
             rs_area[b] = area_hash(rs_mem.data(), b);
@@ -2454,19 +2488,20 @@ struct Session::State {
         w.u8(kind);
     }
 
-    // Which processes there are and their registers: what every copy can tell, a web page too.
-    static uint64_t least(const Game::Outside& o) {
+    // Which processes there are, and where their stacks are.
+    static uint64_t processes_sum(const Game::Outside& o) {
         uint64_t sum = 0;
         for (const PlaceLog::Process& p : o.processes) {
-            const uint32_t words[] = {p.key, p.entry, p.sp, uint32_t(p.registers), uint32_t(p.registers >> 32)};
+            const uint32_t words[] = {p.key, p.entry, p.sp};
             sum = hash_words(reinterpret_cast<const uint8_t*>(words), sizeof words, sum);
         }
         return sum;
     }
 
     void say_outside() {
-        say("outside the memory: build %016llx, exactly %016llx, the registers %016llx",
-            (unsigned long long)outside.build, (unsigned long long)outside.exact, (unsigned long long)least(outside));
+        say("outside the memory: build %016llx, the calls %016llx, %zu processes %016llx",
+            (unsigned long long)outside.build, (unsigned long long)outside.exact, outside.processes.size(),
+            (unsigned long long)processes_sum(outside));
     }
 
     // The host: this repair can't mend the guest's game.
@@ -2527,19 +2562,19 @@ struct Session::State {
         if (r.bad || s != rs_seat || seq != rs_seq || !rs_have) {
             return;  // (the guest asks again)
         }
-        uint32_t areas = game.rdram_size / BUCKET_SIZE;
+        uint32_t areas = rs_areas();
         if (kind == RS_AREAS) {
             uint32_t part = r.u8();
             uint32_t from = part * RS_AREAS_PER_PKT;
             for (uint32_t i = 0; i < RS_AREAS_PER_PKT && from + i < areas; i++) {
                 rs_their[from + i] = r.u64();
             }
-            const uint64_t build = r.u64(), exact = r.u64(), registers = r.u64();
+            const uint64_t build = r.u64(), exact = r.u64(), processes = r.u64();
             if (r.bad || part >= rs_parts(areas)) {
                 return;
             }
-            if (registers != least(rs_outside)) {
-                another_place(s, "registers");
+            if (processes != processes_sum(rs_outside)) {
+                another_place(s, "other processes, or other stacks");
                 return;
             }
             const bool one_build = build == rs_outside.build;
@@ -2547,9 +2582,7 @@ struct Session::State {
                 another_place(s, "calls");
                 return;
             }
-            if (!build || !rs_outside.build || one_build) {
-                rs_same_calls = true;  // or as good as is known
-            }
+            rs_same_calls = rs_same_calls || (build && one_build);
             rs_their_got |= 1u << part;
             if (rs_their_got == (1u << rs_parts(areas)) - 1 && rs_ndiff < 0) {
                 rs_diff.clear();
@@ -2563,7 +2596,15 @@ struct Session::State {
                 for (size_t i = 0; i < rs_diff.size() && i < 12; i++) {
                     char one[32];
                     std::snprintf(one, sizeof one, " 0x%08X", 0x80000000u + rs_diff[i] * BUCKET_SIZE);
-                    where += one;
+                    where += rs_diff[i] + 1 == areas ? " registers" : one;
+                }
+                // A web page's calls aren't known: other registers are all that may tell of another place.
+                if (!build || !rs_outside.build) {
+                    if (!rs_diff.empty() && rs_diff.back() + 1 == areas) {
+                        another_place(s, "registers, and a web page can't tell its calls");
+                        return;
+                    }
+                    rs_same_calls = true;
                 }
                 say("repair %u: %d areas of 32 KB differ:%s%s", rs_seq, rs_ndiff, where.c_str(),
                     rs_diff.size() > 12 ? " ..." : "");
@@ -2611,7 +2652,7 @@ struct Session::State {
             std::vector<uint32_t> ids;
             for (uint8_t i = 0; i < n && !r.bad; i++) {
                 uint32_t id = r.u32();
-                if (id < game.rdram_size / PIECE_SIZE) {
+                if (id < rs_mem.size() / PIECE_SIZE) {
                     ids.push_back(id);
                 }
             }
@@ -2670,7 +2711,7 @@ struct Session::State {
             for (uint16_t i = 0; i < n && !r.bad; i++) {
                 uint32_t b = r.u32();
                 uint64_t h = r.u64();
-                if (b < game.rdram_size / BUCKET_SIZE) {
+                if (b < rs_areas()) {
                     g_diff.push_back(b);
                     g_diff_hash.push_back(h);
                 }
@@ -2682,8 +2723,8 @@ struct Session::State {
             }
             g_diff_known = true;
             g_pfp_got.assign(g_diff.size(), false);
-            g_need.assign(game.rdram_size / PIECE_SIZE, 0);
-            g_got.assign(game.rdram_size / PIECE_SIZE, 0);
+            g_need.assign(rs_mem.size() / PIECE_SIZE, 0);
+            g_got.assign(rs_mem.size() / PIECE_SIZE, 0);
             g_need_n = g_got_n = 0;
         } else if (kind == RS_PFP && g_diff_known) {
             uint32_t b = r.u32();
@@ -2718,7 +2759,9 @@ struct Session::State {
                 g_got_n++;
                 g_rs_bytes += PIECE_SIZE;
                 uint32_t lo = id * PIECE_SIZE;
-                mask.write_outside(rdram, lo, q, PIECE_SIZE);  // never into this copy's noise
+                if (lo < game.rdram_size) {
+                    mask.write_outside(rdram, lo, q, PIECE_SIZE);  // never into this copy's noise
+                }
                 std::memcpy(rs_mem.data() + lo, q, PIECE_SIZE);
             }
         }
@@ -2726,9 +2769,8 @@ struct Session::State {
 
     // Stopped at the repair's frame: asks, takes the pieces, checks.
     void guest_repair() {
-        rs_mem.assign(rdram, rdram + game.rdram_size);
-        mask.blank(rs_mem.data());
-        uint32_t areas = game.rdram_size / BUCKET_SIZE;
+        rs_take(rdram);
+        uint32_t areas = rs_areas();
         std::vector<uint64_t> own(areas);
         for (uint32_t b = 0; b < areas; b++) {
             own[b] = area_hash(rs_mem.data(), b);
@@ -2759,6 +2801,9 @@ struct Session::State {
                 }
                 say("repair %u: %zu areas, %u pieces (%u bytes) taken: %s", g_rs_seq, g_diff.size(), g_got_n,
                     g_rs_bytes, ok ? "they match the host's now" : "they STILL differ");
+                if (ok) {
+                    use_registers();
+                }
                 break;
             }
             if (now - last >= 30) {
@@ -2784,7 +2829,7 @@ struct Session::State {
                         }
                         w.u64(outside.build);
                         w.u64(outside.exact);
-                        w.u64(least(outside));
+                        w.u64(processes_sum(outside));
                         send(0, w);
                     }
                 } else if (!all_pfp) {
@@ -2800,7 +2845,7 @@ struct Session::State {
                     }
                 } else {
                     uint32_t piece = 0, packets = 0;
-                    uint32_t total = game.rdram_size / PIECE_SIZE;
+                    uint32_t total = uint32_t(rs_mem.size() / PIECE_SIZE);
                     while (packets < RS_ASKS_AT_ONCE && piece < total) {
                         Writer w;
                         rsync_head(w, RS_ASK_PCS, g_rs_seq);
@@ -3076,7 +3121,9 @@ struct Session::State {
             std::fprintf(stderr, "[place] frame %u\n", t);
             for (const PlaceLog::Process& p : outside.processes) {
                 std::fprintf(stderr, "[place] %08X entry %08X sp %08X calls %u registers %016llx\n", p.key, p.entry, p.sp,
-                             p.calls, (unsigned long long)p.registers);
+                             p.calls,
+                             (unsigned long long)hash_words(reinterpret_cast<const uint8_t*>(p.registers.data()),
+                                                            REGISTERS, 0));
             }
         }
         if (t == cfg.dump_at) {
