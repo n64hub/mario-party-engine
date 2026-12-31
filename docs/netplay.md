@@ -707,6 +707,11 @@ threads and puts its memory back, then the engine ends every process's thread (`
 save file again and forgets the last match, and the boot's first flush plays the new one. `MPNET_RESTART_AT=<n>[x<k>]`
 tests it alone: the game starts over n flushes after its boot, k times.
 
+The program's own variables stay, so a game whose C++ keeps anything the game reads sets it to its start at the boot's
+first flush; a patch's static in the game's memory, loaded again at the boot, says it is the first. Mario Party 1's count
+of song commands went on instead: two players whose title screens had played a different number of songs began a match
+with different counts, and it stayed black (its `mp1_facts_boot`).
+
 **In a new copy of the program**, where the runtime can't (`src/netplay/relaunch.h`), or kept no boot. Then it:
 
 - if this copy hosts, answers the room's packets for 1 s more, so that a guest whose last ROOM got lost still hears
