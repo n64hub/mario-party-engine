@@ -5624,6 +5624,14 @@ namespace {
                 (cut || !starts_left(r))) {
                 right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
+            // Nor does one that starts on the screen's left edge start inside the window: zoomed to 1.78 it started at
+            // -53.25, a quarter pixel's rounding inside a 16:9 window's -53.33, and the window's first column (three at
+            // 4K) was left with an older picture, Thwomp Pull's a white and green line down its sky's left side. It
+            // starts on the whole pixel before, which the window cuts, or the black covers, drawn over it from the
+            // next.
+            if (!copy && (pattern <= 0) && (ulx == 0) && (cut || !starts_left(r))) {
+                left &= ~3;
+            }
             int32_t bottom = zoomed(lry + past, centre_y, zoom) - past;
             int32_t new_dsdx = (int32_t)std::lround(dsdx / zoom);
             int32_t new_dtdy = (int32_t)std::lround(dtdy / zoom);
