@@ -338,6 +338,7 @@
 // units before the wall and 11 behind the window's stone frame: in the frame between the sky was 63 units nearer than
 // the room, over the stone frame, as the camera came back from one end, and behind the wall, bricks in the window, as it
 // came back from the other (n64hub/mario-party-trinity-recomp#995). A player who blinks goes as none of those that don't.
+// The parts at the place of one that seemed to blink back are told the same way, whether or not they moved a tenth.
 //
 // Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
 // as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
@@ -3919,7 +3920,7 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // about that part, jumped as that part did (the header says why).
     for (size_t i = 0; keep && paired && here.stepped && (i < others); i++) {
         const Placed& by = placed[i];
-        if (!by.course && by.keep && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
+        if (!by.course && by.keep && !by.back && by.stepped && ((by.id >> COPY_SHIFT) == (id >> COPY_SHIFT)) &&
             ((by.jumped != here.jumped) || (by.hopped != here.hopped)) && carried(by, here)) {
             here.jumped = by.jumped;
             here.jumped_before = by.jumped_before;
@@ -4009,6 +4010,23 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // tagged before this one rewritten where that changed.
     here.doubt = seemed_blink && keep && paired;
     here.back = blinked && keep && paired;
+    here.spreads = here.spreads || (here.back && (now.sign != 0) && !came_back);
+    // A part at the place of one that seemed to blink back is drawn as it is, whichever of the two is drawn first, as
+    // those at the place of a part drawn at its own matrix are: a player who blinks isn't drawn in two places.
+    for (size_t i = 0; keep && paired && (i < others); i++) {
+        Placed& other = placed[i];
+        if (!other.keep || (camera_of(other.id) != camera) || (other.back == here.back) ||
+            !(here.back ? here : other).spreads || !same_place(other.origin, here.origin, held_place)) {
+            continue;
+        }
+        Placed& held = here.back ? other : here;
+        held.back = true;
+        held.spreads = true;
+        held.carried = false;
+        if (&held == &other) {
+            regroup(rdram, other, drawn_kept(other, camera), turning_camera[camera]);
+        }
+    }
     // A part that seemed to blink back as a part that didn't went, whichever of the two is drawn first, was carried by
     // their camera, and is drawn partway where it flew (the header says why). It has no say in whether it did.
     for (size_t i = 0; keep && paired && (i < others); i++) {
