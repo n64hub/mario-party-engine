@@ -16,7 +16,8 @@ state.txt says where it is: window, room, match, done, or "failed: <why>". The r
 own memory, the text the menu shows. The room code and the logs' addresses are for the two machines only: never post them.
 
 On Windows it posts keys to the window of the program it started and draws only that window (PrintWindow). On Linux it
-plays the Windows program under Wine in an X display ($DISPLAY), with xdotool and ImageMagick's import.
+plays the Linux program, or, when --exe is a Windows one (.exe), that one under Wine, in an X display ($DISPLAY), with
+xdotool and ImageMagick's import.
 """
 import argparse
 import ctypes
@@ -254,6 +255,25 @@ class WineGame:
         subprocess.run(['wineserver', '-k'], env=self.env, stdin=subprocess.DEVNULL)
 
 
+class LinuxGame(WineGame):
+    """The Linux program itself, in the same X display."""
+    def __init__(self, cmd, cwd, env, log):
+        self.env, self.hwnd = env, None
+        self.x('xdotool', 'mousemove', '7600', '2100')
+        self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+
+    def pids(self):
+        return [self.proc.pid] if self.alive() else []
+
+    def close(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(20)
+        except subprocess.TimeoutExpired:
+            print('the game did not close in 20 s: stopped it', flush=True)
+            self.proc.kill()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('role', choices=('host', 'join'))
@@ -302,7 +322,7 @@ def main():
     if o.pads:
         env['MPNET_PADS'] = o.pads
     env.update(e.split('=', 1) for e in o.env)
-    game = (WindowsGame if WINDOWS else WineGame)([os.path.join(copy, o.exe), '--boot', '--window', o.window], copy, env, open(f('game.log'), 'w'))
+    game = (WindowsGame if WINDOWS else WineGame if o.exe.endswith('.exe') else LinuxGame)([os.path.join(copy, o.exe), '--boot', '--window', o.window], copy, env, open(f('game.log'), 'w'))
     shots = [0]
 
     def shot(name):

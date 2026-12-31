@@ -41,6 +41,7 @@ endif()
 file(TIMESTAMP "${DIR}/linux/out/game_code.cpp" before "%s")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1.1)
 file(WRITE "${DIR}/linux/src/picture.png" "another picture")
+file(APPEND "${DIR}/linux/CMakeLists.txt" "set(DXC wine)")
 file(WRITE "${DIR}/linux/lib/rt64/src/contrib/im3d.cpp" "// changed")
 code_of("${DIR}/linux" again)
 file(TIMESTAMP "${DIR}/linux/out/game_code.cpp" after "%s")
@@ -49,7 +50,7 @@ if (NOT again STREQUAL linux OR NOT before STREQUAL after)
 endif()
 
 set(seen ${linux})
-foreach(change src/main/main.cpp src/main/more.cpp us.toml CMakeLists.txt patches/hud.c patches/Makefile patches/patches.bin
+foreach(change src/main/main.cpp src/main/more.cpp us.toml patches/hud.c patches/Makefile patches/patches.bin
         RecompiledFuncs/funcs_0.c lib/N64ModernRuntime/librecomp/src/pi.cpp lib/rt64/src/hle/rt64_state.cpp)
     file(APPEND "${DIR}/linux/${change}" "// changed")
     code_of("${DIR}/linux" code)

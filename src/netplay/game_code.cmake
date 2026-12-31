@@ -7,8 +7,10 @@
 # It covers the text of the sources a play depends on: the game's own (with the code recompiled from its ROM and the
 # patches), the engine's, the runtime's, the menus' and the renderer's, as they stand in the checkout, the patches on them
 # included. Libraries of others inside those (RT64's contrib/, thirdparty/) are left out. A line's end counts the same
-# either way (LF, or CRLF as Git checks out on Windows). BUILT is what the build made that must be the same byte for byte
-# (patches.bin), MORE what else a program is made from (Mario Party Trinity's own sources, and its guests' codes).
+# either way (LF, or CRLF as Git checks out on Windows). The game's CMakeLists.txt is left out too: it says how to build for a
+# system, and a cross-build may write its own tools into it, as the Windows release's does. BUILT is what the build made that
+# must be the same byte for byte (patches.bin), MORE what else a program is made from (Mario Party Trinity's own sources, and
+# its guests' codes).
 #
 # OUT gets game_code.txt, the code, and game_code.cpp, which holds it in the program after the word MP_GAME_CODE, where
 # tools/netplay/same_game_code.sh finds it. A file that would come out the same is left alone, so nothing builds again.
@@ -48,7 +50,7 @@ endforeach()
 foreach(folder src include patches syms RecompiledFuncs)
     add_folder(game/${folder} "${GAME}/${folder}")
 endforeach()
-file(GLOB files RELATIVE "${GAME}" "${GAME}/*.toml" "${GAME}/CMakeLists.txt")
+file(GLOB files RELATIVE "${GAME}" "${GAME}/*.toml")
 list(SORT files COMPARE STRING CASE SENSITIVE)
 foreach(file IN LISTS files)
     add_text("game/${file}" "${GAME}/${file}")

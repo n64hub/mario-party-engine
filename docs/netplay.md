@@ -91,10 +91,10 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 - **Settings come from the page's address**: each `MPNET_` parameter of the URL is set in the environment before the
   game starts, so `?MPNET_ONLINE=1` shows Online, and `MPNET_MAILBOX` and `MPNET_STUN` work as above (`MPNET_STUN=off`:
   no STUN server, for pages on one machine).
-- **The game check knows the program by its build id**: a page has no program file to hash, so the game links with
+- **The game check adds a page's build id** to the game's code (The game check at connect, below): the game links with
   `-Wl,--build-id`, which stamps the wasm with a hash of its code and data, and the check reads that
-  (`page_build_id`, `webrtc.h`). A page linked without it is known by its version only. Desktop and browser builds
-  never share a room (their programs differ), so a page plays pages of the same build.
+  (`page_build_id`, `webrtc.h`). So desktop and browser builds never share a room, and a page plays pages of the same
+  build.
 
 ### What the network can and can't do
 
@@ -295,10 +295,21 @@ zeroing and the test tools are his; the credit lines in each file say which part
 
 ### The game check at connect
 
-Each copy describes itself as a list of items (`game_set.h`): the program (its version and the SHA-256 of the
-executable), the ROM's SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), and the
-play options. A guest whose program, ROM or mods differ from the host's is refused, and both sides are told what
+Each copy describes itself as a list of items (`game_set.h`): the program (its version and its game code), the ROM's
+SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), and the play options. A guest whose program, ROM or mods differ from the host's is refused, and both sides are told what
 differs, one line each ("Player 2 has a different ROM from the host's", "Player 2 lacks the mod ...").
+
+The game code is one SHA-256 over what the program was built from: the sources a play depends on (the game's, with its
+recompiled code and its patches; the engine's, the runtime's, the menus' and the renderer's) and the built
+`patches.bin`. Every build makes it (`src/netplay/game_code.cmake`), so the Windows and the Linux build of one version
+have the same one and play together, and a build with a changed source has another and is refused. Two things follow:
+
+- `patches.bin` must come out the same byte for byte on every system, so a game's patches are built with the same clang
+  in all its builds.
+- What a CMakeLists.txt alone changes, a compile definition say, isn't in the code.
+
+`tools/netplay/same_game_code.sh` reads the codes of a release's archives and fails when they differ; a build's
+`game_code_files.txt` has a line for each source, to see which one it is.
 
 Play options (`Hooks::options`) are never a reason to refuse: the host's apply for the match. They are Mario Party 3's
 skips, and every setting that changes what a game computes (Board Movement, Map Scrolling, Character Models, Message
