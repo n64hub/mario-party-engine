@@ -44,7 +44,7 @@ seatN, the first's seatNfirst.
 --crash SEAT:FRAME: that copy ends as a crash would at that frame of the match (MPNET_CLOSE_AT), and starts again
 --back SECS (3) later with nothing but MPNET_RETURN=1, so it must find its own way back into the match
 (docs/netplay.md, A player's return). The match that starts again is a recording of its own on every copy
-(inputs.rec.1), and the report compares those as well.
+(inputs.rec.<n>), and the report compares those as well.
 --mods a,b: exactly these mods on in every copy (mods.json), for the run. --seat-mods SEAT:+a,-b /
 --seat-option SEAT:key=value / --seat-config SEAT:modid (game-set tests, each may be given more than once): that
 copy gets mod a turned on and b off, a general.json option changed, or a made-up mod_config/modid.json (as if that
@@ -589,21 +589,28 @@ def main():
         if any('stopped answering' in x for x in logs[s]):
             say('WARNING (seat %d): a copy stopped answering; the comparison after that is incomplete' % s)
     if crashes:  # the match before the crash is compared too, below: the crashed copy's from its first game
-        again = []
-        for s in range(seats):
-            try:
-                again.append(np_record.load(os.path.join(out, 'seat%d' % s, 'inputs.rec.1')))
-            except (OSError, ValueError):
-                again.append(None)
-        say('the match after the return: frames recorded per copy: %s' % [np_record.frames(r) if r else 0
-                                                                          for r in again])
-        if len(crashed) != len(crashes) or not all(again):
-            say('FAIL: the match did not start again on every copy')
-        else:
-            same, lines = np_record.compare(again)
-            say('the match after the return: %s' % ('identical' if same else 'DIFFERENT'))
-            for line in lines:
-                say('   ', line)
+        # each start of the match is a recording of its own, "inputs.rec.<generation>": the same names on every copy
+        named = [{p.rsplit('.', 1)[1] for p in glob.glob(os.path.join(out, 'seat%d' % s, 'inputs.rec.*'))
+                  if p.rsplit('.', 1)[1].isdigit()} for s in range(seats)]
+        starts = sorted(set.union(*named), key=int)
+        if len(crashed) != len(crashes) or not starts or any(n != named[0] for n in named):
+            say('FAIL: the match did not start again on every copy (recordings: %s)' % [sorted(n) for n in named])
+        for start in starts:
+            again = []
+            for s in range(seats):
+                try:
+                    again.append(np_record.load(os.path.join(out, 'seat%d' % s, 'inputs.rec.' + start)))
+                except (OSError, ValueError):
+                    again.append(None)
+            counts = [np_record.frames(r) if r else 0 for r in again]
+            say('the match after the return (%s): frames recorded per copy: %s' % (start, counts))
+            if all(counts):
+                same, lines = np_record.compare(again)
+                say('the match after the return: %s' % ('identical' if same else 'DIFFERENT'))
+                for line in lines:
+                    say('   ', line)
+            else:
+                say('FAIL: a copy recorded nothing after the return')
     recs = []
     for s in range(seats):
         p = os.path.join(out, 'seat%d%s' % (s, 'first' if s in crashes and s in second else ''), 'inputs.rec')
