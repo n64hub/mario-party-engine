@@ -65,6 +65,13 @@ struct Inputs {
 };
 constexpr int INPUT_WORDS = 1 + PORTS * READS + PORTS + 1;
 
+// A match held up by a player who is gone, for the box over the game (Game::waiting).
+struct Waiting {
+    uint32_t who = 0;     // the players it waits for, a bit by seat
+    uint32_t seconds = 0; // left before the match ends without them
+    bool host = false;    // this copy is the host's: its player can stop the wait
+};
+
 // What a game gives the core. Everything is optional but the RDRAM size.
 struct Game {
     // Names the game's files: saves/<id>/online.bin, the logs.
@@ -93,6 +100,9 @@ struct Game {
     // While a frame waits for the others (true, again every 16 ms or so) and once it stops (false): the game keeps
     // its window showing the last picture and answering.
     std::function<void(bool waiting)> hold_screen;
+    // After hold_screen(true), once the wait is long enough that somebody may be gone. True: this copy's player wants
+    // to wait no more (heard on the host's alone).
+    std::function<bool(const Waiting& waiting)> waiting;
     // Tells the player why the match ended or was refused.
     std::function<void(const std::string& title, const std::string& text)> show_message;
     // This copy's picture's width over its height (0 or none: the game has no window shape). The match plays by the
@@ -125,7 +135,19 @@ struct Config {
     bool repair = true;
     // a guest, a test tool: reach the other guest in seat s at peer_via[s] (port 0: where the host says it is)
     Addr peer_via[MAX_SEATS];
-    uint32_t give_up_ms = 60000;  // without the frame for this long, the match ends (3x before the first frames)
+    uint32_t give_up_ms = 60000;  // connecting: without an answer for this long, it fails (the host's room: 3x)
+    // Without a player's reports for this long, the match ends (3x give_up_ms before the first frames, if longer):
+    // the time a player whose game closed has to come back.
+    uint32_t wait_ms = 90000;
+    // The room starts its match again, everybody in the seat they had (docs/netplay.md, A player's return): only a copy
+    // that knows a seat's secret gets it. The host's: every seat's secret and last address (seat_addr), the generation
+    // (above any the match had), how often it started again since the last turn save, and whether its save holds
+    // the match's party. A guest's: its own seat (want_seat) and that seat's secret.
+    bool again = false;
+    uint64_t seat_secret[MAX_SEATS] = {};
+    uint32_t gen = 0;
+    uint32_t returns = 0;
+    bool go_on = false;
 };
 
 // The settings from the environment (MPNET_*: docs/netplay.md lists them). role Off when neither MPNET_HOST,
@@ -146,7 +168,12 @@ bool online_menu_on();
 std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra);
 void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra);
 
-enum class Result { Playing, Restarted, Ended };
+// Again: a player is back, and the match starts again (Session::again gives the Config that takes this copy into it).
+enum class Result { Playing, Restarted, Ended, Again };
+
+// Starts of one match again with no turn saved in between: a game that closes in the same turn each time isn't gone
+// back to for ever.
+constexpr uint32_t MAX_RETURNS = 3;
 
 struct Stats {
     uint32_t mismatches = 0;          // host: frames a guest's fingerprint differed (repaired or not)
@@ -176,6 +203,13 @@ public:
     Result frame(uint8_t* rdram, const Inputs& local, Inputs& agreed);
     // Says goodbye to the others (the match ends for them).
     void leave();
+    // This copy's way back into the match, should its game close now or the match start again (Config::again): for
+    // the next Session, in this program or the next. The seats' secrets are in it. Its save is the caller's to give.
+    Config again() const;
+    // Whether the save the match started on holds its party, for the game to go on with (Config::go_on, the host's).
+    bool go_on() const;
+    // The host's game saved the party: again() goes on from there.
+    void turn_saved();
 
     int seat() const;
     int seats() const;

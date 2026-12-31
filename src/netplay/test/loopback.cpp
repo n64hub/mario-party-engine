@@ -10,6 +10,12 @@
 //   aspect    copies with windows of three shapes play by the widest, and so does the match's replay
 //   takeover  a third program that knows the room's key sends both copies every kind of packet as the other seat,
 //             from its own address, from before the start: nobody's seat moves to it, and the match plays on unharmed
+//   back      copies that vanish with no goodbye (a guest's, two guests', the host's) come back into their seats, and
+//             every copy plays the match again from the start or the last turn save, the same frames on each
+//   backloss  the same with a fifth of the datagrams dropped each way
+//   backeve   a program with the room's key but no seat's secret gets no seat, while somebody is gone nor after
+//   gone      nobody comes back: the match ends on every copy after the wait, or when the host stops it, and says who
+//   backloop  a copy that closes in the same turn each time: the match ends rather than go back for ever
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <algorithm>
@@ -553,10 +559,10 @@ void test_aspect(const std::string& logs) {
           g.play_aspect);
 }
 
-// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 5, u8 type, u8 seat, u8 0, u64 key, u32 gen.
+// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 6, u8 type, u8 seat, u8 0, u64 key, u32 gen.
 // (The core drops another version's packets unread: a forged one must have the core's own to test anything.)
 std::vector<uint8_t> forged(uint8_t type, uint8_t seat, uint64_t key, uint32_t gen) {
-    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 5, type, seat, 0};
+    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 6, type, seat, 0};
     for (int i = 0; i < 8; i++) p.push_back(uint8_t(key >> (8 * i)));
     for (int i = 0; i < 4; i++) p.push_back(uint8_t(gen >> (8 * i)));
     p.resize(p.size() + 64, 0);  // a body of zeros: a BYE's text, a frame of nothing
@@ -581,7 +587,7 @@ void test_takeover() {
         UdpSocket e;
         e.open(0);
         while (!over) {
-            for (uint8_t type = 1; type <= 12; type++) {  // HELLO to PEER
+            for (uint8_t type = 1; type <= 13; type++) {  // HELLO to AGAIN
                 for (uint32_t gen = 0; gen < 3; gen++) {
                     for (uint64_t key : {uint64_t(0xC0FFEE), uint64_t(0)}) {
                         auto p = forged(type, 1, key, gen);  // as the guest, to the host
@@ -723,6 +729,273 @@ void test_extra_save() {
 
 }  // namespace
 
+// A player whose copy can close with no goodbye, as a crash does, and come back `away` ms later in a new one with the
+// Config it kept (Session::again), as online play's record of the match does. The host's game saves the party at
+// frame save_at of each match.
+struct Player {
+    int seat = 0;
+    Config cfg;
+    uint32_t frames = 300;
+    std::vector<uint32_t> closes;  // the frame it closes at, in its first match, its second...
+    int64_t away = 300;
+    bool comes_back = true;
+    bool stops_waiting = false;    // the host's player presses Stop waiting as soon as it is there
+    uint32_t save_at = 100;
+    double loss = 0;
+    // results
+    int matches = 0;               // it was connected in
+    bool finished = false, went_on = false;
+    std::string error;
+    std::vector<Inputs> agreed;    // of its last match
+    std::vector<uint8_t> ram;
+    std::atomic<uint32_t> waited_for{0};
+    std::atomic<uint16_t> port{0};
+
+    void run(std::atomic<int>& left) {
+        std::mt19937 own(4321u + uint32_t(seat) * 77u);
+        std::mt19937 dice(99u + uint32_t(seat));
+        size_t closed = 0;
+        while (true) {
+            ram.assign(RDRAM, 0);
+            agreed.clear();
+            Game g;
+            g.id = "loopback";
+            g.rdram_size = RDRAM;
+            g.noise.push_back(NoiseRange{Range{NOISE_AT, NOISE_END}, -1, "each copy's own noise"});
+            g.identity = [] { return identity("same"); };
+            g.save = [this] { return cfg.go_on ? std::vector<uint8_t>{'t', 'u', 'r', 'n'} : std::vector<uint8_t>{'s', 'a', 'v', 'e'}; };
+            g.use_save = [this](const std::vector<uint8_t>& s) { std::memcpy(ram.data() + 0x200, s.data(), s.size()); };
+            g.waiting = [this](const Waiting& w) {
+                waited_for |= w.who;
+                return stops_waiting;
+            };
+            Session s(g, cfg);
+            UdpSocket sock;
+            for (int tries = 0; tries < 100 && !sock.open(cfg.port); tries++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            port = sock.local_addr().port;
+            s.use_socket(std::move(sock), loss <= 0 ? std::function<bool(UdpSocket&, const uint8_t*, size_t)>{}
+                                                    : [this, &dice](UdpSocket&, const uint8_t*, size_t) {
+                                                          return dice() % 1000 < uint32_t(loss * 1000);
+                                                      });
+            if (!s.connect()) {
+                error = s.error();
+                left--;
+                return;
+            }
+            matches++;
+            went_on = s.go_on();
+            uint32_t close_at = closed < closes.size() ? closes[closed] : 0xFFFFFFFFu;
+            bool counted = false, close = false;
+            Result r = Result::Playing;
+            while (true) {
+                uint32_t t = s.frame_number();
+                if (t == close_at) {
+                    close = true;
+                    break;
+                }
+                if (t >= frames && !counted) {
+                    counted = finished = true;
+                    left--;
+                }
+                if (counted && left <= 0) {
+                    return;
+                }
+                if (seat == 0 && t == save_at) {
+                    s.turn_saved();
+                }
+                Inputs local, a;
+                local.pads[0][0] = local.pads[0][1] = pad_of(seat, t);
+                r = s.frame(ram.data(), local, a);
+                if (r != Result::Playing) {
+                    break;
+                }
+                if (t < frames) {
+                    agreed.push_back(a);
+                    play(ram, a, own);
+                }
+            }
+            if (r == Result::Ended) {
+                error = s.error();
+                if (!counted) left--;
+                return;
+            }
+            Config next = s.again();
+            if (close) {
+                closed++;
+                if (!comes_back) {
+                    left--;
+                    return;
+                }
+                if (seat == 0 && next.returns > MAX_RETURNS) {
+                    error = "closed too often";
+                    left--;
+                    return;
+                }
+            }
+            cfg = next;
+            if (close) {
+                { Session gone(std::move(s)); }
+                std::this_thread::sleep_for(std::chrono::milliseconds(away));
+            }
+        }
+    }
+};
+
+struct Room {
+    std::vector<std::unique_ptr<Player>> players;
+    explicit Room(int seats) {
+        for (int s = 0; s < seats; s++) {
+            players.push_back(std::make_unique<Player>());
+            Player& p = *players.back();
+            p.seat = s;
+            p.cfg = s == 0 ? host_cfg(seats) : guest_cfg(0);
+            p.cfg.want_seat = s;
+            p.cfg.wait_ms = 8000;
+        }
+        UdpSocket a_free_one;
+        a_free_one.open(0);
+        players[0]->cfg.port = a_free_one.local_addr().port;
+        for (int s = 1; s < seats; s++) players[size_t(s)]->cfg.host.port = players[0]->cfg.port;
+    }
+    Player& operator[](int s) { return *players[size_t(s)]; }
+    void run() {
+        std::atomic<int> left{int(players.size())};
+        std::vector<std::thread> threads;
+        for (auto& p : players) threads.emplace_back([&left, q = p.get()] { q->run(left); });
+        for (auto& t : threads) t.join();
+    }
+    // every copy played its last match to its end, on the same frames and the same memory
+    void check(const char* what, int matches, bool went_on) {
+        Player& h = *players[0];
+        for (auto& p : players) {
+            CHECK(p->finished, "%s: player %d didn't finish (%s)", what, p->seat + 1, p->error.c_str());
+            CHECK(p->went_on == went_on, "%s: player %d's match %s the party's save", what, p->seat + 1,
+                  p->went_on ? "started on" : "didn't start on");
+            CHECK(p->agreed == h.agreed && p->agreed.size() == h.frames, "%s: player %d's frames (%zu)", what,
+                  p->seat + 1, p->agreed.size());
+            bool same = p->ram.size() == h.ram.size();
+            for (uint32_t i = 0; same && i < RDRAM; i++) {
+                same = (i >= NOISE_AT && i < NOISE_END) || p->ram[i] == h.ram[i];
+            }
+            CHECK(same, "%s: player %d's memory differs", what, p->seat + 1);
+        }
+        CHECK(h.matches == matches, "%s: the host was in %d matches, not %d", what, h.matches, matches);
+    }
+};
+
+void back(double loss) {
+    struct Case {
+        const char* name;
+        int seats;
+        std::vector<std::pair<int, uint32_t>> closes;  // seat, frame
+        bool went_on;
+    } cases[] = {
+        {"a guest's closes in the first turn", 2, {{1, 50}}, false},
+        {"a guest's closes after a turn save", 2, {{1, 150}}, true},
+        {"one guest's of three", 4, {{2, 150}}, true},
+        {"two guests' at once", 4, {{1, 150}, {3, 150}}, true},
+        {"two guests', a moment apart", 4, {{1, 150}, {3, 153}}, true},
+        {"the host's in the first turn", 2, {{0, 50}}, false},
+        {"the host's after a turn save", 2, {{0, 150}}, true},
+        {"the host's of four", 4, {{0, 150}}, true},
+        {"the host's and a guest's", 4, {{0, 150}, {2, 150}}, true},
+    };
+    std::vector<std::thread> all;
+    for (const Case& c : cases) {
+        all.emplace_back([&c, loss] {
+            Room room(c.seats);
+            for (auto& [seat, frame] : c.closes) room[seat].closes.push_back(frame);
+            for (auto& p : room.players) p->loss = loss;
+            room.run();
+            room.check(c.name, c.closes[0].first == 0 ? 2 : room[0].matches, c.went_on);
+            CHECK(room[0].matches >= 2, "%s: the match didn't start again", c.name);
+        });
+    }
+    for (auto& t : all) t.join();
+}
+
+void test_back_eve() {
+    Room room(2);
+    room[1].closes = {150};
+    room[1].away = 1000;
+    std::atomic<bool> over{false};
+    std::thread eve([&] {
+        UdpSocket e;
+        e.open(0);
+        while (!over) {
+            for (uint8_t type = 1; type <= 13; type++) {
+                for (uint32_t gen : {0u, 16u, 40u}) {
+                    for (uint64_t key : {uint64_t(0xC0FFEE), uint64_t(0)}) {
+                        auto p = forged(type, 1, key, gen);
+                        p[24] = 7;  // a HELLO's number is somebody's
+                        // (from before the start she'd take the free seat, as anybody with the key may: Config::seat_addr)
+                        if (room[0].matches || type != 1) e.send_to(Addr{0x7F000001u, room[0].cfg.port}, p.data(), p.size());
+                        p = forged(type, 0, key, gen);
+                        if (room[1].port) e.send_to(Addr{0x7F000001u, room[1].port}, p.data(), p.size());
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    room.run();
+    over = true;
+    eve.join();
+    room.check("with a stranger at the door", 2, true);
+}
+
+void test_gone() {
+    Room room(3);
+    room[2].closes = {150};
+    room[2].comes_back = false;
+    for (auto& p : room.players) p->cfg.wait_ms = 3000;
+    Room stopped(3);
+    stopped[2].closes = {150};
+    stopped[2].comes_back = false;
+    stopped[0].stops_waiting = true;
+    Room no_host(3);
+    no_host[0].closes = {150};
+    no_host[0].comes_back = false;
+    for (auto& p : no_host.players) p->cfg.wait_ms = 3000;
+    // back, and gone again for good before the others are in: the ones who wait hear it is over
+    Room twice(3);
+    twice[1].closes = {150};
+    twice[2].closes = {150};
+    twice[2].comes_back = false;
+    for (auto& p : twice.players) p->cfg.wait_ms = 3000;
+    std::thread a([&] { room.run(); }), b([&] { stopped.run(); }), c([&] { no_host.run(); }), d([&] { twice.run(); });
+    a.join();
+    b.join();
+    c.join();
+    d.join();
+    CHECK(room[0].error == "Player 3 stopped answering", "the host: %s", room[0].error.c_str());
+    CHECK(room[1].error == "Player 3 stopped answering", "the guest: %s", room[1].error.c_str());
+    CHECK(room[0].waited_for == 4 && room[1].waited_for == 4, "waited for %X and %X", room[0].waited_for.load(),
+          room[1].waited_for.load());
+    CHECK(stopped[0].error == "You stopped waiting for Player 3", "the host: %s", stopped[0].error.c_str());
+    CHECK(stopped[1].error == "Player 3 stopped answering", "the guest: %s", stopped[1].error.c_str());
+    CHECK(no_host[1].error == "The host stopped answering" && no_host[1].waited_for == 1, "the guest: %s, for %X",
+          no_host[1].error.c_str(), no_host[1].waited_for.load());
+    CHECK(twice[0].error == "Player 3 didn't come back in time", "the host: %s", twice[0].error.c_str());
+    CHECK(twice[1].error == "The host ended the match", "the guest: %s", twice[1].error.c_str());
+}
+
+void test_back_loop() {
+    Room room(2);
+    room[1].closes = {50, 50, 50, 50, 50, 50};
+    room[1].cfg.wait_ms = room[0].cfg.wait_ms = 2000;
+    room.run();
+    CHECK(room[0].matches == 1 + int(MAX_RETURNS), "the host was in %d matches", room[0].matches);
+    CHECK(room[0].error == "The game closed again and again in the same turn", "the host: %s", room[0].error.c_str());
+    // with a turn saved between, it may come back each time
+    Room fine(2);
+    fine[1].closes = {150, 150, 150, 150, 150};
+    fine.run();
+    fine.check("closes each turn", 6, true);
+}
+
 int main(int argc, char** argv) {
     std::string logs = (std::filesystem::temp_directory_path() / "netplay-loopback").string();
     std::filesystem::remove_all(logs);
@@ -744,6 +1017,11 @@ int main(int argc, char** argv) {
         {"takeover", test_takeover},
         {"links", test_links},
         {"saves", test_extra_save},
+        {"back", [] { back(0); }},
+        {"backloss", [] { back(0.2); }},
+        {"backeve", test_back_eve},
+        {"gone", test_gone},
+        {"backloop", test_back_loop},
     };
     std::filesystem::create_directories(logs + "/repair");
     std::filesystem::create_directories(logs + "/repair8mb");
