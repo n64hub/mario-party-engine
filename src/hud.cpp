@@ -584,6 +584,12 @@
 //   draws rows 47 to 50 over the top of the wall: zoomed 1.16 times in a 16:9 window, row 51, other bytes past the
 //   picture, was filtered into its last line, a speckled black, red, green and blue line across the tops of the
 //   doorways and both banners (n64hub/mario-party-3-recomp#468). A tile that wraps or mirrors is left as it is.
+//   A sprite's is cut at its picture's own last row and column, by the size its game's hook says it is drawn at
+//   (mp_hud_sprite_width, mp_hud_sprite_height): what the rectangles reach changes with the sprite's scale, so one that
+//   grew or shrank had a tile of another size in most game frames, which RT64 pairs with nothing. Mario Party 3's
+//   Picture Imperfect shrinks the portrait to copy into the middle of the screen, and grows it back at the end, a
+//   step a game frame in every window that zooms its scene or holds it at 4:3, and smoothly in a 4:3 window
+//   (n64hub/mario-party-trinity-recomp#1005).
 //   A widest of 4:3 itself holds the scene whole at its own size, zoomed 1 times: its picture stays 4:3 where the game
 //   draws it, not stretched over the window as a picture as wide as the screen otherwise is, and its pattern
 //   (recomp_hud_scene_pattern) goes on past its sides to the window's, for a scene whose 3D the game's patch draws to
@@ -1092,6 +1098,8 @@ namespace {
     // game as a board's minigame roulette came up in a window wider than 4:3.
     bool sprite_reach_pending = false;
     float sprite_reach_width = 0.0f;
+    // How tall it is (0 for a game whose hook doesn't say), for the size of a zoomed one's picture (cut_past_edges).
+    float sprite_drawn_height = 0.0f;
     // A sprite mp_hud_sprite_lift or mp_hud_sprite_lift_float moved down so the game draws it whole: where its y is (0
     // for none), whether that is a float rather than an s16, and what was there before.
     gpr sprite_lifted = 0;
@@ -4360,6 +4368,7 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     float screen_wide = picture_4x3 ? (SCREEN_W - 2.0f) : SCREEN_W;
     float height = sprite_height;
     sprite_height = 0.0f;
+    sprite_drawn_height = height;
     // A picture blown up over the whole screen, both ways, is a backdrop behind the scene, stretched over the window as
     // one as wide as the screen is: Mario Party 3's board pause screen dims the board with an 8 by 8 picture at 40 by 30
     // times its size, and Water Whirled's underwater bubbles are a small picture blown up behind the pool. Kept to 4:3
@@ -5189,8 +5198,12 @@ namespace {
     // right edge) cut to it, where no other rectangle of the same picture (by its texture image, as one_image reads it)
     // starts inside that edge to go on from it: see the header. A tile that wraps or mirrors on that axis is left as
     // it is, and so is one a rectangle steps backwards on, draws in copy mode or draws from part of a texel.
+    // drawn is how wide and tall a sprite is on the screen (0 where that isn't known): by its rectangles' steps, the
+    // texels its picture has, and a tile that holds the picture's last row or column is cut there instead. The texel
+    // the rectangles reach goes on and back by a few as a sprite grows or shrinks, and with it went the tile's size and
+    // RT64's texture hash, so RT64 paired none of its strips and drew them a game step at a time.
     void cut_past_edges(std::vector<Command>& commands, const std::vector<TextureRect>& rects,
-                        const std::vector<bool>& is_rect) {
+                        const std::vector<bool>& is_rect, const std::array<float, 2>& drawn) {
         int count = (int)commands.size();
         std::vector<Command> read = commands;
         one_image(read);
@@ -5281,14 +5294,32 @@ namespace {
                 last[axis] = std::max(last[axis], texel);
             }
         }
-        for (const auto& [at, last] : reach) {
+        // The picture's columns and rows, by the first rectangle's steps, all of a sprite's the same.
+        std::array<int64_t, 2> texels = {0, 0};
+        auto first_rect = std::find(is_rect.begin(), is_rect.end(), true);
+        if (first_rect != is_rect.end()) {
+            const TextureRect& r = rects[first_rect - is_rect.begin()];
+            texels = {std::lround(drawn[0] * r.dsdx / 1024.0f), std::lround(drawn[1] * r.dtdy / 1024.0f)};
+        }
+        for (const auto& [at, reached] : reach) {
             uint32_t w0 = commands[at].w0, w1 = commands[at].w1;
             // The tile's first and last texel each way (SetTileSize's uls, ult, lrs and lrt, 10.2), and where each
             // last one is in its word.
             const int64_t tile_first[2] = {((w0 >> 12) & 0xFFF) >> 2, (w0 & 0xFFF) >> 2};
             const int64_t tile_last[2] = {((w1 >> 12) & 0xFFF) >> 2, (w1 & 0xFFF) >> 2};
+            // How far into the picture the tile's texels start counting: a strip loaded from row 0 of an image of its
+            // own (one_image) counts from that strip's first row.
+            const int64_t ahead[2] = {0, (int64_t)((read[at].w0 & 0xFFF) >> 2) - tile_first[1]};
             const int shift[2] = {12, 0};
+            std::array<int64_t, 2> last = reached;
             for (int axis = 0; axis < 2; axis++) {
+                // The picture's last texel, where this tile holds it and the rectangles reach no further (a texel for
+                // their edges' rounding): a sprite drawn at another size than its game's hook says is cut by its reach.
+                const int64_t own = texels[axis] - 1 - ahead[axis];
+                if ((last[axis] != INT64_MIN) && (last[axis] != INT64_MAX) && (texels[axis] > 0) &&
+                    (own >= tile_first[axis]) && (own <= tile_last[axis]) && (last[axis] <= own + 1)) {
+                    last[axis] = own;
+                }
                 if ((last[axis] == INT64_MIN) || (last[axis] == INT64_MAX) || (last[axis] >= tile_last[axis]) ||
                     (last[axis] < tile_first[axis]) || (((w1 >> shift[axis]) & 3) != 0)) {
                     continue;
@@ -5462,8 +5493,10 @@ namespace {
     // Party 2's Toad in the Box's floor, a line of the other checker's colour at each copy's join, #354). Whether
     // there was one. A zoom of 1 is drawn only for a scene held whole at 4:3 (scene_zoom), kept to its 4:3 size and
     // its pattern on to the window's sides; any other picture no wider than the window is left as the game drew it. cut
-    // says whether its tiles are cut (cut_past_edges): not a picture drawn uncut (mp_hud_zoomed_picture_end).
-    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0, bool cut = true) {
+    // says whether its tiles are cut (cut_past_edges): not a picture drawn uncut (mp_hud_zoomed_picture_end). drawn is
+    // how wide and tall a sprite is on the screen before the zoom, for that cut (0 where it isn't known).
+    bool zoom_to_sides(uint8_t* rdram, gpr gfx, gpr start, float zoom, int32_t pattern = 0, bool cut = true,
+                       const std::array<float, 2>& drawn = {0.0f, 0.0f}) {
         gpr end = (int32_t)MEM_W(0, gfx);
         bool held = (zoom >= 1.0f) && (scene_zoom() == 1.0f);
         if ((start == 0) || (end <= start) || ((end - start) / 8 > FRONT_COMMANDS) || ((zoom <= 1.0f) && !held)) {
@@ -5510,7 +5543,7 @@ namespace {
             }
         }
         if (cut) {
-            cut_past_edges(commands, rects, is_rect);
+            cut_past_edges(commands, rects, is_rect, drawn);
         }
         // Whether a rectangle in r's rows starts left of the screen.
         auto starts_left = [&](const TextureRect& r) {
@@ -6808,7 +6841,8 @@ extern "C" void mp_hud_sprite_end(uint8_t* rdram, gpr gfx) {
         // still meet.
         join_strips(rdram, gfx, sprite_body, sprite_drawn);
         join_triangle_strips(rdram, gfx, sprite_body);
-        zoom_to_sides(rdram, gfx, sprite_body, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0);
+        zoom_to_sides(rdram, gfx, sprite_body, sprite_zoom, (sprite_zoom == scene_zoom()) ? scene_pattern : 0, true,
+                      {sprite_reach_width, sprite_drawn_height});
         sprite_zoom = 0.0f;
         sprite_open_gfx = 0;
         sprite_start = 0;
