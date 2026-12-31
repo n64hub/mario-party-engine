@@ -135,6 +135,8 @@ public:
         UdpSocket socket;
         std::function<bool(UdpSocket&, const uint8_t*, size_t)> drop;
         bool new_save = false;
+        // The host's, when the match starts again (Config::again): the save it goes on with. Else empty: its own save.
+        std::vector<uint8_t> save;
         // The router's forward of the room's port (upnp.h), when UPnP opened it: kept until the match ends. The menu
         // puts it here; the room itself knows nothing of it.
         std::shared_ptr<PortForward> forward;

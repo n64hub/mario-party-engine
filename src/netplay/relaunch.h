@@ -55,4 +55,10 @@ bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms = 10000)
 // Whether there is one it could take.
 bool match_handed();
 
+// What the room and the punch still send (a late probe, a guest's HI), which is no longer anyone's once the room has
+// gone: a match's drop (Lobby::Match).
+bool late_packet(UdpSocket&, const uint8_t* p, size_t n);
+// The match `h` describes, on its port, waiting up to wait_ms for whoever has it to let go of it.
+bool open_match(const HandedMatch& h, Lobby::Match& out, std::string& why, int wait_ms);
+
 }  // namespace netplay

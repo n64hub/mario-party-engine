@@ -14,6 +14,7 @@ set(MP_NETPLAY_CORE_SOURCES
     pads.cpp
     punch.cpp
     relaunch.cpp
+    return_match.cpp
     room_code.cpp
     room_open.cpp
     room_pages.cpp

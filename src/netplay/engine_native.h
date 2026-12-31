@@ -17,6 +17,20 @@
 //   It returns 1 for a frame of the match and 2 for the first frame after a restart (hooks().restart has run).
 //   Once the match ends it returns 0 again and the game plays on alone.
 //
+// - so that a player whose game closed can return (docs/netplay.md, A player's return), its patch also calls
+//
+//       mp_netplay_turn_saved(party, size);    // the start of a turn: all the game needs to go on from there
+//       if (mp_netplay_go_on(party, size)) {   // after a boot's first flush: the match goes on, with that party
+//           ... take it up and go to its board, past the title and the menus
+//       }
+//
+//   party is the game's own (what it would save of a party, packed its way), a whole number of words and at most 64 KB;
+//   it travels with the host's save and is in nobody's save file, so a party its players chose not to save stays
+//   unsaved. turn_saved is called on every copy, and does nothing outside a match; with size 0 once the game is back in
+//   its menus, with no party to go on with: the match would start again from its beginning, on the save as it is.
+//   go_on fills party in and gives 1, the same on every copy from the match's start to its end, so the patch acts on it
+//   once, at its boot; it is 0, and party as it was, when the match starts again from its beginning.
+//
 // and, once its hooks are filled, it calls register_game(): the game then has online play (menu.h), whose room hands
 // the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the
 // copy before it (restart_into_match), or else from the environment (MPNET_*, the test harness's way); with none it
@@ -92,9 +106,18 @@ bool registered();
 // A program's own files that must travel with the save (a build with several games in it keeps some of its own, say:
 // docs/netplay.md, Saves over the network). The host's take() goes after the game's save (netplay::join_save; nothing
 // on a new save), and every copy, the host too, gets the host's bytes in use() before the game reads its save: empty
-// when none came. use() keeps them for the match only, never over the player's own files. Before the first frame; not a
-// Hooks member, so that a game built against an older engine's Hooks still links with this one.
-void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use);
+// when none came. use() keeps them for the match only, never over the player's own files. take_match() gives them as the
+// match has them now (what its players picked in a party's setup, say), for a match that goes on from its latest turn
+// (mp_netplay_turn_saved); without it that match gets take()'s again. Before the first frame; not a Hooks member, so
+// that a game built against an older engine's Hooks still links with this one.
+void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use,
+    std::function<std::vector<uint8_t>()> take_match = {});
+
+// For a program that changes its ROM as it runs (one that adds other games' files to it, say), called just before it
+// does: from here on the game check compares the ROM as it is now. Without it a copy that has played, which goes on in
+// the program it runs in, has another ROM than one just opened, and the player who comes back to the match
+// (docs/netplay.md, A player's return) is refused.
+void keep_rom_code();
 
 // The game check before the game has started (in a room opened from a launcher): the program, the mods that are on for
 // mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the

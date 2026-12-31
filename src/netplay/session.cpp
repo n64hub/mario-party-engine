@@ -75,8 +75,8 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-// 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: IPv6 addresses in START
-constexpr uint8_t VERSION = 6;
+// 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: IPv6 addresses in START; 7: AGAIN
+constexpr uint8_t VERSION = 7;
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -114,6 +114,9 @@ constexpr int64_t HOST_ENDS_MS = 5000;   // and it waits this much longer than t
 constexpr int WAIT_STEP_MS = 1;          // a frame waiting for a report: steps this long, woken at once by a packet
 constexpr int64_t HOLD_AFTER_MS = 50;    // a wait this long shows the hold
 constexpr int64_t HOLD_EVERY_MS = 16;
+constexpr int64_t WAIT_SAY_MS = 2000;    // a wait this long says who it is for (Game::waiting)
+constexpr int64_t AGAIN_EVERY_MS = 200;  // the room starting again calls a player it hasn't heard this often
+constexpr uint32_t AGAIN_GENS = 16;      // the generations between two starts of a match (more than MAX_RESTARTS)
 // Repair (his Lobby v2 group 7).
 constexpr uint32_t RS_TRIES = 3;
 constexpr uint32_t RS_CHECK = 60;        // frames a repair must hold before its tries are given back
@@ -130,7 +133,7 @@ constexpr uint32_t NO_FRAME = 0xFFFFFFFFu;
 constexpr size_t KEY_AT = 8;        // the key's place in the head
 constexpr size_t MAX_INBOX = 4096;  // datagrams waiting for the frame's thread (a stalled game); more are dropped
 
-enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY, PEER };
+enum Type : uint8_t { HELLO = 1, PONG, BLOB, BLOB_ACK, JOIN, VERDICT, INPUT, FRAME, RSYNC, BYE, RELAY, PEER, AGAIN };
 enum BlobId : uint8_t { BLOB_SET = 1, BLOB_START = 2, BLOB_RESTART = 3 };
 
 // A window shape on the wire: a float's bits, so that every copy plays by the very same number. One that is no
@@ -448,6 +451,7 @@ int32_t pos_diff(uint32_t a, uint32_t b) { return int32_t(a - b); }
 struct Peer {
     bool known = false;
     Addr addr;
+    uint32_t boot = 0;    // host: the number this guest's copy made for itself as it connected (0: not heard)
     uint64_t secret = 0;  // its seat's (on a guest, peers[0]'s is this copy's own seat's, another guest's the pair's)
     int64_t heard = 0;
     // a guest's link to another guest: when its last PEER came (0: none yet) and when this copy last sent one, and
@@ -513,6 +517,13 @@ struct Session::State {
     uint32_t match_gen = 0;    // restarts so far: packets of another match are dropped
     bool started = false;
     bool ended = false;
+    bool starts_again = false;  // ended, to start again (Result::Again)
+    uint32_t again_gen = 0;     // with this generation
+    uint32_t boot = 0;          // guest: Peer::boot
+    bool party_saved = false;   // the match's save holds its party (Session::go_on)
+    int64_t last_wait_said = 0;
+    uint32_t left_again = 0;    // host, starting again: the players who left meanwhile, a bit by seat
+    bool cur_seat_key = false;  // the packet being handled carries its seat's secret
     Peer peers[MAX_SEATS];
     // the lockstep
     uint32_t played = 0;       // frames played: the next is this
@@ -562,6 +573,8 @@ struct Session::State {
     // addresses the frame's thread last knew (sync_relay)
     std::mutex fwd_mu;
     bool fwd_on = false;
+    bool fwd_over = false;     // the match has ended: a player who comes back too late is told (say_over)
+    bool said_bye = false;     // this program closes, and the others know (bye_if_quitting)
     uint32_t fwd_gen = 0;
     bool fwd_known[MAX_SEATS] = {};
     Addr fwd_addr[MAX_SEATS];
@@ -600,6 +613,7 @@ struct Session::State {
     BlobIn restart_in;
     // the guest's own blobs
     BlobOut set_out;
+    std::vector<uint8_t> start_bytes[MAX_SEATS];  // host: each guest's START
     BlobIn start_in;
     uint32_t end_code = END_NONE;
     // recording / replay
@@ -632,7 +646,7 @@ struct Session::State {
             std::error_code ec;
             std::filesystem::create_directories(std::filesystem::path(cfg.log_dir), ec);
             std::string path = cfg.log_dir + "/netplay-seat" + std::to_string(seat) + ".txt";
-            log = std::fopen(path.c_str(), "w");
+            log = std::fopen(path.c_str(), cfg.again ? "a" : "w");  // a match started again goes on in the same log
         }
         FILE* to = log ? log : stderr;
         if (!log && !cfg.log_dir.empty()) {
@@ -685,8 +699,9 @@ struct Session::State {
     }
 
     // The key a packet of this type to or from seat `to`'s copy carries (on a guest, `to` is 0: the host).
+    // (a room that starts again gives a seat only to who has its secret: its HELLO and PONG carry it too)
     uint64_t key_for(uint8_t type, int to) const {
-        return type == HELLO || type == PONG ? cfg.key : cfg.key ^ peers[to].secret;
+        return (type == HELLO || type == PONG) && !cfg.again ? cfg.key : cfg.key ^ peers[to].secret;
     }
 
     void send(int to, const Writer& w) {
@@ -793,7 +808,15 @@ struct Session::State {
         if (!open_socket()) {
             return false;
         }
-        say("hosting on port %u for %d players", sock.local_addr().port, seats);
+        say("hosting on port %u for %d players%s", sock.local_addr().port, seats, cfg.again ? ", again" : "");
+        party_saved = cfg.go_on;
+        match_gen = cfg.gen;
+        for (int s = 1; cfg.again && s < seats; s++) {
+            peers[s].known = cfg.seat_secret[s] != 0;
+            peers[s].secret = cfg.seat_secret[s];
+            peers[s].addr = cfg.seat_addr[s];
+        }
+        int64_t last_call = 0;
         mine = game.identity ? game.identity() : GameSet{};
         int64_t t0 = now_ms(), last_hold = 0;
         bool holding = false;
@@ -812,6 +835,12 @@ struct Session::State {
             if (start_made) {
                 bool done = true;
                 for (int s = 1; s < seats; s++) {
+                    if (!peers[s].start_out.active) {
+                        // its copy closed once more and came back before it had the start: the same one again
+                        if (peers[s].accepted) peers[s].start_out.start(BLOB_START, 1, start_bytes[s]);
+                        done = false;
+                        continue;
+                    }
                     send_blob(s, peers[s].start_out, now);
                     done = done && peers[s].start_out.done();
                 }
@@ -819,9 +848,33 @@ struct Session::State {
                     break;
                 }
             }
-            if (now - t0 > int64_t(cfg.give_up_ms) * 3) {
-                error = "not every player connected in time";
+            uint32_t gone = 0;
+            if (cfg.again) {
+                bool call = now - last_call >= AGAIN_EVERY_MS;
+                if (call) last_call = now;
+                for (int s = 1; s < seats; s++) {
+                    if (peers[s].boot && now - peers[s].heard < HOST_HEARD_MS) continue;
+                    gone |= 1u << s;
+                    if (call && !peers[s].boot && peers[s].addr.port) call_again(s);
+                }
+            }
+            const int64_t limit = cfg.again ? int64_t(cfg.wait_ms) : int64_t(cfg.give_up_ms) * 3;
+            const bool stopped = say_waiting(gone, t0, limit);
+            const bool quits = game.quitting && game.quitting();
+            if (stopped || quits || left_again || now - t0 > limit) {
+                error = quits        ? "The game closed"
+                        : left_again ? players(left_again) + " left the match"
+                        : stopped    ? "You stopped waiting for " + players(gone)
+                        : gone       ? players(gone) + " didn't come back in time"
+                                     : "not every player connected in time";
                 say("%s", error.c_str());
+                for (int s = 1; cfg.again && s < seats; s++) {
+                    Writer w;
+                    head(w, BYE);
+                    w.u8(END_TIMEOUT);
+                    w.u8(uint8_t(left_again ? left_again : gone));
+                    for (int k = 0; k < 3; k++) send(s, w);
+                }
                 if (holding) hold(false, last_hold);
                 return false;
             }
@@ -908,6 +961,8 @@ struct Session::State {
                 put_addr(b, a);
                 for (int i = 0; i < 8; i++) b.push_back(uint8_t(pair[s][k] >> (8 * i)));
             }
+            b.push_back(party_saved ? 1 : 0);
+            start_bytes[s] = b;
             peers[s].start_out.start(BLOB_START, 1, std::move(b));
         }
         match_save = save;
@@ -1009,6 +1064,16 @@ struct Session::State {
         h.known = true;
         h.addr = cfg.host;
         seat = cfg.want_seat > 0 && cfg.want_seat < MAX_SEATS ? cfg.want_seat : 0xFF;
+        if (cfg.again) {
+            h.secret = seat < MAX_SEATS ? cfg.seat_secret[seat] : 0;
+            if (!h.secret) {
+                error = "no seat to go back to";
+                return false;
+            }
+        }
+        while (!boot) {
+            random_bytes(reinterpret_cast<uint8_t*>(&boot), sizeof boot);
+        }
         say("joining %s", to_string(cfg.host).c_str());
         int64_t t0 = now_ms(), last_hold = 0, said = 0;
         bool holding = false;
@@ -1038,8 +1103,9 @@ struct Session::State {
                 if (stage == 0) {
                     head(w, HELLO);
                     w.u32(uint32_t(now));
+                    w.u32(boot);
                     send(0, w);
-                } else if (stage == 1) {
+                } else {  // (accepted: still said, so that the host knows this copy is there)
                     head(w, JOIN);
                     w.u32(ping);
                     w.u8(uint8_t(std::clamp<int>(cfg.delay, 0, int(MAX_DELAY))));  // its least delay
@@ -1050,8 +1116,23 @@ struct Session::State {
             if (stage == 1) {
                 send_blob(0, set_out, now);
             }
-            if (now - t0 > int64_t(cfg.give_up_ms)) {
+            // back into a match: the host may be waiting for somebody else, or for its own player to come back
+            const int64_t since = cfg.again ? std::max(t0, h.heard) : t0;
+            const int64_t limit = cfg.again ? int64_t(cfg.wait_ms) : int64_t(cfg.give_up_ms);
+            if (now - since > limit || (cfg.again && now - t0 > 3 * limit)) {
                 error = "no answer from the host at " + to_string(cfg.host);
+                break;
+            }
+            if (cfg.again && now - since > HOST_HEARD_MS) {
+                say_waiting(1u, since, limit);
+            }
+            if (game.quitting && game.quitting()) {
+                error = "The game closed";
+                Writer w;
+                head(w, BYE);
+                w.u8(END_LEFT);
+                w.u8(0);
+                for (int k = 0; k < 3 && cfg.again; k++) send(0, w);
                 break;
             }
             if (now - t0 > HOLD_AFTER_MS) {
@@ -1085,6 +1166,7 @@ struct Session::State {
         uint32_t n = r.u32();
         const uint8_t* save = r.take(n);
         bool others_ok = take_others(r);
+        party_saved = r.u8() != 0;
         bool ports_ok = true;
         for (int p = 0; p < PORTS; p++) {
             ports_ok = ports_ok && (pmap[p] == 0 || (pmap[p] - 1) / 4 < seats);  // a seat in the match
@@ -1145,6 +1227,7 @@ struct Session::State {
     void begin_match() {
         started = true;
         reset_lockstep();
+        sync_relay();
         start_inbox();
         if (!cfg.lag_log.empty() && !lag) {
             lag = std::fopen(cfg.lag_log.c_str(), "w");
@@ -1154,7 +1237,9 @@ struct Session::State {
             }
         }
         if (!cfg.record.empty() && !rec) {
-            rec = std::fopen(cfg.record.c_str(), "wb");
+            // a match started again is a recording of its own: "<name>.<generation>", the same on every copy
+            const std::string name = cfg.record + (match_gen ? "." + std::to_string(match_gen) : "");
+            rec = std::fopen(name.c_str(), "wb");
             if (rec) {
                 Writer w;
                 w.u32(0x524E504Du);  // "MPNR"
@@ -1166,7 +1251,7 @@ struct Session::State {
                 w.text(game.id);
                 std::fwrite(w.buf, 1, w.n, rec);
                 // The save the match started from, beside it: a replay of a real game starts from it too.
-                if (FILE* f = match_save.empty() ? nullptr : std::fopen((cfg.record + ".save").c_str(), "wb")) {
+                if (FILE* f = match_save.empty() ? nullptr : std::fopen((name + ".save").c_str(), "wb")) {
                     std::fwrite(match_save.data(), 1, match_save.size(), f);
                     std::fclose(f);
                 }
@@ -1236,6 +1321,7 @@ struct Session::State {
             while (!in_stop.load()) {
                 Addr from;
                 int n = sock.recv_from(buf, sizeof buf, from, 20);
+                bye_if_quitting();
                 if (n > 0) {
                     int64_t at = now_us();
                     if (drop && drop(sock, buf, size_t(n))) {
@@ -1247,6 +1333,7 @@ struct Session::State {
                     }
                     if (host) {
                         relay(buf, size_t(n), from);
+                        say_over(buf, size_t(n), from);
                     }
                     Datagram d{std::vector<uint8_t>(buf, buf + n), from, at};
                     {
@@ -1270,6 +1357,53 @@ struct Session::State {
             in_thread.join();
             in_on = false;
         }
+    }
+
+    // On the receiving thread. This program closes in the middle of the match, because its player wants it to: the
+    // others hear it now, and don't wait for a copy that isn't coming back.
+    void bye_if_quitting() {
+        if (!game.quitting || said_bye || !game.quitting()) {
+            return;
+        }
+        said_bye = true;
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        if (fwd_over) {
+            return;
+        }
+        for (int k = 0; k < 3; k++) {
+            for (int s = 0; s < MAX_SEATS; s++) {
+                if (fwd_known[s]) send_bye(fwd_addr[s], fwd_secret[s]);
+            }
+        }
+    }
+
+    // The host's, on the receiving thread: somebody comes back to a match that has ended meanwhile.
+    void say_over(const uint8_t* data, size_t size, const Addr& from) {
+        Reader r(data, size);
+        if (r.u32() != MAGIC || r.u8() != VERSION || r.u8() != HELLO) {
+            return;
+        }
+        int s = r.u8();
+        r.u8();
+        uint64_t key = r.u64();
+        std::lock_guard<std::mutex> lock(fwd_mu);
+        if (!r.bad && fwd_over && s >= 1 && s < MAX_SEATS && fwd_known[s] && key == (cfg.key ^ fwd_secret[s])) {
+            send_bye(from, fwd_secret[s]);
+        }
+    }
+
+    void send_bye(const Addr& to, uint64_t secret) {
+        Writer w;
+        w.u32(MAGIC);
+        w.u8(VERSION);
+        w.u8(BYE);
+        w.u8(uint8_t(seat));
+        w.u8(0);
+        w.u64(cfg.key ^ secret);
+        w.u32(fwd_gen);
+        w.u8(END_LEFT);
+        w.u8(0);
+        sock.send_to(to, w.buf, w.n);
     }
 
     // The host's relay, on the receiving thread: a guest's INPUT of this match, from the address the seat plays from,
@@ -1320,10 +1454,11 @@ struct Session::State {
     // The frame's thread tells the relay where the guests are now.
     void sync_relay() {
         std::lock_guard<std::mutex> lock(fwd_mu);
-        fwd_on = started && !ended && seats > 2;
+        fwd_on = host && started && !ended && seats > 2;
+        fwd_over = ended && !starts_again;
         fwd_gen = match_gen;
         for (int s = 0; s < MAX_SEATS; s++) {
-            fwd_known[s] = s > 0 && s < seats && peers[s].known;
+            fwd_known[s] = (host ? s > 0 && s < seats : s == 0) && peers[s].known;
             if (fwd_known[s]) {
                 fwd_addr[s] = peers[s].addr;
                 fwd_secret[s] = peers[s].secret;
@@ -1363,9 +1498,7 @@ struct Session::State {
                 handle(d.bytes.data(), d.bytes.size(), d.from);
             }
             cur_checked = false;
-            if (host) {
-                sync_relay();
-            }
+            sync_relay();
             return;
         }
         uint8_t buf[MAX_PACKET + 64];
@@ -1424,10 +1557,10 @@ struct Session::State {
             return;
         }
         int of = host || type == PEER ? from_seat : 0;
-        bool open = type == HELLO || type == PONG;
-        if (open ? key != cfg.key
-                 : of < 0 || of >= MAX_SEATS || !peers[of].known || !peers[of].secret ||
-                       key != key_for(type, of)) {
+        cur_seat_key = of >= 0 && of < MAX_SEATS && peers[of].known && peers[of].secret &&
+                       key == (cfg.key ^ peers[of].secret);
+        bool open = (type == HELLO || type == PONG) && !cfg.again;
+        if (!cur_seat_key && !(open && key == cfg.key)) {
             return;
         }
         if (host) {
@@ -1496,19 +1629,35 @@ struct Session::State {
     void host_handle(Reader& r, uint8_t type, int s, uint32_t gen, Addr from) {
         int64_t now = now_ms();
         if (type == HELLO) {
-            if (started) {
+            uint32_t t = r.u32();
+            uint32_t boot_no = r.u32();
+            if (r.bad) {
                 return;
             }
-            uint32_t t = r.u32();
-            int got = seat_for(from, s);
-            if (got < 0) {
+            if (started) {
+                // A new copy that has a seat's secret: its player's game closed, and they are back.
+                if (cur_seat_key && s >= 1 && s < seats && boot_no && boot_no != peers[s].boot) {
+                    say("player %d is back, at %s", s + 1, to_string(from).c_str());
+                    peers[s].addr = from;
+                    start_again(s);
+                }
+                return;
+            }
+            if (cur_seat_key && !cfg.again) {
+                return;
+            }
+            int got = cfg.again ? s : seat_for(from, s);
+            if (got < 1 || got >= seats) {
                 return;
             }
             Peer& p = peers[got];
-            if (!p.known || p.addr != from) {
+            if (cfg.again ? p.boot != boot_no : !p.known || p.addr != from) {
+                const uint64_t had = cfg.again ? p.secret : 0;
                 p = Peer{};
                 p.known = true;
                 p.addr = from;
+                p.boot = boot_no;
+                p.secret = had;
                 while (!p.secret) {
                     uint8_t b[8];
                     random_bytes(b, sizeof b);
@@ -1516,6 +1665,7 @@ struct Session::State {
                 }
                 say("player at %s takes seat %d", to_string(from).c_str(), got);
             }
+            p.addr = from;
             p.heard = now;
             Writer w;
             head(w, PONG);
@@ -1623,6 +1773,8 @@ struct Session::State {
             case BYE:
                 if (started && !ended) {
                     end_match(END_LEFT, players(1u << s) + " left the match", 1u << s);
+                } else if (!started && cfg.again) {
+                    left_again |= 1u << s;
                 }
                 break;
         }
@@ -1714,13 +1866,15 @@ struct Session::State {
             uint8_t got = r.u8();
             uint8_t n = r.u8();
             uint64_t secret = r.u64();
-            if (r.bad || started || from != h.addr || got < 1 || got >= MAX_SEATS || n < 2 || n > MAX_SEATS ||
+            if (r.bad || started || (from != h.addr && !cfg.again) || got < 1 || got >= MAX_SEATS || n < 2 || n > MAX_SEATS ||
                 got >= n || !secret) {
                 return;
             }
+            h.addr = from;
             h.heard = now_ms();
             seat = got;
             seats = n;
+            match_gen = gen;
             h.secret = secret;
             if (h.pongs.size() < size_t(HS_SAMPLES)) {
                 // The HELLOs sent before the host's first answer waited in its socket while its game started: their
@@ -1824,7 +1978,17 @@ struct Session::State {
                     guest_rsync(r);
                 }
                 break;
+            case AGAIN:
+                if (started && !ended && gen > match_gen) {
+                    say("the match starts again");
+                    ended = starts_again = true;
+                    again_gen = gen;
+                }
+                break;
             case BYE:
+                if (!started && cfg.again && error.empty()) {
+                    error = "The host ended the match";
+                }
                 if (started && !ended) {
                     uint8_t code = r.u8();
                     uint32_t who = r.u8() & ((1u << seats) - 1) & ~(1u << seat);  // not this copy: then it's the host's end
@@ -1977,6 +2141,11 @@ struct Session::State {
         if (restart_pending || ended) {
             return;
         }
+        if (!game.restart && party_saved && cfg.returns < MAX_RETURNS) {
+            say("%s: everyone starts the match again from the last turn's save", why.c_str());
+            start_again(0);
+            return;
+        }
         std::vector<uint8_t> save = game.turn_save ? game.turn_save() : std::vector<uint8_t>{};
         if (!game.restart || save.empty() || stats.restarts >= MAX_RESTARTS) {
             say("%s, and %s: the match ends", why.c_str(),
@@ -1991,6 +2160,34 @@ struct Session::State {
             peers[s].restart_out.start(BLOB_RESTART, match_gen + 1, save);
         }
     }
+
+    // Host: seat s's player is back in a new copy, which can only start the match from its beginning (0: nobody is, but
+    // the games differ and no repair held): everyone does, from the last turn's save (the caller's, with again()). This
+    // session ends with it, and says so to the others; the next one says it again to whoever didn't hear.
+    void start_again(int s) {
+        if (ended) {
+            return;
+        }
+        if (cfg.returns >= MAX_RETURNS) {
+            end_match(END_TIMEOUT, "The game closed again and again in the same turn", 1u << s);
+            return;
+        }
+        ended = starts_again = true;
+        match_gen = again_gen = cfg.gen + AGAIN_GENS;
+        for (int k = 0; k < 3; k++) {
+            for (int to = 1; to < seats; to++) {
+                if (to != s) call_again(to);
+            }
+        }
+    }
+
+    void call_again(int to) {
+        Writer w;
+        head(w, AGAIN);
+        send(to, w);
+    }
+
+    Result over() const { return starts_again ? Result::Again : Result::Ended; }
 
     // "Player 2 and Player 3", of a mask of seats.
     static std::string players(uint32_t who) {
@@ -2032,6 +2229,7 @@ struct Session::State {
                 send(s, w);
             }
         }
+        sync_relay();
         if (game.show_message) {
             game.show_message("The match is over", why);
         }
@@ -2185,10 +2383,26 @@ struct Session::State {
 
     // Seconds with no word from the copy the frame waits for, past which the match ends. A guest who still hears the host
     // leaves it to the host, who knows which player is gone and tells everyone.
+    int64_t wait_limit() const {
+        return played < 60 ? std::max<int64_t>(int64_t(cfg.give_up_ms) * 3, cfg.wait_ms) : int64_t(cfg.wait_ms);
+    }
+
     bool gave_up(int64_t since) {
-        int64_t limit = int64_t(cfg.give_up_ms) * (played < 60 ? 3 : 1);
-        if (!host && host_heard()) limit += HOST_ENDS_MS;
-        return now_ms() - since > limit;
+        return now_ms() - since > wait_limit() + (!host && host_heard() ? HOST_ENDS_MS : 0);
+    }
+
+    // The box over a long wait. True: the host's player waits no more.
+    bool say_waiting(uint32_t who, int64_t since, int64_t limit) {
+        int64_t now = now_ms();
+        if (!game.waiting || !who || now - since < WAIT_SAY_MS || now - last_wait_said < HOLD_EVERY_MS) {
+            return false;
+        }
+        last_wait_said = now;
+        Waiting w;
+        w.who = who;
+        w.seconds = uint32_t(std::max<int64_t>(0, limit - (now - since) + 999) / 1000);
+        w.host = host;
+        return game.waiting(w) && host;
     }
 
     // ---- repair, host side ----
@@ -2514,7 +2728,7 @@ struct Session::State {
         hold(false, last_hold);
         agreed_out = local;
         if (ended) {
-            return Result::Ended;
+            return over();
         }
         match_gen = host ? match_gen + 1 : restart_in.gen;
         stats.restarts++;
@@ -2707,7 +2921,7 @@ struct Session::State {
     Result frame(uint8_t* mem, const Inputs& local, Inputs& out) {
         if (!started || ended) {
             out = local;
-            return Result::Ended;
+            return over();
         }
         rdram = mem;
         uint32_t t = played;
@@ -2757,9 +2971,13 @@ struct Session::State {
                 holding = true;
                 hold(true, last_hold);
             }
+            uint32_t who = missing(t);
+            bool named = who && (host || host_heard());
+            if (say_waiting(named ? who : 1u, t0, wait_limit())) {
+                end_match(END_TIMEOUT, "You stopped waiting for " + players(who), who);
+                break;
+            }
             if (gave_up(t0)) {
-                uint32_t who = missing(t);
-                bool named = who && (host || host_heard());
                 end_match(END_TIMEOUT, (named ? players(who) : std::string("The host")) + " stopped answering", who);
                 break;
             }
@@ -2770,12 +2988,12 @@ struct Session::State {
             hold(false, last_hold);
             stats.wait_max_ms = std::max<uint32_t>(stats.wait_max_ms, uint32_t(now_ms() - t0));
         }
-        if (restart_pending) {
-            return finish_restart(out, local);
-        }
         if (ended) {
             out = local;
-            return Result::Ended;
+            return over();
+        }
+        if (restart_pending) {
+            return finish_restart(out, local);
         }
         out = agreed.get(t);
         // the slack each seat's report for t had here: how long before this frame asked for it it came
@@ -2943,6 +3161,43 @@ void Session::leave() {
     }
 }
 
+Config Session::again() const {
+    const State& s = *s_;
+    Config c = s.cfg;
+    c.again = true;
+    c.port = local_port();
+    c.seats = s.seats;
+    c.gen = s.starts_again ? s.again_gen : s.cfg.gen + AGAIN_GENS;
+    c.returns = s.cfg.returns + 1;
+    c.go_on = s.party_saved;
+    std::fill(std::begin(c.seat_secret), std::end(c.seat_secret), 0);
+    if (s.host) {
+        c.role = Role::Host;
+        for (int k = 1; k < s.seats; k++) {
+            c.seat_secret[k] = s.peers[k].secret;
+            c.seat_addr[k] = s.peers[k].addr;
+        }
+    } else {
+        c.role = Role::Join;
+        c.want_seat = s.seat;
+        c.host = s.peers[0].addr;
+        c.seat_secret[s.seat] = s.peers[0].secret;
+    }
+    return c;
+}
+
+UdpSocket Session::take_socket() {
+    s_->stop_inbox();
+    return std::move(s_->sock);
+}
+
+bool Session::go_on() const { return s_->party_saved; }
+
+void Session::turn_saved(bool party) {
+    s_->party_saved = party;
+    if (party) s_->cfg.returns = 0;
+}
+
 int Session::seat() const { return s_->seat; }
 int Session::seats() const { return s_->seats; }
 int Session::delay() const { return int(s_->delay); }
@@ -2956,6 +3211,7 @@ int Session::port_seat(int port) const {
     return port >= 0 && port < PORTS && s_->pmap[port] ? (s_->pmap[port] - 1) / 4 : -1;
 }
 uint16_t Session::local_port() const { return s_->sock.is_open() ? s_->sock.local_addr().port : 0; }
+Addr Session::local_addr6() const { return s_->sock.is_open() ? s_->sock.local_addr6() : Addr{}; }
 
 // ---- the environment ----
 
@@ -2992,7 +3248,7 @@ void test_settings_from_env(Config& c) {
         }
     }
     if (number(env("MPNET_SNAPS"), n)) c.snaps = int(n);
-    if (number(env("MPNET_GIVE_UP"), n) && n > 0) c.give_up_ms = uint32_t(n * 1000);
+    if (number(env("MPNET_GIVE_UP"), n) && n > 0) c.give_up_ms = c.wait_ms = uint32_t(n * 1000);
     if (env("MPNET_NO_REPAIR") == "1") c.repair = false;
 }
 
@@ -3058,23 +3314,25 @@ bool online_menu_on() {
 
 namespace {
 constexpr uint8_t EXTRA_MARK[4] = {'M', 'P', 'X', 'S'};
-}
+constexpr uint8_t PARTY_MARK[4] = {'M', 'P', 'X', 'P'};
 
-std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra) {
+std::vector<uint8_t> join_marked(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra,
+                                 const uint8_t* mark) {
     std::vector<uint8_t> out = game;
     out.insert(out.end(), extra.begin(), extra.end());
     for (int i = 0; i < 4; i++) {
         out.push_back(uint8_t(uint32_t(extra.size()) >> (8 * i)));
     }
-    out.insert(out.end(), EXTRA_MARK, EXTRA_MARK + 4);
+    out.insert(out.end(), mark, mark + 4);
     return out;
 }
 
-void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra) {
+void split_marked(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra,
+                  const uint8_t* mark) {
     game = joined;
     extra.clear();
     size_t n = joined.size();
-    if (n < 8 || !std::equal(EXTRA_MARK, EXTRA_MARK + 4, joined.end() - 4)) {
+    if (n < 8 || !std::equal(mark, mark + 4, joined.end() - 4)) {
         return;
     }
     uint32_t size = 0;
@@ -3086,6 +3344,23 @@ void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, 
     }
     game.assign(joined.begin(), joined.end() - 8 - size);
     extra.assign(joined.end() - 8 - size, joined.end() - 8);
+}
+}  // namespace
+
+std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra) {
+    return join_marked(game, extra, EXTRA_MARK);
+}
+
+void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra) {
+    split_marked(joined, game, extra, EXTRA_MARK);
+}
+
+std::vector<uint8_t> join_party(const std::vector<uint8_t>& save, const std::vector<uint8_t>& party) {
+    return join_marked(save, party, PARTY_MARK);
+}
+
+void split_party(const std::vector<uint8_t>& joined, std::vector<uint8_t>& save, std::vector<uint8_t>& party) {
+    split_marked(joined, save, party, PARTY_MARK);
 }
 
 }  // namespace netplay
