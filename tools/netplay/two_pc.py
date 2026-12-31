@@ -1,11 +1,11 @@
 """A match between two real computers over the network between them, joined by a room code as players do: a
 pc_seat.py on this Windows PC and one on a Linux host with an NVIDIA GPU (in a container, the same Windows program
-under Wine), then what the two recorded compared frame by frame, and the lag each player had.
+under Wine, or the Linux release with --remote-zip), then what the two recorded compared frame by frame, and the lag each player had.
 
   python -I two_pc.py --game-zip <release zip> --rom <ROM here> --remote-rom <ROM there> --game-id <id>
       --ssh <host> --remote <folder there> --out <folder here>
       --pads-host script:<file> [--pads-join random:2] [--host local|remote] [--seconds 300] [--title-only]
-      [--local-window 1280x720] [--remote-window 1280x720] [--env NAME=VALUE]... [--image <image>]
+      [--remote-zip <the release's Linux .tar.gz>] [--local-window 1280x720] [--remote-window 1280x720] [--env NAME=VALUE]... [--image <image>]
       [--host-save <file>] [--local-config <folder>] [--remote-config <folder>] [--more-rom <file here>=<file there>=<name>]...
       [--local-run "<command that runs the rest>"] [--remote-run "<the same, with {docker} in it>"] [--check]
 
@@ -106,6 +106,7 @@ def main():
     ap.add_argument('--check', action='store_true')
     for a in ('--game-zip', '--rom', '--remote-rom', '--game-id', '--ssh', '--remote', '--local-config', '--remote-config'):
         ap.add_argument(a, default='')
+    ap.add_argument('--remote-zip', default='', help='the archive the other side plays (a .tar.gz: the Linux program); none: --game-zip')
     ap.add_argument('--host', choices=('local', 'remote'), default='local')
     ap.add_argument('--seconds', type=float, default=300)
     ap.add_argument('--shot-every', type=float, default=60, help='s between pictures: one stops a game under Wine for 0.1-0.2 s')
@@ -133,9 +134,14 @@ def main():
         sys.exit('%s is there already' % out)
     os.makedirs(out)
     name = os.path.basename(out)
-    zname = os.path.basename(o.game_zip)
-    top = zname[:-4]
-    exe = zname.split('-')[0] + '.exe'
+
+    def archive(path):  # its name, the folder in it and the program in that
+        n = os.path.basename(path)
+        if n.endswith('.tar.gz'):
+            return n, n[:-7], n.split('-')[0]
+        return n, n[:-4], n.split('-')[0] + '.exe'
+    zname, top, exe = archive(o.game_zip)
+    far_zip, far_top, far_exe = archive(o.remote_zip or o.game_zip)
     with zipfile.ZipFile(o.game_zip) as z:
         z.extractall(os.path.join(out, 'game'))
     far = '%s/runs/%s' % (o.remote.rstrip('/'), name)
@@ -147,8 +153,10 @@ def main():
         subprocess.run(['scp', '-q', '-r', *a], check=True)
 
     r = ssh('mkdir -p %s/runs %s/tools && cd %s && (test -d games/%s || (test -f zips/%s && '
-            'mkdir -p games && cd games && python3 -m zipfile -e ../zips/%s .)) && test -f games/%s/%s && '
-            'mkdir %s %s/remote && echo ok' % (o.remote, o.remote, o.remote, top, zname, zname, top, exe, far, far))
+            'mkdir -p games && cd games && %s ../zips/%s%s)) && test -f games/%s/%s && '
+            'mkdir %s %s/remote && echo ok' % (
+                o.remote, o.remote, o.remote, far_top, far_zip, *(('tar xzf', far_zip, '') if far_zip.endswith('.tar.gz')
+                else ('python3 -m zipfile -e', far_zip, ' .')), far_top, far_exe, far, far))
     if 'ok' not in r.stdout:
         sys.exit('the remote side has no game: %s' % r.stderr)
     scp(os.path.join(HERE, 'pc_seat.py'), os.path.join(HERE, 'pc_seat.sh'), '%s:%s/tools/' % (o.ssh, o.remote))
@@ -166,7 +174,7 @@ def main():
 
     def seat(where):
         role = 'host' if o.host == where else 'join'
-        a = [role, '--exe', exe, '--game-id', o.game_id, '--seconds', str(o.seconds), '--shot-every', str(o.shot_every), '--name',
+        a = [role, '--exe', exe if where == 'local' else far_exe, '--game-id', o.game_id, '--seconds', str(o.seconds), '--shot-every', str(o.shot_every), '--name',
              'Host' if role == 'host' else 'Guest', '--pads', near_pads if where == 'local' else far_pads,
              '--window', o.local_window if where == 'local' else o.remote_window]
         for e in o.env:
@@ -185,7 +193,7 @@ def main():
     there = ['docker', 'run'] + shlex.split(o.docker_args) + [
         '-v', '%s:/work' % o.remote, '-v', '%s:/rom.z64:ro' % o.remote_rom] + [
         a for i, (_, file, _n) in enumerate(more) for a in ('-v', '%s:/rom%d.z64:ro' % (file, i))] + [
-        o.image, 'bash', '/work/tools/pc_seat.sh'] + seat('remote') + ['--game', '/work/games/' + top, '--rom', '/rom.z64', '--out', '/work/runs/%s/remote' % name]
+        o.image, 'bash', '/work/tools/pc_seat.sh'] + seat('remote') + ['--game', '/work/games/' + far_top, '--rom', '/rom.z64', '--out', '/work/runs/%s/remote' % name]
     for i, (_, _file, n) in enumerate(more):
         there += ['--more-rom', '/rom%d.z64=%s' % (i, n)]
     if o.host_save and o.host == 'remote':

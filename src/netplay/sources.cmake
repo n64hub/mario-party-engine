@@ -43,6 +43,22 @@ file(CONFIGURE OUTPUT ${MP_ONLINE_PLAY_CPP} CONTENT "@MP_ONLINE_PLAY_CODE@" @ONL
 unset(MP_ONLINE_PLAY_BYTES)
 unset(MP_ONLINE_PLAY_CODE)
 unset(MP_ONLINE_PLAY_ART)
+# The game's code, which two copies must share to play (game_code.cmake), made anew in every build, after the patches. A
+# program made from more than its game's checkout names the rest in MP_GAME_CODE_MORE before this file is included.
+set(MP_GAME_CODE_DIR ${CMAKE_BINARY_DIR}/mario-party-engine/src/netplay)
+if (NOT PROJECT_NAME STREQUAL "netplay_core")
+    set(MP_GAME_CODE_BUILT "")
+    if (MP_PATCHES)
+        set(MP_GAME_CODE_BUILT ${CMAKE_SOURCE_DIR}/patches/patches.bin)
+    endif()
+    add_custom_target(mp_game_code
+        COMMAND ${CMAKE_COMMAND} "-DGAME=${CMAKE_SOURCE_DIR}" "-DOUT=${MP_GAME_CODE_DIR}"
+            "-DBUILT=${MP_GAME_CODE_BUILT}" "-DMORE=${MP_GAME_CODE_MORE}" -P ${CMAKE_CURRENT_LIST_DIR}/game_code.cmake
+        DEPENDS ${MP_GAME_CODE_BUILT}
+        BYPRODUCTS ${MP_GAME_CODE_DIR}/game_code.cpp
+        COMMENT "The game's code for online play" VERBATIM)
+    set_source_files_properties(${MP_GAME_CODE_DIR}/game_code.cpp PROPERTIES GENERATED TRUE)
+endif()
 set(MP_NETPLAY_SOURCES
     ${MP_NETPLAY_CORE_SOURCES}
     ${CMAKE_CURRENT_LIST_DIR}/engine_native.cpp
@@ -50,6 +66,7 @@ set(MP_NETPLAY_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/online_look.cpp
     ${CMAKE_CURRENT_LIST_DIR}/online_screen.cpp
     ${MP_ONLINE_PLAY_CPP}
+    ${MP_GAME_CODE_DIR}/game_code.cpp
     ${CMAKE_CURRENT_LIST_DIR}/room_natives.cpp
     ${CMAKE_CURRENT_LIST_DIR}/room_overlay.cpp
 )
