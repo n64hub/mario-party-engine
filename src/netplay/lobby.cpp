@@ -19,7 +19,10 @@ namespace netplay {
 namespace {
 
 constexpr uint32_t MAGIC = 0x424C504Du;  // "MPLB"
-constexpr uint8_t VERSION = 3;  // 2: the cookie, and the guest's id back in ROOM and BYE; 3: LINK, the guests' own links
+// 2: the cookie, and the guest's id back in ROOM and BYE; 3: LINK, the guests' own links; 4: IPv6, and several addresses
+// for a guest
+constexpr uint8_t VERSION = 4;
+constexpr uint8_t OLDEST_TOLD = 2;  // an older game from this version on can read why it isn't let in
 enum Type : uint8_t { HI = 1, SET, ROOM, BYE, COOKIE, LINK };
 constexpr size_t MAX_PACKET = 1400;
 constexpr size_t SET_PIECE = 1100;
@@ -28,6 +31,7 @@ constexpr size_t MAX_NAME = 24;
 constexpr size_t MAX_LINES_BYTES = 900;
 constexpr int64_t TICK_MS = 100;
 constexpr size_t LINK_SIZE = 16 + 8 + 2;   // the head, the pair's secret, the two seats
+constexpr size_t MAX_ADDRS = 3;            // a guest's addresses in another's ROOM
 constexpr int64_t LINK_HEARD_MS = 1000;    // a guest heard from this recently is linked to
 constexpr int64_t LINK_WAIT_MS = 2000;     // two guests in the room this long without a link: through the host
 
@@ -158,13 +162,11 @@ struct Lobby::State {
     // COOKIE, smaller than the HI, and nothing more. Kept nowhere: it is a hash of the address with a secret.
     uint64_t cookie_secret[4] = {random64(), random64(), random64(), random64()};
     uint64_t cookie_for(uint64_t id, Addr from) const {
-        uint8_t b[32 + 8 + 4 + 2];
-        for (int i = 0; i < 32; i++) b[i] = uint8_t(cookie_secret[i / 8] >> (8 * (i % 8)));
-        for (int i = 0; i < 8; i++) b[32 + i] = uint8_t(id >> (8 * i));
-        for (int i = 0; i < 4; i++) b[40 + i] = uint8_t(from.ip >> (8 * i));
-        b[44] = uint8_t(from.port);
-        b[45] = uint8_t(from.port >> 8);
-        auto h = sha256(b, sizeof b);
+        Writer w;
+        for (uint64_t s : cookie_secret) w.u64(s);
+        w.u64(id);
+        put_addr(w.b, from);
+        auto h = sha256(w.b.data(), w.b.size());
         uint64_t c = 0;
         for (int i = 0; i < 8; i++) c |= uint64_t(h[i]) << (8 * i);
         return c | 1;  // never 0, a guest's "none yet"
@@ -177,15 +179,10 @@ struct Lobby::State {
     // the other guests, as the host's ROOM says them: where to send our LINK, and when theirs last came
     struct Other {
         int seat = 0;
-        Addr addr;
+        std::vector<Addr> addrs;  // only those a guest may send to (sendable): with none, the pair is through the host
         uint64_t secret = 0;
         int64_t heard = 0;
-        // an address no guest should send to (none, a broadcast or multicast one, or this machine's own unless the
-        // host is on it), as the match's START has it: kept unsent to, so that pair shows as through the host
-        bool sendable(Addr host) const {
-            uint32_t top = addr.ip >> 24;
-            return addr.port && top != 0 && top < 224 && (top != 127 || (host.ip >> 24) == 127);
-        }
+        Addr at;                  // where it was heard: the match's link starts there
     };
     std::vector<Other> others;
     int64_t heard = 0, started_ms = 0;
@@ -308,6 +305,22 @@ struct Lobby::State {
         send_via(via, to, w);
     }
 
+    // A guest with an older game, which would wait and then say that nobody answered: a BYE as its own version has it
+    // (the same head and layout since OLDEST_TOLD). No seat is taken and nothing is kept, and it is about its HI's size.
+    void host_older(uint8_t version, Reader& r, Addr from) {
+        if (version < OLDEST_TOLD || version >= VERSION || r.u8() != HI) return;
+        r.u16();
+        if (r.u64() != opt.key) return;
+        uint64_t id = r.u64();
+        if (r.bad) return;
+        Writer w;
+        head(w, BYE);
+        w.b[4] = version;
+        w.u64(id);
+        w.text("Your game is older than the host's: update it.", 200);
+        send(from, w);
+    }
+
     void host_packet(uint8_t type, Reader& r, Addr from, int64_t now) {
         if (type == LINK) return;  // the guests' own, never the host's
         uint64_t id = r.u64();
@@ -414,8 +427,13 @@ struct Lobby::State {
         for (int k = 1; k < MAX_SEATS; k++) {
             if (k == s || !guests[k].in) continue;
             w.u8(uint8_t(k));
-            w.u32(guests[k].addr.ip);
-            w.u16(guests[k].addr.port);
+            std::vector<Addr> at{guests[k].addr};
+            if (opt.also_at) {
+                for (const Addr& a : opt.also_at(guests[k].addr)) at.push_back(a);
+            }
+            if (at.size() > MAX_ADDRS) at.resize(MAX_ADDRS);
+            w.u8(uint8_t(at.size()));
+            for (const Addr& a : at) put_addr(w.b, a);
             w.u64(pair_secret[s][k]);
         }
         w.u8(uint8_t(v.via_host.size()));
@@ -506,12 +524,20 @@ struct Lobby::State {
         for (int i = 0; i < n_others && i < MAX_SEATS && !r.bad; i++) {
             Other o;
             o.seat = r.u8();
-            o.addr.ip = r.u32();
-            o.addr.port = r.u16();
+            int n_addrs = r.u8();
+            if (n_addrs > int(MAX_ADDRS)) r.bad = true;
+            for (int k = 0; k < n_addrs && !r.bad; k++) {
+                Addr a = read_addr(r);
+                if (sendable(a, host_addr.loopback())) o.addrs.push_back(a);
+            }
             o.secret = r.u64();
             // a LINK heard before stays heard while the host still says the same seat, address and secret
             for (auto& old : others) {
-                if (old.seat == o.seat && old.addr == o.addr && old.secret == o.secret) o.heard = old.heard;
+                if (old.seat == o.seat && old.secret == o.secret &&
+                    std::find(o.addrs.begin(), o.addrs.end(), old.at) != o.addrs.end()) {
+                    o.heard = old.heard;
+                    o.at = old.at;
+                }
             }
             if (o.seat > 0 && o.seat < MAX_SEATS && o.seat != seat) others_.push_back(o);
         }
@@ -557,6 +583,12 @@ struct Lobby::State {
             c.delay = delay;
             c.key = opt.key;
             c.port_map = mports;
+            // the match's seats are the room's, packed (host_go): its links start where the LINKs were heard
+            for (auto& o : others) {
+                int m = 1;
+                for (auto& p : v.players) m += p.seat > 0 && p.seat < o.seat;
+                if (o.heard && m < MAX_SEATS) c.peer_via[m] = o.at;
+            }
             make_match(c, new_save);
         }
     }
@@ -577,16 +609,15 @@ struct Lobby::State {
         }
         w.u8(hears);
         send(host_addr, w);
-        // each other guest's LINK: 26 bytes to each of at most 3, every 100 ms
+        // each other guest's LINK: 26 bytes to each address (3 at most) of at most 2 guests, every 100 ms
         if (my_seat > 0) {
             for (auto& o : others) {
-                if (!o.sendable(host_addr)) continue;
                 Writer l;
                 head(l, LINK);
                 l.u64(o.secret);
                 l.u8(uint8_t(my_seat));
                 l.u8(uint8_t(o.seat));
-                send(o.addr, l);
+                for (const Addr& a : o.addrs) send(a, l);
             }
         }
         // the piece of the game set the host lacks next (it takes them only in order), resent until it has it
@@ -602,13 +633,18 @@ struct Lobby::State {
         }
     }
 
-    // Another guest's LINK: only from the address the host gave for its seat, with their pair's secret, to my seat.
+    // Another guest's LINK: only from an address the host gave for its seat, with their pair's secret, to my seat.
     void guest_link(Reader& r, Addr from, size_t n, int64_t now) {
         uint64_t secret = r.u64();
         int seat = r.u8(), to = r.u8();
         if (r.bad || n != LINK_SIZE || to != my_seat || my_seat <= 0) return;
         for (auto& o : others) {
-            if (o.seat == seat && o.addr == from && o.secret == secret) o.heard = now;
+            if (o.seat != seat || o.secret != secret) continue;
+            if (std::find(o.addrs.begin(), o.addrs.end(), from) == o.addrs.end()) continue;
+            // it comes over every way that works: the first stays the link's, while it is heard
+            if (o.at != from && o.heard && now - o.heard < LINK_HEARD_MS) continue;
+            o.at = from;
+            o.heard = now;
         }
     }
 
@@ -639,18 +675,22 @@ struct Lobby::State {
             std::lock_guard<std::mutex> lock(m);
             for (int k = 0; n > 0 && k < 64; k++) {
                 Reader r(buf, size_t(n));
-                if (r.u32() == MAGIC && r.u8() == VERSION) {
+                const bool ours = r.u32() == MAGIC;
+                const uint8_t version = r.u8();
+                if (ours && version == VERSION) {
                     uint8_t type = r.u8();
                     r.u16();
                     if (r.u64() == opt.key && !r.bad) {
                         if (host) {
                             host_packet(type, r, from, now);
-                        } else if (from == host_addr || from.ip == 0) {
+                        } else if (from == host_addr || !from.set()) {
                             guest_packet(type, r, now);
                         } else if (type == LINK) {
                             guest_link(r, from, size_t(n), now);
                         }
                     }
+                } else if (ours) {
+                    if (host) host_older(version, r, from);
                 } else if (opt.other) {
                     opt.other(sock, buf, size_t(n), from);
                 }
@@ -690,7 +730,7 @@ struct Lobby::State {
                     close(heard ? "The host stopped answering."
                                 : "No answer from " + to_string(host_addr) +
                                       ". Check the address, and that the host's port is open (forwarded on the "
-                                      "router, or opened by UPnP).");
+                                      "router, or opened by UPnP), and that you both have the game's same version.");
                     break;
                 }
                 if (now - last_tick >= TICK_MS) {
@@ -862,6 +902,7 @@ Lobby::Match Lobby::take_match() {
     s_->done = true;
     s_->opt.tick = nullptr;  // a room code's mailbox closes: the room is done with it
     s_->opt.other = nullptr;
+    s_->opt.also_at = nullptr;
     m.config = s_->match.config;
     m.new_save = s_->match.new_save;
     m.socket = std::move(s_->sock);

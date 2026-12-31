@@ -65,6 +65,13 @@ add_executable(netplay_room_code test/room_code.cpp)
 target_link_libraries(netplay_room_code PRIVATE netplay_core)
 add_test(NAME netplay_room_code COMMAND netplay_room_code)
 
+# The hole punch's lines, addresses and probes, and a punch between two sockets here (tools/netplay/test_punch.sh runs
+# the same program behind emulated routers).
+add_executable(netplay_punch ../../tools/netplay/punch_cli.cpp)
+target_link_libraries(netplay_punch PRIVATE netplay_core)
+target_include_directories(netplay_punch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME netplay_punch COMMAND netplay_punch selftest)
+
 # Online's pages in a game's own menus: two players' presses, over real rooms on this machine.
 add_executable(netplay_room_pages test/room_pages.cpp)
 target_link_libraries(netplay_room_pages PRIVATE netplay_core)

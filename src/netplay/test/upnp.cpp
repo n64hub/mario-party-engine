@@ -274,6 +274,31 @@ void test_behind() {
     CHECK(f && f->behind_another_router(), "why: %s", why.c_str());
 }
 
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+// The router asked for its internet address alone (a room code's gather): nothing is opened on it.
+void test_address() {
+    FakeRouter r;
+    r.ext_ip = "100.72.1.2";
+    const Addr at = r.options().search;
+    set_env("MPNET_UPNP_SSDP", to_string(at).c_str());
+    CHECK(router_internet_ip() == 0x64480102u, "%08x", router_internet_ip());
+    {
+        std::lock_guard<std::mutex> lock(r.m);
+        CHECK(r.forwards.empty(), "%zu forwards", r.forwards.size());
+    }
+    set_env("MPNET_UPNP", "0");
+    CHECK(router_internet_ip() == 0, "asked with UPnP off");
+    set_env("MPNET_UPNP", "");
+    set_env("MPNET_UPNP_SSDP", "");
+}
+
 void test_ours() {
     FakeRouter r;
     r.forwards[17100] = Forward{"127.0.0.1", 17100, kUpnpDescription, 3600};  // a crashed game's
@@ -348,6 +373,7 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"open", test_open}, {"taken", test_taken}, {"permanent", test_permanent}, {"behind", test_behind},
+                 {"address", test_address},
                  {"ours", test_ours}, {"none", test_none},   {"elsewhere", test_elsewhere}, {"parts", test_parts}};
     for (auto& t : tests) {
         bool want = argc == 1;

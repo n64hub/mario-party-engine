@@ -75,7 +75,8 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-constexpr uint8_t VERSION = 5;  // 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER
+// 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: IPv6 addresses in START
+constexpr uint8_t VERSION = 6;
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -453,6 +454,7 @@ struct Peer {
     // whether the address the host gave can be sent to (else only once that guest's PEER comes); its have[seat] is
     // how far it has this copy's reports, sent_upto[seat] how far the last PEER to it went
     int64_t link_heard = 0, link_sent = 0;
+    int64_t addr_heard = 0;  // its last PEER from addr itself
     bool link_to = false, link_told = false;  // told: the log said it hasn't opened
     // connecting (guest): the round trips, and when the host first answered
     std::vector<int64_t> pongs;
@@ -903,8 +905,7 @@ struct Session::State {
                 if (k == s) continue;
                 const Addr& a = peers[k].addr;
                 b.push_back(uint8_t(k));
-                for (int i = 0; i < 4; i++) b.push_back(uint8_t(a.ip >> (8 * i)));
-                for (int i = 0; i < 2; i++) b.push_back(uint8_t(a.port >> (8 * i)));
+                put_addr(b, a);
                 for (int i = 0; i < 8; i++) b.push_back(uint8_t(pair[s][k] >> (8 * i)));
             }
             peers[s].start_out.start(BLOB_START, 1, std::move(b));
@@ -1111,7 +1112,8 @@ struct Session::State {
     // A guest's START: the other guests (seat, address, the pair's secret). Each is a peer from now on, whose PEERs
     // are believed with that secret alone. An address the host gives that no guest should send to (none, a broadcast
     // or multicast one, or this machine's own unless the host is on it) is kept unsent to: that guest's link opens only
-    // from its side (its PEERs say where it is). Config::peer_via stands in for an address (the harness's links).
+    // from its side (its PEERs say where it is). Config::peer_via stands in for an address (where the
+    // room heard that guest, or the harness's links).
     bool take_others(Reader& r) {
         uint8_t count = r.u8();
         if (r.bad || seats < 2 || seats > MAX_SEATS || count != seats - 2) {
@@ -1119,16 +1121,13 @@ struct Session::State {
         }
         for (uint8_t i = 0; i < count; i++) {
             int k = r.u8();
-            Addr a;
-            a.ip = r.u32();
-            a.port = r.u16();
+            Addr a = read_addr(r);
             uint64_t secret = r.u64();
             if (r.bad || k < 1 || k >= seats || k == seat || peers[k].known || !secret) {
                 return false;
             }
-            uint32_t top = a.ip >> 24;
-            bool ok = a.ip && a.port && top != 0 && top < 224 && (top != 127 || (cfg.host.ip >> 24) == 127);
-            if (cfg.peer_via[k].ip) {
+            bool ok = sendable(a, cfg.host.loopback());
+            if (cfg.peer_via[k].set()) {
                 a = cfg.peer_via[k];
                 ok = true;
             }
@@ -1454,13 +1453,18 @@ struct Session::State {
         }
         read_reports(r, &reps[k], cur_at);
         Peer& p = peers[k];
-        if (!p.link_heard || !p.link_to || from != p.addr) {
+        const int64_t now = now_ms();
+        // Two guests may reach each other in two ways (IPv4 and IPv6) and start on one each. The one with the lower
+        // seat stays on its own while it is heard there, and the other follows, or they would swap for ever.
+        const bool stay = seat < k && p.link_to && from != p.addr && p.addr_heard && now - p.addr_heard < LINK_LIVE_MS;
+        if (!stay) p.addr_heard = now;
+        if (!stay && (!p.link_heard || !p.link_to || from != p.addr)) {
             say("seat %d's player: linked straight, at %s", k, to_string(from).c_str());
             p.addr = from;
             p.link_to = true;
         }
         stats.linked |= 1u << k;
-        p.link_heard = now_ms();
+        p.link_heard = now;
         p.have[seat] = std::max(p.have[seat], std::min(have, reps[seat].upto));
     }
 
@@ -1473,11 +1477,11 @@ struct Session::State {
         }
         // a seat the room gave to an address is that address's alone; an address with a seat of its own gets no other
         for (int s = 1; s < seats; s++) {
-            if (cfg.seat_addr[s].ip && cfg.seat_addr[s] == from) {
+            if (cfg.seat_addr[s].set() && cfg.seat_addr[s] == from) {
                 return s;
             }
         }
-        auto free = [&](int s) { return !cfg.seat_addr[s].ip && (!peers[s].known || peers[s].refused); };
+        auto free = [&](int s) { return !cfg.seat_addr[s].set() && (!peers[s].known || peers[s].refused); };
         if (want >= 1 && want < seats && free(want)) {
             return want;
         }
