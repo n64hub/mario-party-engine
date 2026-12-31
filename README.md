@@ -64,7 +64,7 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   (Mario Party 3's Picking Panic fruit counters, at the top left of each team's half: `mp_hud_side_span_start`,
   `mp_hud_side_span_end`). A bar across the screen (Bobsled Run's progress
   bar between its two views, in Mario Party and Mario Party 2) is stretched over the window from edge to edge, its racers' icons, start and finish going
-  across it with it.
+  across it with it, and each racer's head staying where the game puts it on its sled (`mp_hud_bar_follow`).
   A sprite drawn magnified a few rows at a time (the sky behind a minigame's rules, Cast Aways' sky at 13/6 times its
   height) is filtered across each join of its strips, with no hard line along it. One whose strips are edged part way
   down a line (Mario Party 2's Honeycomb Havoc sky) has its edges moved onto lines' tops and joined so too, with no

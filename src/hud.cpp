@@ -94,6 +94,11 @@
 //   mp_hud_bar_floats is mp_hud_bar_float with several pieces, read as mp_hud_bar reads them: Mario Party 2's
 //   Bobsled Run, its tiles from the screen's left edge to 8 short of its right and its finish line, a picture of its
 //   own between them.
+//   mp_hud_bar_follow (recomp_hud_bar_follow from a game's patch) says a sprite over the bar goes with another, its
+//   lead: it is aligned by the lead's x, not its own, so the two stay as far apart as the game puts them. Each aligned
+//   by its own x, they came apart by the stretch's share of the pixels between them: Bobsled Run's heads, 14 pixels
+//   and 4 right of their sled in Mario Party, were 3 and 1 too far right of it in a 16:10 window, and the rear head,
+//   10 left of its sled in Mario Party 2, 2 too far left.
 // - mp_hud_group_killed where the sprite manager kills a group (HuSprGrpKill), and mp_hud_reset where it starts again
 //   with no groups (its init, which forgets them without killing them), so a group the board's panels or hands, a
 //   message or a corner HUD used is forgotten when it is freed, before the memory goes to another group.
@@ -955,6 +960,9 @@ namespace {
     // How many of a bar's pieces are kept: Bobsled Run's has two, its tiles and its finish post (Mario Party 2's, its
     // tiles and its finish line).
     constexpr int BAR_PIECES = 4;
+    // How many sprites that go with another over the bar are kept: Bobsled Run and Sky Pilots have four, two heads for
+    // each of two teams.
+    constexpr int BAR_FOLLOWS = 8;
     // How far in from the screen's left edge a piece of the bar may start and still be drawn from it: a tile's width.
     constexpr int BAR_GAP = 16;
 
@@ -1053,6 +1061,14 @@ namespace {
     int32_t bar_top = 0, bar_bottom = 0;
     // Whether the bar's game's sprites are Mario Party 2's (mp_hud_bar_float), x and y floats from their centre.
     bool bar_float = false;
+    // The groups over the bar that go with another (mp_hud_bar_follow), 0 for none, and the group each goes with, and
+    // their members' offset in a group.
+    struct BarFollow {
+        gpr group;
+        gpr lead;
+    };
+    BarFollow bar_follows[BAR_FOLLOWS];
+    int32_t bar_members = 0;
     // The messages' groups, 0 for none, and their members' offset in a group.
     gpr messages[MESSAGES];
     int32_t message_members = 0;
@@ -1327,7 +1343,7 @@ namespace {
     // What outlives a frame: the scene's settings, and what the game told of its groups and sprites.
     mp_rewind::Keep keep(
         panels, sides, side_members, sides_next, splits, split_members, splits_next, slides, slide_members, slides_next,
-        bar, bar_top, bar_bottom, bar_float,
+        bar, bar_top, bar_bottom, bar_float, bar_follows, bar_members,
         messages, message_members, messages_next, windows, windows_next, hand_read, picture_tint,
         sprite_drawn_past, sprite_reach_kept, nudges, lowered, zooms,
         picture_widest, picture_4x3, picture_sides, front_pictures, panels_kept,
@@ -1772,6 +1788,17 @@ namespace {
         return bar_float ? word_float(MEM_W(FLOAT_SPRITE_X, sprite)) : (float)(int16_t)MEM_H(SPRITE_X, sprite);
     }
 
+    // The sprite whose x a sprite over the bar is aligned by: the first of the group it goes with (mp_hud_bar_follow),
+    // or itself.
+    gpr bar_lead(uint8_t* rdram, gpr sprite) {
+        for (const BarFollow& known : bar_follows) {
+            if ((known.group != 0) && has_member(rdram, known.group, bar_members, sprite)) {
+                return (gpr)(int32_t)MEM_W(bar_members, known.lead);
+            }
+        }
+        return sprite;
+    }
+
     // How far the picture reaches past 4:3 on each side, in the screen's pixels, rounded up: to the window's edges, or
     // to its own in a picture that stops short of them.
     int32_t reach_past_4x3() {
@@ -2071,17 +2098,34 @@ extern "C" void mp_hud_slide_group(uint8_t* rdram, gpr group, int32_t members, i
 // two views (Mario Party's Bobsled Run), its racers' icons going from its start to its finish. Until the pieces'
 // groups are killed.
 namespace {
-    // The bar's piece i, from basic sprite id: its group and its picture's data, a pointer at data in its sprite.
-    void bar_piece(uint8_t* rdram, int32_t i, int16_t id, gpr basic, gpr groups, int32_t members, int32_t data) {
+    // The group of basic sprite id, or 0 where it has none with a sprite in it.
+    gpr basic_group(uint8_t* rdram, int16_t id, gpr basic, gpr groups) {
         if (id < 0) {
-            return;
+            return 0;
         }
         int16_t index = (int16_t)MEM_H(BASIC_GROUP, basic + id * BASIC_SIZE);
         if (index < 0) {
-            return;
+            return 0;
         }
         gpr group = (gpr)(int32_t)MEM_W(index * 4, groups);
-        if ((group == 0) || (MEM_HU(GROUP_COUNT, group) == 0)) {
+        return ((group == 0) || (MEM_HU(GROUP_COUNT, group) == 0)) ? 0 : group;
+    }
+
+    // Forgets the bar and what goes with it, for one of the game's sprites, their members' offset in a group and the
+    // rows over it as given.
+    void bar_start(int32_t members, int32_t top, int32_t bottom, bool floats) {
+        std::memset(bar, 0, sizeof(bar));
+        std::memset(bar_follows, 0, sizeof(bar_follows));
+        bar_members = members;
+        bar_top = top;
+        bar_bottom = bottom;
+        bar_float = floats;
+    }
+
+    // The bar's piece i, from basic sprite id: its group and its picture's data, a pointer at data in its sprite.
+    void bar_piece(uint8_t* rdram, int32_t i, int16_t id, gpr basic, gpr groups, int32_t members, int32_t data) {
+        gpr group = basic_group(rdram, id, basic, groups);
+        if (group == 0) {
             return;
         }
         gpr sprite = (gpr)(int32_t)MEM_W(members, group);
@@ -2092,10 +2136,7 @@ namespace {
 
 extern "C" void mp_hud_bar(uint8_t* rdram, gpr ids, int32_t count, gpr basic, gpr groups, int32_t members,
                            int32_t top, int32_t bottom) {
-    std::memset(bar, 0, sizeof(bar));
-    bar_top = top;
-    bar_bottom = bottom;
-    bar_float = false;
+    bar_start(members, top, bottom, false);
     for (int32_t i = 0; (i < count) && (i < BAR_PIECES); i++) {
         bar_piece(rdram, i, (int16_t)MEM_H(i * 2, ids), basic, groups, members, SPRITE_DATA);
     }
@@ -2106,10 +2147,7 @@ extern "C" void mp_hud_bar(uint8_t* rdram, gpr ids, int32_t count, gpr basic, gp
 // views, ten tiles of one picture, its teams' icons and its finish post over it.
 extern "C" void mp_hud_bar_float(uint8_t* rdram, int32_t id, gpr basic, gpr groups, int32_t members, int32_t top,
                                  int32_t bottom) {
-    std::memset(bar, 0, sizeof(bar));
-    bar_top = top;
-    bar_bottom = bottom;
-    bar_float = true;
+    bar_start(members, top, bottom, true);
     bar_piece(rdram, 0, (int16_t)id, basic, groups, members, FLOAT_SPRITE_DATA);
 }
 
@@ -2118,13 +2156,44 @@ extern "C" void mp_hud_bar_float(uint8_t* rdram, int32_t id, gpr basic, gpr grou
 // views, nineteen tiles of one picture and its finish line, a picture of its own, its racers' icons and its flag over it.
 extern "C" void mp_hud_bar_floats(uint8_t* rdram, gpr ids, int32_t count, gpr basic, gpr groups, int32_t members,
                                   int32_t top, int32_t bottom) {
-    std::memset(bar, 0, sizeof(bar));
-    bar_top = top;
-    bar_bottom = bottom;
-    bar_float = true;
+    bar_start(members, top, bottom, true);
     for (int32_t i = 0; (i < count) && (i < BAR_PIECES); i++) {
         bar_piece(rdram, i, (int16_t)MEM_H(i * 2, ids), basic, groups, members, FLOAT_SPRITE_DATA);
     }
+}
+
+// recomp_hud_bar_follow(group, lead), a native the patches call: the sprites of the group at group, over the bar, go
+// with the first sprite of the group at lead (0 for none any more), and are drawn as far from it as the game puts them:
+// see the header. It holds until either group is killed or another bar is made.
+namespace {
+    void bar_follow(gpr group, gpr lead) {
+        if (group == 0) {
+            return;
+        }
+        BarFollow* free = nullptr;
+        for (BarFollow& known : bar_follows) {
+            if (known.group == group) {
+                known = (lead != 0) ? BarFollow{ group, lead } : BarFollow{};
+                return;
+            }
+            if ((known.group == 0) && (free == nullptr)) {
+                free = &known;
+            }
+        }
+        if ((lead != 0) && (free != nullptr)) {
+            *free = BarFollow{ group, lead };
+        }
+    }
+}
+
+extern "C" void recomp_hud_bar_follow(uint8_t* rdram, recomp_context* ctx) {
+    bar_follow((gpr)(int32_t)ctx->r4, (gpr)(int32_t)ctx->r5);
+}
+
+// mp_hud_bar_follow(id, lead, basic, groups): recomp_hud_bar_follow with basic sprites' indexes, as mp_hud_bar_float
+// has them. Called again for the same sprites it changes nothing, so a hook may call it each frame.
+extern "C" void mp_hud_bar_follow(uint8_t* rdram, int32_t id, int32_t lead, gpr basic, gpr groups) {
+    bar_follow(basic_group(rdram, (int16_t)id, basic, groups), basic_group(rdram, (int16_t)lead, basic, groups));
 }
 
 extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
@@ -2153,6 +2222,11 @@ extern "C" void mp_hud_group_killed(uint8_t* rdram, gpr group) {
             piece.group = 0;
         }
     }
+    for (BarFollow& known : bar_follows) {
+        if ((known.group == group) || (known.lead == group)) {
+            known = BarFollow{};
+        }
+    }
     for (Window& window : windows) {
         if (window.group == group) {
             window = Window();
@@ -2175,6 +2249,7 @@ extern "C" void mp_hud_reset(uint8_t* rdram) {
     std::memset(splits, 0, sizeof(splits));
     std::memset(slides, 0, sizeof(slides));
     std::memset(bar, 0, sizeof(bar));
+    std::memset(bar_follows, 0, sizeof(bar_follows));
     for (Window& window : windows) {
         window = Window();
     }
@@ -4491,7 +4566,8 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     // the stretched bar. Its x is with its nudge's quarter pixels (recomp_hud_sprite_nudge), which the nudge draws its
     // texels right by as the screen's pixels: the alignment adds their share of the stretch, as it does the whole
     // pixels'. Bobsled Run's racers, placed at their progress's whole pixel and nudged by the part below it, moved
-    // the stretch's third of a pixel on each whole pixel and none between, a step every few game frames.
+    // the stretch's third of a pixel on each whole pixel and none between, a step every few game frames. One that goes
+    // with another (mp_hud_bar_follow), a head on its sled, is aligned by that one's x, so they stay together.
     // A sprite of a group over a split screen's piece (mp_hud_split_group): moved as far as the piece's middle is, its
     // middle's distance from the screen's times how much wider than 4:3 the pieces are drawn (camera_view.c's
     // split_times: the window's, or the picture's widest where that is narrower) less the distance it already has.
@@ -4499,8 +4575,9 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
     bool split = (panel < 0) && (side == 0) && !picture_4x3 && split_of(rdram, sprite, split_middle);
     bool over_bar = (panel < 0) && (side == 0) && !split && (with_bar == OnBar::Over);
     if (over_bar) {
-        float x = bar_sprite_x(rdram, sprite);
-        auto nudged = nudges.find(sprite);
+        gpr lead = bar_lead(rdram, sprite);
+        float x = bar_sprite_x(rdram, lead);
+        auto nudged = nudges.find(lead);
         if (nudged != nudges.end()) {
             x += nudged->second.quarters / 4.0f;
         }
