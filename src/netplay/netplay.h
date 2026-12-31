@@ -172,6 +172,10 @@ bool online_menu_on();
 std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra);
 void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra);
 
+// The same with a match's party after all of it (mp_netplay_turn_saved, engine_native.h), marked 'MPXP'.
+std::vector<uint8_t> join_party(const std::vector<uint8_t>& save, const std::vector<uint8_t>& party);
+void split_party(const std::vector<uint8_t>& joined, std::vector<uint8_t>& save, std::vector<uint8_t>& party);
+
 // Again: a player is back, and the match starts again (Session::again gives the Config that takes this copy into it).
 enum class Result { Playing, Restarted, Ended, Again };
 
@@ -215,8 +219,9 @@ public:
     UdpSocket take_socket();
     // Whether the save the match started on holds its party, for the game to go on with (Config::go_on, the host's).
     bool go_on() const;
-    // The host's game saved the party: again() goes on from there.
-    void turn_saved();
+    // The host's game handed over the party at the start of a turn: again() goes on from there. party false: it has
+    // none any more (it is back in the menus), and again() starts the match from its beginning.
+    void turn_saved(bool party = true);
 
     int seat() const;
     int seats() const;

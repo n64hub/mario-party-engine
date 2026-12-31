@@ -729,6 +729,13 @@ void test_extra_save() {
     wrong[wrong.size() - 8] = 0xFF;  // a size past the start
     split_save(wrong, g, e);
     CHECK(g == wrong && e.empty(), "a save with a wrong size was taken apart");
+    // and a match's party after both, with and without a program's own bytes
+    std::vector<uint8_t> party = {'p', 'a', 'r', 't', 'y'}, rest, p;
+    split_party(join_party(join_save(game, extra), party), rest, p);
+    CHECK(rest == join_save(game, extra) && p == party, "the party came apart as %zu and %zu bytes", rest.size(),
+          p.size());
+    split_party(join_save(game, extra), rest, p);
+    CHECK(rest == join_save(game, extra) && p.empty(), "a save without a party had %zu bytes of one", p.size());
 }
 
 }  // namespace

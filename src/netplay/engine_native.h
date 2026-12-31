@@ -19,14 +19,17 @@
 //
 // - so that a player whose game closed can return (docs/netplay.md, A player's return), its patch also calls
 //
-//       mp_netplay_turn_saved();    // the party has just been written to the save, at the start of a turn
-//       if (mp_netplay_go_on()) {   // after a boot's first flush: the match goes on with the party in the save
-//           ... load it and go to its board, past the title and the menus
+//       mp_netplay_turn_saved(party, size);    // the start of a turn: all the game needs to go on from there
+//       if (mp_netplay_go_on(party, size)) {   // after a boot's first flush: the match goes on, with that party
+//           ... take it up and go to its board, past the title and the menus
 //       }
 //
-//   turn_saved is called on every copy, once the game's own write is done; the host's save is what the match goes on
-//   with. It does nothing outside a match. go_on is the same on every copy from the match's start to its end, so the
-//   patch acts on it once, at its boot; it is 0 when the match starts again from its beginning.
+//   party is the game's own (what it would save of a party, packed its way), a whole number of words and at most 64 KB;
+//   it travels with the host's save and is in nobody's save file, so a party its players chose not to save stays
+//   unsaved. turn_saved is called on every copy, and does nothing outside a match; with size 0 once the game is back in
+//   its menus, with no party to go on with: the match would start again from its beginning, on the save as it is. go_on fills party in and gives 1,
+//   the same on every copy from the match's start to its end, so the patch acts on it once, at its boot; it is 0, and
+//   party as it was, when the match starts again from its beginning.
 //
 // and, once its hooks are filled, it calls register_game(): the game then has online play (menu.h), whose room hands
 // the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the

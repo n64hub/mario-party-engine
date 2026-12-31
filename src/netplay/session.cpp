@@ -3193,9 +3193,9 @@ UdpSocket Session::take_socket() {
 
 bool Session::go_on() const { return s_->party_saved; }
 
-void Session::turn_saved() {
-    s_->party_saved = true;
-    s_->cfg.returns = 0;
+void Session::turn_saved(bool party) {
+    s_->party_saved = party;
+    if (party) s_->cfg.returns = 0;
 }
 
 int Session::seat() const { return s_->seat; }
@@ -3314,23 +3314,25 @@ bool online_menu_on() {
 
 namespace {
 constexpr uint8_t EXTRA_MARK[4] = {'M', 'P', 'X', 'S'};
-}
+constexpr uint8_t PARTY_MARK[4] = {'M', 'P', 'X', 'P'};
 
-std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra) {
+std::vector<uint8_t> join_marked(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra,
+                                 const uint8_t* mark) {
     std::vector<uint8_t> out = game;
     out.insert(out.end(), extra.begin(), extra.end());
     for (int i = 0; i < 4; i++) {
         out.push_back(uint8_t(uint32_t(extra.size()) >> (8 * i)));
     }
-    out.insert(out.end(), EXTRA_MARK, EXTRA_MARK + 4);
+    out.insert(out.end(), mark, mark + 4);
     return out;
 }
 
-void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra) {
+void split_marked(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra,
+                  const uint8_t* mark) {
     game = joined;
     extra.clear();
     size_t n = joined.size();
-    if (n < 8 || !std::equal(EXTRA_MARK, EXTRA_MARK + 4, joined.end() - 4)) {
+    if (n < 8 || !std::equal(mark, mark + 4, joined.end() - 4)) {
         return;
     }
     uint32_t size = 0;
@@ -3342,6 +3344,23 @@ void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, 
     }
     game.assign(joined.begin(), joined.end() - 8 - size);
     extra.assign(joined.end() - 8 - size, joined.end() - 8);
+}
+}  // namespace
+
+std::vector<uint8_t> join_save(const std::vector<uint8_t>& game, const std::vector<uint8_t>& extra) {
+    return join_marked(game, extra, EXTRA_MARK);
+}
+
+void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, std::vector<uint8_t>& extra) {
+    split_marked(joined, game, extra, EXTRA_MARK);
+}
+
+std::vector<uint8_t> join_party(const std::vector<uint8_t>& save, const std::vector<uint8_t>& party) {
+    return join_marked(save, party, PARTY_MARK);
+}
+
+void split_party(const std::vector<uint8_t>& joined, std::vector<uint8_t>& save, std::vector<uint8_t>& party) {
+    split_marked(joined, save, party, PARTY_MARK);
 }
 
 }  // namespace netplay

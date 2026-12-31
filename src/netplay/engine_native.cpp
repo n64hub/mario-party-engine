@@ -76,6 +76,7 @@ bool hosting = false;                            // this copy hosts the match
 bool came_back = false;                          // the match has started again before (Config::again)
 bool goes_on = false;                            // mp_netplay_go_on, the same on every copy
 std::vector<uint8_t> match_save;                 // the host's: what the match would start again on
+std::vector<uint8_t> party;                      // the match's party in the save it started on (netplay::split_party)
 std::atomic<bool> start_over_asked = false;      // restart_into_match, until the next flush
 std::atomic<bool> restarts_kept = false;         // the runtime keeps the boot (allow_restarts)
 std::atomic<bool> match_on = false;              // a match is on, for other threads
@@ -288,6 +289,9 @@ std::vector<uint8_t> save_now(bool fresh) {
     return bytes;
 }
 
+// The largest party a game may hand over (mp_netplay_turn_saved): far over any of theirs.
+constexpr uint32_t PARTY_MOST = 0x10000;
+
 // What the host's match starts on: its own save, or what the match had when it started again.
 std::vector<uint8_t> own_save() {
     if (match_save.empty()) match_save = save_now(new_save);
@@ -296,12 +300,14 @@ std::vector<uint8_t> own_save() {
 
 // The bytes are the host's: whatever their size, online.bin gets exactly the game's save's (cut or filled out), at its
 // one fixed path, and is only ever read as the save.
-// With set_extra_save, the program's part is handed to its use first (empty: none came, or a new save).
+// The match's party, when it goes on with one, is kept for mp_netplay_go_on. With set_extra_save, the program's part is
+// handed to its use first (empty: none came, or a new save).
 void play_on_save(const std::vector<uint8_t>& given) {
-    std::vector<uint8_t> bytes = given;
+    std::vector<uint8_t> bytes;
+    netplay::split_party(given, bytes, party);
     if (extra_use) {
-        std::vector<uint8_t> extra;
-        netplay::split_save(given, bytes, extra);
+        std::vector<uint8_t> joined = std::move(bytes), extra;
+        netplay::split_save(joined, bytes, extra);
         extra_use(extra);
     }
     if (save_size()) bytes.resize(save_size(), 0);
@@ -453,6 +459,7 @@ bool start() {
         }
     }
     match_save.clear();
+    party.clear();
     came_back = false;
     if (match) {
         new_save = match->new_save;
@@ -516,6 +523,7 @@ bool start_over([[maybe_unused]] uint8_t* rdram) {
         drop_host_settings();
         forward.reset();
         match_save.clear();
+        party.clear();
         goes_on = false;
         pads = netplay::PadSource();
         repairs_seen = 0;
@@ -695,20 +703,30 @@ uint32_t mp_match_setting(const std::string& key, uint32_t own) {
     return own;
 }
 
-// void mp_netplay_turn_saved(void): engine_native.h.
-extern "C" void mp_netplay_turn_saved(uint8_t*, recomp_context*) {
+// void mp_netplay_turn_saved(const u32* party, u32 size): engine_native.h.
+extern "C" void mp_netplay_turn_saved(uint8_t* rdram, recomp_context* ctx) {
     using namespace mp_netplay;
-    if (phase != Phase::On || !playing() || !hosting) return;
-    // Waits until what the game saved is in its file.
+    gpr from = ctx->r4;
+    uint32_t size = uint32_t(ctx->r5) & ~3u;
+    if (phase != Phase::On || !playing() || !hosting || size > PARTY_MOST) return;
+    std::vector<uint8_t> now;
+    for (uint32_t i = 0; i < size; i++) now.push_back(MEM_BU(i, from));
+    // Waits until what the game has saved is in its file.
     ultramodern::change_save_file(recomp::current_game_id(), u8"online");
     match_save = save_now(false);
-    current->turn_saved();
+    if (size) match_save = netplay::join_party(match_save, now);
+    current->turn_saved(size != 0);
     keep_way_back();
 }
 
-// u32 mp_netplay_go_on(void): engine_native.h.
-extern "C" void mp_netplay_go_on(uint8_t*, recomp_context* ctx) {
-    _return<uint32_t>(ctx, mp_netplay::playing() && mp_netplay::goes_on ? 1 : 0);
+// u32 mp_netplay_go_on(u32* party, u32 size): engine_native.h.
+extern "C" void mp_netplay_go_on(uint8_t* rdram, recomp_context* ctx) {
+    using namespace mp_netplay;
+    gpr to = ctx->r4;
+    uint32_t size = uint32_t(ctx->r5);
+    bool yes = playing() && goes_on && size != 0 && size == party.size();
+    for (uint32_t i = 0; yes && i < size; i++) MEM_B(i, to) = int8_t(party[i]);
+    _return<uint32_t>(ctx, yes ? 1 : 0);
 }
 
 uint32_t mp_match_number() {
