@@ -328,6 +328,17 @@
 // them on the way out, as the place out of view is near the eye. The frames between then drew the player whole by the
 // near fence, or torn, the legs on the field and the head by the fence (n64hub/mario-party-trinity-recomp#359).
 //
+// Unless its camera carried it: most of the camera's parts flew in that frame (each moved a fortieth of its distance from
+// the eye or more, those that seemed to blink back left out), and it went as a part of the camera that didn't seem to
+// blink, to within a quarter of its step of where that part's matrix carries it. A camera that shakes moves its near
+// parts a tenth of their distance and back, and its far ones less: the near ones were drawn at their place of the frame
+// after, and the far ones halfway. Mario Party 1's Balloon Burst ends with its camera flying in on the winner and shaking
+// 126 units along its sight, out in a game frame and back in the next. The room's origin is 681 to 807 units ahead of
+// the eye (0.16 of it) and the sky's, another part, 1,213 to 1,339 (0.09), and in the back wall's window the sky stands 9
+// units before the wall and 11 behind the window's stone frame: in the frame between the sky was 63 units nearer than
+// the room, over the stone frame, as the camera came back from one end, and behind the wall, bricks in the window, as it
+// came back from the other (n64hub/mario-party-trinity-recomp#995). A player who blinks goes as none of those that don't.
+//
 // Nor is a part that passed the eye in a frame: its origin went from in front of the eye to behind it, or the other way,
 // as it moved 5 units or more. The frame between drew it about where the eye is, its near side over the whole view,
 // where the game drew it before the eye and then past it. Mario Party 2's Bobsled Run has banks of mist on its course,
@@ -1129,6 +1140,10 @@ namespace {
         bool fresh;
         // Whether it seemed to blink (copy_number): drawn at its own matrix unless its camera flew.
         bool doubt;
+        // Whether it seemed to blink back (interpolated): drawn at its own matrix unless its camera flew and carried it,
+        // which a part that didn't blink tells (carried_back; the header says why). And whether one did.
+        bool back;
+        bool carried;
         // Whether it was drawn in the frame before, its origin then, and its matrix's first three rows then and now,
         // for the parts of its model drawn after it (the header says why).
         bool stepped;
@@ -1235,9 +1250,10 @@ namespace {
     constexpr int32_t STAND_IN_BYTES = 16 * 8;
 
     // Whether a part is drawn interpolated: kept, and where it seemed to blink, its camera flew (most of its parts
-    // flew).
+    // flew), and where it seemed to blink back, that camera carried it.
     bool drawn_kept(const Placed& p, uint32_t camera) {
-        return p.keep && (!p.doubt || ((flown_parts[camera] * 2) > paired_parts[camera]));
+        return p.keep && (!p.back || p.carried) &&
+               (!(p.doubt || p.back) || ((flown_parts[camera] * 2) > paired_parts[camera]));
     }
     // How far a part jumped, and how far its camera turned or moved (the header says how), each the same three steps:
     // a part is put at its new place where it jumped further than its camera turned or moved.
@@ -1334,6 +1350,21 @@ namespace {
     bool leapt_with(const Placed& by, const Placed& part) {
         return leapt_off(part) && part.stepped && !by.own && ((by.jumped == STILL) || (by.jumped == STARTED)) &&
                went_with_part(by, part);
+    }
+
+    // Whether a part that seemed to blink back was moved by its camera, as another part by of it, which didn't seem to
+    // blink: where by's matrix carries it is within a quarter of its step of where it is (the header says why).
+    bool carried_back(const Placed& by, const Placed& part) {
+        if (!part.back || by.back || by.doubt || by.own || by.course || !by.stepped ||
+            (camera_of(by.id) != camera_of(part.id))) {
+            return false;
+        }
+        float step = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            step += (part.origin[c] - part.was[c]) * (part.origin[c] - part.was[c]);
+        }
+        const float off = carried_off(by, part);
+        return std::isfinite(off) && (off <= (WENT_STEP * WENT_STEP * step));
     }
 
     // Whether two origins are one place: within a hundredth of their distance from the eye (or share of it).
@@ -2756,15 +2787,16 @@ namespace {
 
     // Whether the ID's matrix is interpolated: unless it collapses or mirrors what it draws and didn't in the frame
     // before, or the other way round, or it turned more than 75 degrees since the frame before, unless that goes on
-    // with its turn of the frame before or swings a figure's limb (the header says how), or it blinked: it moved a tenth of
-    // its distance from the eye or more since the frame before, back to about its place of the frame before that, or it
-    // passed the eye (the header says how). Whether it turned at all since the frame before goes in turned, whether it turned
+    // with its turn of the frame before or swings a figure's limb (the header says how), or it passed the eye (the header
+    // says how). Whether it blinked back, moved a tenth of its distance from the eye or more since the frame before, back
+    // to about its place of the frame before that, goes in blinked: its tag tells whether its camera moved it so.
+    // Whether it turned at all since the frame before goes in turned, whether it turned
     // more than 75 degrees, going on with its turn, in went_on, whether it moved 5 units or more since the frame before
     // in moved, whether it jumped (the header says how) in jumped, and whether it turned more than 75 degrees on its
     // way, which is interpolated with its turn at its own (the header says how), in spun.
     // IDs not drawn for a second are forgotten.
     bool interpolated(uint32_t id, const Pose& now, const float origin[3], int32_t frame, bool& paired, bool& turned,
-                      bool& went_on, bool& moved, uint8_t& jumped, bool& spun) {
+                      bool& went_on, bool& moved, uint8_t& jumped, bool& spun, bool& blinked) {
         if (frame != seen_frame) {
             if (seen.size() > SLOTS * 64) {
                 for (auto it = seen.begin(); it != seen.end();) {
@@ -2783,7 +2815,7 @@ namespace {
         Seen next{ frame, now, { 0.0f, 0.0f, 0.0f }, { origin[0], origin[1], origin[2] }, 0, { 0.0f, 0.0f, 0.0f } };
         next.before_frame = (it != seen.end()) ? it->second.frame : (frame - 2);
         bool far = false;
-        bool blinked = false;
+        blinked = false;
         bool passed = false;
         if (it != seen.end()) {
             next.before_pose = it->second.pose;
@@ -2959,7 +2991,7 @@ namespace {
             }
         }
         bool same = (it == seen.end()) ||
-                    ((it->second.pose.sign == now.sign) && (!far || spun) && !blinked && !passed);
+                    ((it->second.pose.sign == now.sign) && (!far || spun) && !passed);
         seen[id] = next;
         // A part that collapses what it draws isn't interpolated (nothing is drawn), unless it is flat and was flat in
         // the frame before, or is new (the header says why).
@@ -3714,10 +3746,11 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
                 bool went_on = false;
                 bool moved = false;
                 bool spun = false;
+                bool blinked = false;
                 through_id = id;
                 through_keep =
-                    interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped, spun) &&
-                    !cut[camera];
+                    interpolated(id, now, origin, frame, paired, turned, went_on, moved, through_jumped, spun, blinked) &&
+                    !blinked && !cut[camera];
                 through_camera = camera;
             }
             course_load.valid = true;
@@ -3808,7 +3841,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     bool moved = false;
     uint8_t jumped = STILL;
     bool spun = false;
-    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped, spun) && !cut[camera];
+    bool blinked = false;
+    bool keep = interpolated(id, now, origin, frame, paired, turned, went_on, moved, jumped, spun, blinked) &&
+                !cut[camera] && !(blinked && is_course(id));
     std::memcpy(seen[id].rows, here.rows, sizeof(here.rows));
     // A part that set off from where it eased to a stop isn't put back (the header says why).
     steady = steady && !seen[id].set_off;
@@ -3847,6 +3882,8 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     here.sparkle_first = 0;
     here.sparkles = 0;
     here.doubt = false;
+    here.back = false;
+    here.carried = false;
     here.jumped = jumped;
     here.jumped_before = jumped;
     here.hopped = seen[id].hopped;
@@ -3952,9 +3989,9 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
 
     // A part that leapt as one with another model's part drawn partway is drawn partway too, whichever of the two is
     // drawn first (the header says why).
-    for (size_t i = 0; keep && paired && (i < others); i++) {
+    for (size_t i = 0; keep && paired && !blinked && (i < others); i++) {
         Placed& other = placed[i];
-        if (!other.keep) {
+        if (!other.keep || other.back) {
             continue;
         }
         if (leapt_with(other, here)) {
@@ -3971,7 +4008,23 @@ extern "C" gpr mp_model_push(uint8_t* rdram, gpr at, int32_t place, gpr mtx, int
     // Whether the camera turned or moved, and whether it flew, by most of its parts (the header says why), its parts
     // tagged before this one rewritten where that changed.
     here.doubt = seemed_blink && keep && paired;
-    if (keep && paired) {
+    here.back = blinked && keep && paired;
+    // A part that seemed to blink back as a part that didn't went, whichever of the two is drawn first, was carried by
+    // their camera, and is drawn partway where it flew (the header says why). It has no say in whether it did.
+    for (size_t i = 0; keep && paired && (i < others); i++) {
+        Placed& other = placed[i];
+        if (!other.keep) {
+            continue;
+        }
+        if (!here.carried && carried_back(other, here)) {
+            here.carried = true;
+        }
+        else if (!other.carried && carried_back(here, other)) {
+            other.carried = true;
+            regroup(rdram, other, drawn_kept(other, camera), turning_camera[camera]);
+        }
+    }
+    if (keep && paired && !here.back) {
         bool flying = (flown_parts[camera] * 2) > paired_parts[camera];
         paired_parts[camera]++;
         turned_parts[camera] += turned ? 1 : 0;
