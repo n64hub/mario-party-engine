@@ -5616,7 +5616,12 @@ namespace {
             // the wall, and in the frames its right edge passed this column its last tiles were drawn 2 pixels wider
             // than in the frames beside them, so RT64 didn't pair them and they stood apart from the rest of the room
             // in the frames between, a black line along them (n64hub/mario-party-trinity-recomp#801).
-            if (!copy && (pattern <= 0) && (lrx == (SCREEN_W - 1) * 4) && (cut || !starts_left(r))) {
+            // One ending on the screen's right edge itself (x 320) reaches on to that whole pixel too: Mario Party 3's
+            // Thwomp Pull, zoomed to 1.78 in a 17:9 window, ends its sky at 373.5, and in the half pixel to the black an
+            // older picture showed beside the sky, a flickering sliver 3 to 5 pixels wide at 4096x2160
+            // (n64hub/mario-party-trinity-recomp#996).
+            if (!copy && (pattern <= 0) && ((lrx == (SCREEN_W - 1) * 4) || (lrx == SCREEN_W * 4)) &&
+                (cut || !starts_left(r))) {
                 right = (zoomed(SCREEN_W * 4, HALF * 4, zoom) + 3) & ~3;
             }
             int32_t bottom = zoomed(lry + past, centre_y, zoom) - past;

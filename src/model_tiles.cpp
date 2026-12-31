@@ -52,11 +52,25 @@
 // and its triangles. A G_VTX's address is RDRAM's (segment 0) or segment 1's, the vertex buffer the builder writes
 // into, which mp_model_tiles_end is passed, 0 if none (Mario Party 3's builder builds a part once, when its model
 // loads, and a G_VTX's segment-1 address is where the batch's first vertex is in that buffer).
+// A batch may have two G_VTX: Mario Party 3's builder writes batches of up to 32 vertices, or up to 64 for a model a
+// scene makes with flag 0x800, and loads those past the 32nd with a second one, from where the first ended in the
+// buffer into the slots after its. Read by its last G_VTX alone such a batch counted for nothing, and the texture was
+// clamped by the batches that had one: DK's head as Mario Party 2's pirate is batches of 61, 61, 62, 62 and 3
+// vertices of his face's 64x64 picture, the last one's to row 15, and below that row his face was drawn in it on
+// Thwomp Pull's and Chip Shot Challenge's results (n64hub/mario-party-trinity-recomp#996). A texture drawn with a
+// batch whose vertices can't be read keeps its own tile.
+// A part doesn't always draw with its own tile: Mario Party 3 loads a part's first texture only when it isn't the one
+// the part drawn before it ended with, and else draws it with that part's tile (its loads are in a list of its own,
+// which isn't one of the batch's commands, so that first tile is never clamped). Parts are drawn by the model's tree,
+// the hidden ones left out, so any part may come before any other: a tile a part ends with isn't clamped short of
+// what a part starting with its texture reaches (a 32x32 picture ended at row 15 by one part, the next one's to row
+// 31).
 // clear_edges reads a texture's texels only where it was loaded as one block from its first texel.
 
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <iterator>
 
 #include "recomp.h"
 
@@ -98,6 +112,7 @@ namespace {
         int32_t reach_s = 0, reach_t = 0;   // the furthest its batches' coordinates go (10.5)
         int32_t least_s = 0, least_t = 0;   // and the least
         bool any = false;
+        bool unread = false;                // a batch's coordinates aren't known: not clamped
         uint32_t format = 0;                // its SetTile's first word (format, size) and its palette
         uint32_t palette = 0;
     } tile;
@@ -148,6 +163,7 @@ namespace {
         int32_t edge[2] = {0, 0};       // the edge clamped at, 0 if not
         int32_t first[2] = {0, 0};      // its first texel
         bool from_first[2] = {};        // its coordinates from its first texel
+        bool ends_part = false;         // the last tile of its part, which others may be drawn with
     };
     // A piece of a texture drawn from an edge inside it: its tile's first texel there, its coordinates from it; or
     // its coordinates from an edge inside its tile to the tile's end (inside), a join only for a piece with that tile
@@ -160,10 +176,17 @@ namespace {
         bool inside = false;
         int32_t first = 0, last = 0;
     };
-    constexpr int KEPT = 64;
+    // How far a part reaches into the texture it starts with (10.5, INT32_MAX where not known).
+    struct Opening {
+        gpr id = 0;
+        int32_t reach[2] = {0, 0};
+    };
+    constexpr int KEPT = 256;
     Clamped clamped[KEPT];
     Start starts[KEPT];
-    int next_clamped = 0, next_start = 0;
+    Opening openings[KEPT];
+    int next_clamped = 0, next_start = 0, next_opening = 0;
+    Opening opening;        // the part being built's, its batches so far
 
     // Whether a piece starts at an edge that is a join for a piece of the texture with the tile first to last, its
     // coordinates from first or not.
@@ -210,6 +233,42 @@ namespace {
         c.w1 = (c.w1 & ~(0xFFFu << shift)) | ((uint32_t)(c.last[axis] << 2) << shift);
         MEM_W(4, c.size) = (int32_t)c.w1;
         c.edge[axis] = 0;
+    }
+
+    // A tile a part ends with given back its last texels where a part starting with its texture reaches past its edge.
+    void reach_opening(uint8_t* rdram, Clamped& c, const Opening& o) {
+        if (!c.ends_part || c.id != o.id) {
+            return;
+        }
+        for (int axis = 0; axis < 2; axis++) {
+            if (c.edge[axis] != 0 && o.reach[axis] > c.edge[axis] * 32 + PAST_EDGE) {
+                unclamp(rdram, c, axis);
+            }
+        }
+    }
+
+    // The part being built is done: its last tile is held against every part's opening, and its opening against every
+    // part's last tile.
+    void end_part(uint8_t* rdram) {
+        if (opening.id != 0) {
+            openings[next_opening] = opening;
+            next_opening = (next_opening + 1) % KEPT;
+        }
+        for (Clamped& c : clamped) {
+            if (c.size == 0) {
+                continue;
+            }
+            if (c.size == tile.size) {
+                c.ends_part = true;
+                for (const Opening& o : openings) {
+                    reach_opening(rdram, c, o);
+                }
+            } else {
+                reach_opening(rdram, c, opening);
+            }
+        }
+        opening = Opening();
+        tile.size = 0;
     }
 
     // Whether a texel of the tracked tile's texture is seen: 1 if it is (alpha above 0), 0 if it is clear, -1 if its
@@ -271,7 +330,7 @@ namespace {
     }
 
     // The batch's triangles that end in a clear line of a sheet's picture moved onto it (above). vertices is where
-    // the batch's G_VTX loads from, loaded how many it loads, load the command.
+    // the batch's vertices are, loaded how many, load its last G_VTX, the triangles after it.
     void clear_edges(uint8_t* rdram, gpr load, gpr end, gpr vertices, int32_t loaded) {
         if ((!tile.clamp_s && !tile.clamp_t) || tile.texels == 0) {
             return;
@@ -393,6 +452,11 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         return;
     }
     gpr settile = 0, settilesize = 0, load = 0, image = 0, texels = 0;
+    // The batch's vertices: where the first is, and how many its G_VTXs load, each from where the one before ended and
+    // into the slots after its (F3DEX2: the count at bits 12..19, the slot one past the last at bits 1..7).
+    gpr vertices = 0;
+    int32_t loaded = 0;
+    bool readable = true;
     bool block = false;     // the texels loaded as one block (a LoadBlock), their rows the tile's own
     for (gpr cmd = batch_start; cmd < end; cmd += 8) {
         uint32_t w0 = (uint32_t)MEM_W(0, cmd), w1 = (uint32_t)MEM_W(4, cmd);
@@ -412,6 +476,16 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         } else if (op == G_SETTILESIZE && ((w1 >> 24) & 7) == G_TX_RENDERTILE) {
             settilesize = cmd;
         } else if (op == G_VTX) {
+            int32_t count = (w0 >> 12) & 0xFF;
+            gpr from = rdram_address(w1);
+            if (load == 0) {
+                vertices = from;
+            }
+            if (count == 0 || (int32_t)((w0 >> 1) & 0x7F) != loaded + count || !in_rdram(from, count * 16) ||
+                from != vertices + loaded * 16) {
+                readable = false;
+            }
+            loaded += count;
             load = cmd;
         }
     }
@@ -437,17 +511,37 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
             tile.palette = (t1 >> 20) & 0xF;
         }
     }
+    // The part's batches before it loads a texture among them: its opening.
+    if (tile.size == 0 && load != 0 && texture != 0 && (opening.id == 0 || opening.id == texture)) {
+        opening.id = texture;
+        for (int32_t i = 0; i < loaded && readable; i++) {
+            opening.reach[0] = std::max<int32_t>(opening.reach[0], MEM_H(8, vertices + i * 16));
+            opening.reach[1] = std::max<int32_t>(opening.reach[1], MEM_H(10, vertices + i * 16));
+        }
+        if (!readable) {
+            opening.reach[0] = opening.reach[1] = INT32_MAX;
+        }
+    }
     // A batch drawn with another texture whose tile it didn't write here (loaded elsewhere) leaves its tile alone.
     if (tile.size == 0 || tile.id != texture || load == 0) {
         return;
     }
 
-    // The batch's vertices, those its last G_VTX loads (F3DEX2: the count at bits 12..19, the slot one past the last
-    // at bits 1..7), all of them from the vertex buffer's start, the triangles after it.
-    uint32_t load_w0 = (uint32_t)MEM_W(0, load);
-    int32_t loaded = (load_w0 >> 12) & 0xFF;
-    gpr vertices = rdram_address((uint32_t)MEM_W(4, load));
-    if ((int32_t)((load_w0 >> 1) & 0x7F) != loaded || loaded == 0 || !in_rdram(vertices, loaded * 16)) {
+    // Where the batch's coordinates aren't known, how far into the texture it reaches isn't either: the tile is given
+    // back the game's last texels, and no batch after it clamps it.
+    if (!readable) {
+        tile.unread = true;
+        for (Clamped& c : clamped) {
+            if (c.size == tile.size) {
+                for (int axis = 0; axis < 2; axis++) {
+                    if (c.edge[axis] != 0) {
+                        unclamp(rdram, c, axis);
+                    }
+                }
+            }
+        }
+    }
+    if (tile.unread) {
         return;
     }
     clear_edges(rdram, load, end, vertices, loaded);
@@ -545,11 +639,23 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
 }
 
 // The builder's commands copied from where it wrote them (from, size bytes) to where they are drawn from (to): a
-// game's hook calls it where its model loader copies a part's display list out of the list it builds parts in.
+// game's hook calls it where its model loader copies a part's display list out of the list it builds parts in, the
+// part's batches all written.
 extern "C" void mp_model_tiles_copied(uint8_t* rdram, gpr from, gpr to, gpr size) {
+    end_part(rdram);
     for (Clamped& c : clamped) {
         if (c.size != 0 && (uint32_t)c.size >= (uint32_t)from && (uint32_t)c.size - (uint32_t)from < (uint32_t)size) {
             c.size = to + (c.size - from);
         }
     }
+}
+
+// A model's build starts: its textures are its own, and nothing known of another model's is.
+extern "C" void mp_model_tiles_model() {
+    tile = Tile();
+    opening = Opening();
+    std::fill(std::begin(clamped), std::end(clamped), Clamped());
+    std::fill(std::begin(starts), std::end(starts), Start());
+    std::fill(std::begin(openings), std::end(openings), Opening());
+    next_clamped = next_start = next_opening = 0;
 }
