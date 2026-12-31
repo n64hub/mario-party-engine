@@ -359,7 +359,7 @@ def main():
             keys('left,enter')  # Start, at the left of Settings
         else:
             code = wait('join.txt', lambda: content('join.txt'), 1800)
-            keys('down,enter')  # Join a Room
+            keys('right,enter')  # Join a Room, at the right of Host a Room: its code
             game.type(code)
             time.sleep(0.5)
             shot('code')
