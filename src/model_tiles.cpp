@@ -52,6 +52,13 @@
 // and its triangles. A G_VTX's address is RDRAM's (segment 0) or segment 1's, the vertex buffer the builder writes
 // into, which mp_model_tiles_end is passed, 0 if none (Mario Party 3's builder builds a part once, when its model
 // loads, and a G_VTX's segment-1 address is where the batch's first vertex is in that buffer).
+// A batch may have two G_VTX: Mario Party 3's builder writes batches of up to 32 vertices, or up to 64 for a model a
+// scene makes with flag 0x800, and loads those past the 32nd with a second one, from where the first ended in the
+// buffer into the slots after its. Read by its last G_VTX alone such a batch counted for nothing, and the texture was
+// clamped by the batches that had one: DK's head as Mario Party 2's pirate is batches of 61, 61, 62, 62 and 3
+// vertices of his face's 64x64 picture, the last one's to row 15, and below that row his face was drawn in it on
+// Thwomp Pull's and Chip Shot Challenge's results (n64hub/mario-party-trinity-recomp#996). A texture drawn with a
+// batch whose vertices can't be read keeps its own tile.
 // clear_edges reads a texture's texels only where it was loaded as one block from its first texel.
 
 #include <algorithm>
@@ -98,6 +105,7 @@ namespace {
         int32_t reach_s = 0, reach_t = 0;   // the furthest its batches' coordinates go (10.5)
         int32_t least_s = 0, least_t = 0;   // and the least
         bool any = false;
+        bool unread = false;                // a batch's coordinates aren't known: not clamped
         uint32_t format = 0;                // its SetTile's first word (format, size) and its palette
         uint32_t palette = 0;
     } tile;
@@ -271,7 +279,7 @@ namespace {
     }
 
     // The batch's triangles that end in a clear line of a sheet's picture moved onto it (above). vertices is where
-    // the batch's G_VTX loads from, loaded how many it loads, load the command.
+    // the batch's vertices are, loaded how many, load its last G_VTX, the triangles after it.
     void clear_edges(uint8_t* rdram, gpr load, gpr end, gpr vertices, int32_t loaded) {
         if ((!tile.clamp_s && !tile.clamp_t) || tile.texels == 0) {
             return;
@@ -393,6 +401,11 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         return;
     }
     gpr settile = 0, settilesize = 0, load = 0, image = 0, texels = 0;
+    // The batch's vertices: where the first is, and how many its G_VTXs load, each from where the one before ended and
+    // into the slots after its (F3DEX2: the count at bits 12..19, the slot one past the last at bits 1..7).
+    gpr vertices = 0;
+    int32_t loaded = 0;
+    bool readable = true;
     bool block = false;     // the texels loaded as one block (a LoadBlock), their rows the tile's own
     for (gpr cmd = batch_start; cmd < end; cmd += 8) {
         uint32_t w0 = (uint32_t)MEM_W(0, cmd), w1 = (uint32_t)MEM_W(4, cmd);
@@ -412,6 +425,16 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         } else if (op == G_SETTILESIZE && ((w1 >> 24) & 7) == G_TX_RENDERTILE) {
             settilesize = cmd;
         } else if (op == G_VTX) {
+            int32_t count = (w0 >> 12) & 0xFF;
+            gpr from = rdram_address(w1);
+            if (load == 0) {
+                vertices = from;
+            }
+            if (count == 0 || (int32_t)((w0 >> 1) & 0x7F) != loaded + count || !in_rdram(from, count * 16) ||
+                from != vertices + loaded * 16) {
+                readable = false;
+            }
+            loaded += count;
             load = cmd;
         }
     }
@@ -442,12 +465,21 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
         return;
     }
 
-    // The batch's vertices, those its last G_VTX loads (F3DEX2: the count at bits 12..19, the slot one past the last
-    // at bits 1..7), all of them from the vertex buffer's start, the triangles after it.
-    uint32_t load_w0 = (uint32_t)MEM_W(0, load);
-    int32_t loaded = (load_w0 >> 12) & 0xFF;
-    gpr vertices = rdram_address((uint32_t)MEM_W(4, load));
-    if ((int32_t)((load_w0 >> 1) & 0x7F) != loaded || loaded == 0 || !in_rdram(vertices, loaded * 16)) {
+    // Where the batch's coordinates aren't known, how far into the texture it reaches isn't either: the tile is given
+    // back the game's last texels, and no batch after it clamps it.
+    if (!readable) {
+        tile.unread = true;
+        for (Clamped& c : clamped) {
+            if (c.size == tile.size) {
+                for (int axis = 0; axis < 2; axis++) {
+                    if (c.edge[axis] != 0) {
+                        unclamp(rdram, c, axis);
+                    }
+                }
+            }
+        }
+    }
+    if (tile.unread) {
         return;
     }
     clear_edges(rdram, load, end, vertices, loaded);
