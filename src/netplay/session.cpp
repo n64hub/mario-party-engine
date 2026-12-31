@@ -2427,7 +2427,7 @@ struct Session::State {
         w.u8(kind);
     }
 
-    Game::Outside outside_of(const uint8_t* mem) const {
+    Game::Outside outside_of(const uint8_t* mem) {
         Game::Outside o = game.outside ? game.outside(mem) : Game::Outside{};
         say("outside the memory: build %016llx, exactly %016llx, in any build %016llx", (unsigned long long)o.build,
             (unsigned long long)o.exact, (unsigned long long)o.any);
