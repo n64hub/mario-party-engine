@@ -17,6 +17,17 @@
 //   It returns 1 for a frame of the match and 2 for the first frame after a restart (hooks().restart has run).
 //   Once the match ends it returns 0 again and the game plays on alone.
 //
+// - so that a player whose game closed can return (docs/netplay.md, A player's return), its patch also calls
+//
+//       mp_netplay_turn_saved();    // the party has just been written to the save, at the start of a turn
+//       if (mp_netplay_go_on()) {   // after a boot's first flush: the match goes on with the party in the save
+//           ... load it and go to its board, past the title and the menus
+//       }
+//
+//   turn_saved is called on every copy, once the game's own write is done; the host's save is what the match goes on
+//   with. It does nothing outside a match. go_on is the same on every copy from the match's start to its end, so the
+//   patch acts on it once, at its boot; it is 0 when the match starts again from its beginning.
+//
 // and, once its hooks are filled, it calls register_game(): the game then has online play (menu.h), whose room hands
 // the match to the native with play_match(). Without a match from the menu, the native takes one handed over by the
 // copy before it (restart_into_match), or else from the environment (MPNET_*, the test harness's way); with none it

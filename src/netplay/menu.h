@@ -1,5 +1,6 @@
 // Online play in a game: which game it is and how its rooms open, the way in from a start menu where there is one, and
-// the match's boxes over the game (waiting for a player, a player left, a difference mended or the turn restarted). The
+// the match's boxes over the game (waiting for a player, a player left, a difference mended or the turn restarted), and
+// the question a player gets whose game closed in a match, when they open it again (return_match.h). The
 // player's way in is in the running game's own menus: room_overlay.h draws the room there, room_pages.h is what is on it.
 //
 // A game says it is there in its on_launcher_init, once it has called mp_netplay::register_game() (engine_native.h); one
@@ -58,7 +59,10 @@ netplay::RoomPages& game_pages();
 void start_game_on(netplay::Lobby::Match match);
 
 // The match's boxes over the game (engine_native.cpp calls these; any thread).
-void hold(bool waiting);                                       // waiting for a player: a box until it ends
+void hold(bool waiting);                                       // waiting for the others: a line until it ends
+// A longer wait, said again every so often until hold(false): who it is for and how long it still lasts, with the host's
+// way to end it. True: the host's player did.
+bool waiting(const netplay::Waiting& waiting);
 void message(const std::string& title, const std::string& text);  // the match is over, can't join: OK to close
 void note(const std::string& text);                            // a few seconds at the top, the game plays on
 
