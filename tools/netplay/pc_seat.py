@@ -381,7 +381,7 @@ def main():
             keys('left,enter')  # Start, at the left of Settings
         else:
             code = wait('join.txt', lambda: content('join.txt'), 1800)
-            keys('right,enter')  # Room Code, in the box to join, right of Host with Room Code
+            keys('right,enter')  # Join a Room, at the right of Host a Room: its code
             game.type(code)
             time.sleep(0.5)
             shot('code')
