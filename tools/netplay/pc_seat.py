@@ -256,8 +256,10 @@ class WineGame:
 
 
 class LinuxGame(WineGame):
-    """The Linux program itself, in the same X display."""
+    """The Linux program itself, in the same X display. With no sound card, SDL's silent device, which keeps time too."""
     def __init__(self, cmd, cwd, env, log):
+        if not os.path.isdir('/dev/snd'):
+            env = dict(env, SDL_AUDIODRIVER='dummy')
         self.env, self.hwnd = env, None
         self.x('xdotool', 'mousemove', '7600', '2100')
         self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
@@ -379,7 +381,7 @@ def main():
             keys('left,enter')  # Start, at the left of Settings
         else:
             code = wait('join.txt', lambda: content('join.txt'), 1800)
-            keys('down,enter')  # Join a Room
+            keys('right,enter')  # Room Code, in the box to join, right of Host with Room Code
             game.type(code)
             time.sleep(0.5)
             shot('code')
