@@ -1055,18 +1055,20 @@ void test_back_diff() {
     room.check("a difference after a turn save", 2, true);
 }
 
-// One process whose sleeps go round three places: its registers tell nothing, the calls' numbers are each copy's own.
+// One process that goes round three places, another at every frame, so a copy that compares any other frame's is found
+// out. The calls' numbers are each copy's own.
 using Numbers = std::function<uint32_t(uint32_t frame)>;
 
 std::function<Game::Outside(uint32_t)> sleeper(uint64_t build, uint64_t exact, Numbers calls, uint64_t registers = 5) {
     return [=](uint32_t frame) {
-        return Game::Outside{build, exact, {{0x80100000, 0x80001000, 0x80200000, calls(frame), registers}}};
+        return Game::Outside{
+            build, exact + frame, {{0x80100000, 0x80001000, 0x80200000, calls(frame), registers + frame}}};
     };
 }
 
 void test_place() {
-    const Numbers round = [](uint32_t f) { return 1 + f / 10 % 3; };
-    const Numbers other_order = [](uint32_t f) { return 3 - f / 10 % 3; };
+    const Numbers round = [](uint32_t f) { return 1 + f % 3; };
+    const Numbers other_order = [](uint32_t f) { return 3 - f % 3; };
     // One of its places has two numbers, the second from a frame on, as where a compiler gave a loop's first pass its own
     // code. The repair comes some 20 to 40 frames past the difference at 150.
     const Numbers split = [=](uint32_t f) { return f >= 100 ? round(f) + 3 : round(f); };
@@ -1081,18 +1083,19 @@ void test_place() {
         bool repaired, saved;
     } cases[] = {
         {"one build, the same place", sleeper(7, 1, round), sleeper(7, 1, other_order), 150, true, true},
-        {"one build, another place", sleeper(7, 1, round), sleeper(7, 4, round), 150, false, true},
+        {"one build, another place", sleeper(7, 1, round), sleeper(7, 1001, round), 150, false, true},
         {"two builds, the same place", sleeper(7, 1, round), sleeper(8, 4, other_order), 150, true, true},
         {"two builds, two numbers in the guest", sleeper(7, 1, round), sleeper(8, 4, split), 150, true, true},
         {"two builds, two numbers in the host", sleeper(7, 1, split), sleeper(8, 4, round), 150, true, true},
         {"two builds, one behind", sleeper(7, 1, round), sleeper(8, 1, late), 150, false, true},
-        {"two builds, other registers", sleeper(7, 1, round), sleeper(8, 1, round, 6), 150, false, true},
+        {"two builds, other registers", sleeper(7, 1, round), sleeper(8, 1, round, 1005), 150, false, true},
         {"two builds, a new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_too), 150, true, true},
         {"two builds, a new place in one", sleeper(7, 1, round), sleeper(8, 4, fresh), 150, false, true},
         {"two builds, the next new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_second), 150, false, true},
         {"a page, the same place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }), 150, true, true},
-        {"a page, another place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }, 6), 150, false, true},
-        {"another place, no turn saved", sleeper(7, 1, round), sleeper(7, 4, round), 20, false, false},
+        {"a page, a new place", sleeper(7, 1, fresh), sleeper(0, 0, [](uint32_t) { return 0; }), 150, true, true},
+        {"a page, another place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }, 1005), 150, false, true},
+        {"another place, no turn saved", sleeper(7, 1, round), sleeper(7, 1001, round), 20, false, false},
     };
     std::vector<std::thread> all;
     for (const Case& c : cases) {

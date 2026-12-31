@@ -606,6 +606,7 @@ struct Session::State {
     bool rs_same_calls = false;  // the guest's processes sleep in the same calls, as another build tells it
     std::vector<uint8_t> rs_mem;
     std::vector<uint64_t> rs_area, rs_their;
+    Game::Outside rs_outside;  // at the repair's frame: the host may play on past it
     std::vector<PlaceLog::Last> rs_last_at;
     uint32_t rs_their_got = 0;
     int rs_ndiff = -1;
@@ -2441,7 +2442,8 @@ struct Session::State {
             rs_area[b] = area_hash(rs_mem.data(), b);
         }
         rs_have = true;
-        rs_last_at = place_log.last(outside.processes, rs_from, peers[rs_seat].gaps_out);
+        rs_outside = outside;
+        rs_last_at = place_log.last(rs_outside.processes, rs_from, peers[rs_seat].gaps_out);
         say_outside();
         save_rdram(mem, rs_at, "repair");
     }
@@ -2453,9 +2455,9 @@ struct Session::State {
     }
 
     // Which processes there are and their registers: what every copy can tell, a web page too.
-    uint64_t least_outside() const {
+    static uint64_t least(const Game::Outside& o) {
         uint64_t sum = 0;
-        for (const PlaceLog::Process& p : outside.processes) {
+        for (const PlaceLog::Process& p : o.processes) {
             const uint32_t words[] = {p.key, p.entry, p.sp, uint32_t(p.registers), uint32_t(p.registers >> 32)};
             sum = hash_words(reinterpret_cast<const uint8_t*>(words), sizeof words, sum);
         }
@@ -2464,7 +2466,7 @@ struct Session::State {
 
     void say_outside() {
         say("outside the memory: build %016llx, exactly %016llx, the registers %016llx",
-            (unsigned long long)outside.build, (unsigned long long)outside.exact, (unsigned long long)least_outside());
+            (unsigned long long)outside.build, (unsigned long long)outside.exact, (unsigned long long)least(outside));
     }
 
     // The host: this repair can't mend the guest's game.
@@ -2480,6 +2482,7 @@ struct Session::State {
     // the games were in step. Where this copy's was then where it is now, they are at the same place. For the rest it
     // asks the other way round (places.h).
     void compare_calls(Reader& r, int s) {
+        const uint64_t build = r.u64();
         const uint8_t n = r.u8();
         std::vector<PlaceLog::Last> theirs(n);
         for (PlaceLog::Last& l : theirs) {
@@ -2488,8 +2491,9 @@ struct Session::State {
             l.key = r.u32();
             l.order = r.u16();
         }
-        if (r.bad || n != std::min(RS_PLACES, outside.processes.size())) {
-            return;  // (not as many: RS_AREAS tells)
+        if (r.bad || !build || !rs_outside.build || build == rs_outside.build ||
+            n != std::min(RS_PLACES, rs_outside.processes.size())) {
+            return;  // RS_AREAS tells
         }
         std::vector<uint8_t> ask;
         for (uint8_t i = 0; i < n; i++) {
@@ -2498,7 +2502,7 @@ struct Session::State {
                 another_place(s, "new calls");
                 return;
             }
-            if (b.ever && !place_log.was_at(outside.processes[i], b.key, b.frame)) {
+            if (b.ever && !place_log.was_at(rs_outside.processes[i], b.key, b.frame)) {
                 ask.push_back(i);
             }
         }
@@ -2530,20 +2534,20 @@ struct Session::State {
             for (uint32_t i = 0; i < RS_AREAS_PER_PKT && from + i < areas; i++) {
                 rs_their[from + i] = r.u64();
             }
-            const uint64_t build = r.u64(), exact = r.u64(), least = r.u64();
+            const uint64_t build = r.u64(), exact = r.u64(), registers = r.u64();
             if (r.bad || part >= rs_parts(areas)) {
                 return;
             }
-            if (least != least_outside()) {
+            if (registers != least(rs_outside)) {
                 another_place(s, "registers");
                 return;
             }
-            const bool one_build = build == outside.build;
-            if (build && one_build && exact != outside.exact) {
+            const bool one_build = build == rs_outside.build;
+            if (build && one_build && exact != rs_outside.exact) {
                 another_place(s, "calls");
                 return;
             }
-            if (!build || !outside.build || one_build) {
+            if (!build || !rs_outside.build || one_build) {
                 rs_same_calls = true;  // or as good as is known
             }
             rs_their_got |= 1u << part;
@@ -2762,6 +2766,7 @@ struct Session::State {
                 if (!g_diff_known) {
                     Writer l;
                     rsync_head(l, RS_LAST, g_rs_seq);
+                    l.u64(outside.build);
                     l.u8(uint8_t(last_at.size()));
                     for (const PlaceLog::Last& at : last_at) {
                         l.u8(at.ever);
@@ -2779,7 +2784,7 @@ struct Session::State {
                         }
                         w.u64(outside.build);
                         w.u64(outside.exact);
-                        w.u64(least_outside());
+                        w.u64(least(outside));
                         send(0, w);
                     }
                 } else if (!all_pfp) {
