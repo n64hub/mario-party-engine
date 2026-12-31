@@ -7,6 +7,7 @@
 //   netplay_emu --join-room HOST:PORT --room-game GAME_ID [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --host-code --room-players N [--name NAME] [--room-seconds 120] --frames N ...
 //   netplay_emu --join-code CODE [--name NAME] [--room-seconds 120] --frames N ...
+//   netplay_emu --note CODE "TEXT" [--answer PREFIX]
 //   ... --relaunch: the room's match is played by a new copy of this program (relaunch.h)
 //
 // --join-room joins a game's Online room (lobby.h, online play's screen) at HOST:PORT as a player does, with the
@@ -18,6 +19,9 @@
 // prints {"code": "..."} on stdout at once; once --room-players are in it, ready and on the same game, it gives seat s
 // game port s and starts the match. --join-code joins by that code, says it is ready and waits for the start
 // (tools/netplay/test_room_code.py runs them over a stand-in mailbox, or the real one).
+//
+// --note puts a note of its own making in the mailbox of the room CODE names (a game of another version, for a test), and
+// with --answer waits up to 10 s for one that starts with PREFIX and prints it as {"note": "..."}.
 //
 // --relaunch, after a room: the match is handed to a new copy of this program (relaunch.h's hand_over, as a game whose
 // room is in its own menus starts again into the match), which plays it and prints the results through this one's
@@ -45,6 +49,7 @@
 #endif
 
 #include "../lobby.h"
+#include "../mailbox.h"
 #include "../netplay.h"
 #include "../pads.h"
 #include "../relaunch.h"
@@ -203,6 +208,26 @@ bool code_room(const char* code, int players, Lobby::Match& match, std::string& 
     return wait_room(room.get(), match, why, seconds, code ? 0 : players);
 }
 
+// --note: exit 0 when the note was posted and the answer, if one is wanted, came.
+int one_note(const char* code, const char* text, const char* answer) {
+    RoomSecret secret;
+    std::string why;
+    if (read_room_code(code, secret) != CodeRead::Ok) return 2;
+    Mailbox mailbox(secret.data(), secret.size(), mailbox_server());
+    if (!mailbox.post(text, why)) {
+        std::fprintf(stderr, "netplay_emu: %s\n", why.c_str());
+        return 1;
+    }
+    if (!answer) return 0;
+    std::string note;
+    for (int64_t until = now_ms() + 10000; now_ms() < until;) {
+        if (!mailbox.take(note, 250) || note.rfind(answer, 0) != 0) continue;
+        std::printf("{\"note\": %s}\n", json_text(note).c_str());
+        return 0;
+    }
+    return 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -214,6 +239,11 @@ int main(int argc, char** argv) {
     if (frames == 0 || fps <= 0) {
         std::fprintf(stderr, "netplay_emu --frames N [--fps 60] [--linger-ms 3000], set up by MPNET_*\n");
         return 2;
+    }
+    for (int i = 1; i + 2 < argc; i++) {
+        if (std::strcmp(argv[i], "--note") == 0) {
+            return one_note(argv[i + 1], argv[i + 2], arg(argc, argv, "--answer", nullptr));
+        }
     }
 #ifdef _WIN32
     // Sleeps to the millisecond, as a game's frame pacing. Windows 11 ignores a process's timer resolution while it

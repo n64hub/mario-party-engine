@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -559,10 +560,10 @@ void test_aspect(const std::string& logs) {
           g.play_aspect);
 }
 
-// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 6, u8 type, u8 seat, u8 0, u64 key, u32 gen.
+// The core's packet head by hand (session.cpp): u32 'MPNP', u8 version 7, u8 type, u8 seat, u8 0, u64 key, u32 gen.
 // (The core drops another version's packets unread: a forged one must have the core's own to test anything.)
 std::vector<uint8_t> forged(uint8_t type, uint8_t seat, uint64_t key, uint32_t gen) {
-    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 6, type, seat, 0};
+    std::vector<uint8_t> p = {'M', 'P', 'N', 'P', 7, type, seat, 0};
     for (int i = 0; i < 8; i++) p.push_back(uint8_t(key >> (8 * i)));
     for (int i = 0; i < 4; i++) p.push_back(uint8_t(gen >> (8 * i)));
     p.resize(p.size() + 64, 0);  // a body of zeros: a BYE's text, a frame of nothing
@@ -769,7 +770,8 @@ struct Player {
                 waited_for |= w.who;
                 return stops_waiting;
             };
-            Session s(g, cfg);
+            auto held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
+            Session& s = *held;
             UdpSocket sock;
             for (int tries = 0; tries < 100 && !sock.open(cfg.port); tries++) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -836,12 +838,22 @@ struct Player {
             }
             cfg = next;
             if (close) {
-                { Session gone(std::move(s)); }
+                held.reset();
                 std::this_thread::sleep_for(std::chrono::milliseconds(away));
             }
         }
     }
 };
+
+// A port for a host that closes and opens it again: no other room's, and below those the system hands out itself.
+uint16_t a_free_port() {
+    static std::atomic<uint32_t> next{std::random_device{}() % 10000};
+    while (true) {
+        UdpSocket s;
+        uint16_t port = uint16_t(20000 + next++ % 10000);
+        if (s.open(port)) return port;
+    }
+}
 
 struct Room {
     std::vector<std::unique_ptr<Player>> players;
@@ -854,10 +866,8 @@ struct Room {
             p.cfg.want_seat = s;
             p.cfg.wait_ms = 8000;
         }
-        UdpSocket a_free_one;
-        a_free_one.open(0);
-        players[0]->cfg.port = a_free_one.local_addr().port;
-        for (int s = 1; s < seats; s++) players[size_t(s)]->cfg.host.port = players[0]->cfg.port;
+        players[0]->cfg.port = a_free_port();
+        for (int s = 1; s < seats; s++) players[size_t(s)]->cfg.host = Addr{0x7F000001u, players[0]->cfg.port};
     }
     Player& operator[](int s) { return *players[size_t(s)]; }
     void run() {

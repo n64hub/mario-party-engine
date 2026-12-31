@@ -172,6 +172,7 @@ std::string match_text(const HandedMatch& m) {
     std::string t = "mpm1 role=" + std::string(role_word(c.role)) + " port=" + std::to_string(m.port) +
                     " seats=" + std::to_string(c.seats) + " delay=" + std::to_string(c.delay) + " key=" + key +
                     " save=" + (m.new_save ? "new" : "host") + " upnp=" + (m.forwarded ? "1" : "0");
+    if (m.ip6.port) t += " ip6=" + to_string(m.ip6);
     if (c.role == Role::Join) t += " host=" + to_string(c.host) + " seat=" + std::to_string(c.want_seat);
     if (!c.port_map.empty()) t += " ports=" + c.port_map;
     for (int s = 0; s < MAX_SEATS; s++) {
@@ -230,6 +231,8 @@ bool parse_match_text(const std::string& text, HandedMatch& out, std::string& wh
         } else if (k == "upnp") {
             if (v != "0" && v != "1") return bad(word);
             out.forwarded = v == "1";
+        } else if (k == "ip6") {
+            if (!parse_addr(v, out.ip6) || !out.ip6.is6()) return bad(word);
         } else if (k == "host") {
             if (!parse_addr(v, c.host) || c.host.port == 0) return bad(word);
         } else if (k == "seat") {
@@ -264,6 +267,7 @@ bool hand_over(Lobby::Match match, const std::vector<std::string>& args, std::st
     HandedMatch h;
     h.config = match.config;
     h.port = match.socket.local_addr().port;
+    h.ip6 = match.socket.local_addr6();
     h.new_save = match.new_save;
     h.forwarded = match.forward != nullptr;
     if (!match.socket.is_open() || h.port == 0) {
@@ -335,6 +339,18 @@ bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms) {
             return false;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (h.ip6.port) {
+        bool needed = h.config.host.is6();
+        for (const Addr& a : h.config.seat_addr) needed |= a.is6();
+        while (!sock.open6(h.ip6)) {
+            if (std::chrono::steady_clock::now() >= until) {
+                if (!needed) break;  // every player is on IPv4: the match goes on without it
+                why = "the match's IPv6 address (" + to_string(h.ip6) + ") couldn't be opened again";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
     }
     out = Lobby::Match{};
     out.config = h.config;

@@ -50,7 +50,8 @@ struct RoomCodeOptions {
     PunchOptions punch;
     int host_line_ms = 15000;   // a guest: how long the host's line may take to come
 };
-// From the environment: MPNET_MAILBOX (mailbox.h) and MPNET_STUN (comma-separated host:port, in place of punch.h's).
+// From the environment: MPNET_MAILBOX (mailbox.h), MPNET_STUN (comma-separated host:port, in place of punch.h's) and
+// MPNET_IPV6 (0: no IPv6; an address of this PC's, for a test: that one).
 RoomCodeOptions room_code_options();
 
 // Null with why when it fails (each blocks for seconds: STUN, the mailbox, the punch).

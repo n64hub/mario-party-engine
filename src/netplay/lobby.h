@@ -14,17 +14,18 @@
 //   SET    guest -> host                 a piece of its game set (game_set.h), until the host has it all
 //   ROOM   host -> each guest, 100 ms    its id, the clock back, the guest's seat, how much of its set the host has,
 //                                         the players (seat, name, ping, ready, check), the ports, the delay, the
-//                                         save, the other guests (seat, the address the host has for it, and the
-//                                         secret of their pair), the pairs of guests that can't reach each other
+//                                         save, the other guests (seat, the addresses the host has for it, three at
+//                                         most, and the secret of their pair), the pairs of guests that can't reach each other
 //                                         straight, the lines saying what differs in that guest's game; and once the
 //                                         host has started, GO with the match's seats (the room's, packed from 0)
 //   LINK   guest -> guest, 100 ms        its pair's secret, its seat and the other's: the test of their own link, on
 //                                         the socket the match plays on, so the room can say before the start which
 //                                         two will have to send their pads through the host (more input delay).
-//                                         Taken only from the address the host gave for that seat, with that pair's
+//                                         Taken only from an address the host gave for that seat, with that pair's
 //                                         secret and exactly that size; the host drops every LINK
 //   BYE    either way                    leaves (a guest: its id), closes the room or removes a guest (the host: the
-//                                         guest's id), with why
+//                                         guest's id), with why. A guest whose game is older gets one in its own
+//                                         version's words, telling it to update
 // Every packet says the whole state, so a lost one costs nothing but its 100 ms. Nothing waits for an answer. A guest's
 // id is its own and the host's alone: a packet from the host without it is dropped, and a seat answers only to it.
 //
@@ -95,6 +96,9 @@ struct LobbyOptions {
     // pass (about every 10 ms); other gets each datagram that is not the room's.
     std::function<void(UdpSocket&)> tick;
     std::function<void(UdpSocket&, const uint8_t*, size_t, Addr from)> other;
+    // The host's: where else the guest at this address was found to be (its other punched ways). A guest that joined
+    // over IPv6 and one without it then still get a link of their own.
+    std::function<std::vector<Addr>(Addr guest)> also_at;
 };
 
 class Lobby {

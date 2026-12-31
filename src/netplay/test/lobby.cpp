@@ -11,6 +11,9 @@
 //             before the start every copy's room says that one and each of the others can't link straight (their
 //             pads will go through the host), and the two others can; a stranger's forged LINKs (every seat, the
 //             room's key, guessed secrets) to the guests change nothing
+//   ipv6      a guest over IPv6 and one that has none, in one room: they link straight over the first's other address
+//             (LobbyOptions::also_at), and the three play a match on the room's sockets
+//   older     a guest whose game is older is told to update, in its own version's packet, and gets no seat
 //   online    online play's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
 //             "Online"): on, unless MPNET_ONLINE is 0 (a web page: off, unless it is 1)
 //
@@ -290,14 +293,14 @@ void test_full() {
     CHECK(b->view().why == "The room is full.", "why: %s", b->view().why.c_str());
 }
 
-// A room packet by hand: lobby.cpp's head (u32 'MPLB', u8 version 2, u8 type, u16 0, u64 key), then the rest.
+// A room packet by hand: lobby.cpp's head (u32 'MPLB', u8 version, u8 type, u16 0, u64 key), then the rest.
 struct Packet {
     std::vector<uint8_t> b;
     Packet& u8(uint8_t v) { b.push_back(v); return *this; }
     Packet& u16(uint16_t v) { return u8(uint8_t(v)).u8(uint8_t(v >> 8)); }
     Packet& u32(uint32_t v) { return u16(uint16_t(v)).u16(uint16_t(v >> 16)); }
     Packet& u64(uint64_t v) { return u32(uint32_t(v)).u32(uint32_t(v >> 32)); }
-    Packet(uint8_t type, uint64_t key) { u32(0x424C504Du).u8(3).u8(type).u16(0).u64(key); }
+    Packet(uint8_t type, uint64_t key, uint8_t version = 4) { u32(0x424C504Du).u8(version).u8(type).u16(0).u64(key); }
 };
 uint64_t get64(const uint8_t* p) {
     uint64_t v = 0;
@@ -436,6 +439,107 @@ void test_links() {
     eve.join();
 }
 
+void test_ipv6() {
+    Addr one;
+    parse_addr("[::1]:1", one);
+    one.port = 0;
+    UdpSocket hs, as;
+    CHECK(hs.open(0) && as.open(0), "the sockets");
+    if (!hs.open6(one) || !as.open6(one)) {
+        std::printf("  skipped: this machine has no ::1\n");
+        return;
+    }
+    const Addr host4 = local(hs.local_addr().port), host6 = hs.local_addr6();
+    const Addr ann4 = local(as.local_addr().port), ann6 = as.local_addr6();
+    LobbyOptions o = options("Host");
+    o.also_at = [&](Addr guest) { return guest == ann6 ? std::vector<Addr>{ann4} : std::vector<Addr>{}; };
+    auto host = Lobby::host(std::move(hs), o);
+    auto a = Lobby::join(std::move(as), host6, options("Ann"));
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Ann in, over IPv6");
+    std::string why;
+    auto b = Lobby::join(host4, options("Bob"), why);
+    CHECK(wait_for([&] { return host->view().players.size() == 3; }), "Bob in, over IPv4");
+    a->set_ready(true);
+    b->set_ready(true);
+    CHECK(wait_for([&] { return host->view().can_start; }), "ready: %s", host->view().not_yet.c_str());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2600));  // past LINK_WAIT_MS
+    CHECK(host->view().via_host.empty(), "Ann and Bob link straight");
+    CHECK(host->start(), "started");
+    CHECK(wait_for([&] {
+        return host->view().stage == LobbyStage::Started && a->view().stage == LobbyStage::Started &&
+               b->view().stage == LobbyStage::Started;
+    }),
+          "all Started");
+    Lobby::Match m[3] = {host->take_match(), a->take_match(), b->take_match()};
+    CHECK(m[0].config.seat_addr[1] == ann6, "seat 1 is Ann's IPv6 address: %s",
+          to_string(m[0].config.seat_addr[1]).c_str());
+    CHECK(m[2].config.peer_via[1] == ann4, "Bob's link to Ann starts at %s", to_string(m[2].config.peer_via[1]).c_str());
+    std::vector<uint8_t> rdram[3];
+    int frames[3] = {};
+    uint32_t linked[3] = {};
+    std::atomic<int> playing{3};
+    std::vector<uint8_t> snap[3];
+    std::thread t[3];
+    for (int i = 0; i < 3; i++) {
+        rdram[i].resize(1 << 20);
+        t[i] = std::thread([&, i] {
+            Game g;
+            g.id = "lobbytest";
+            g.rdram_size = 1 << 20;
+            g.identity = [] { return game(7); };
+            Session s(g, m[i].config);
+            s.use_socket(std::move(m[i].socket), m[i].drop);
+            Inputs mine, agreed;
+            const bool ok = s.connect();
+            CHECK(ok, "seat %d: %s", i, s.error().c_str());
+            for (int f = 0; ok && f < 120; f++) {
+                mine.pads[0][0] = uint32_t(f * (i + 1));
+                if (s.frame(rdram[i].data(), mine, agreed) != Result::Playing) break;
+                rdram[i][0x1000 + f] = uint8_t(agreed.pads[0][0] + agreed.pads[1][0] + agreed.pads[2][0]);
+                frames[i]++;
+            }
+            snap[i] = rdram[i];
+            linked[i] = s.stats().linked;
+            playing--;
+            while (ok && playing > 0 && s.frame(rdram[i].data(), Inputs{}, agreed) == Result::Playing) {
+            }
+            s.leave();
+        });
+    }
+    for (auto& x : t) x.join();
+    CHECK(frames[0] == 120 && frames[1] == 120 && frames[2] == 120, "frames %d %d %d", frames[0], frames[1], frames[2]);
+    CHECK(snap[0] == snap[1] && snap[0] == snap[2], "the same game on all three");
+    CHECK(linked[1] == 4u && linked[2] == 2u, "linked straight in the match: %X %X", linked[1], linked[2]);
+}
+
+void test_older() {
+    auto host = open_host(options("Host"));
+    UdpSocket s;
+    CHECK(s.open(0), "a socket");
+    const uint64_t id = 0x01DE501DE5012345ull;
+    auto answer = [&](uint8_t version, uint64_t key, std::string& text) {
+        Packet p(1, key, version);  // HI
+        p.u64(id).u32(0).u32(0).u8(3).u8('O').u8('l').u8('d').u8(0).u32(0).u64(0).u8(0);
+        s.send_to(local(host->view().port), p.b.data(), p.b.size());
+        uint8_t buf[1500];
+        Addr from;
+        int n = s.recv_from(buf, sizeof buf, from, 300);
+        if (n < 25 || buf[4] != version || buf[5] != 4 || get64(buf + 16) != id) return n;  // no BYE to it
+        text.assign((const char*)buf + 25, buf[24]);
+        return n;
+    };
+    for (uint8_t version : {uint8_t(2), uint8_t(3)}) {
+        std::string text;
+        int n = answer(version, 0x1234, text);
+        CHECK(text == "Your game is older than the host's: update it.", "version %d: %d bytes, \"%s\"", version, n,
+              text.c_str());
+    }
+    std::string text;
+    CHECK(answer(1, 0x1234, text) <= 0 && answer(5, 0x1234, text) <= 0, "a version with no such BYE gets nothing");
+    CHECK(answer(3, 0x4321, text) <= 0, "another room's key gets nothing");
+    CHECK(host->view().players.size() == 1, "no seat");
+}
+
 // value null: unset.
 void set_env(const char* name, const char* value) {
 #ifdef _WIN32
@@ -470,7 +574,8 @@ int main(int argc, char** argv) {
         const char* name;
         void (*run)();
     } tests[] = {{"room", test_room}, {"differs", test_differs}, {"norom", test_no_rom_yet}, {"match", test_match},
-                 {"leave", test_leave}, {"full", test_full}, {"cookie", test_cookie}, {"links", test_links}, {"online", test_online}};
+                 {"leave", test_leave}, {"full", test_full}, {"cookie", test_cookie}, {"links", test_links},
+                 {"ipv6", test_ipv6}, {"older", test_older}, {"online", test_online}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;

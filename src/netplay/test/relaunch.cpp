@@ -40,7 +40,7 @@ bool same(const HandedMatch& a, const HandedMatch& b) {
     const Config &x = a.config, &y = b.config;
     bool ok = x.role == y.role && x.port == y.port && x.host == y.host && x.want_seat == y.want_seat &&
               x.seats == y.seats && x.delay == y.delay && x.key == y.key && x.port_map == y.port_map &&
-              a.port == b.port && a.new_save == b.new_save && a.forwarded == b.forwarded;
+              a.port == b.port && a.ip6 == b.ip6 && a.new_save == b.new_save && a.forwarded == b.forwarded;
     for (int s = 0; s < MAX_SEATS; s++) ok = ok && x.seat_addr[s] == y.seat_addr[s] && x.peer_via[s] == y.peer_via[s];
     return ok;
 }
@@ -67,7 +67,8 @@ void text() {
     guest.config.want_seat = 2;
     guest.config.key = 1;
     guest.config.port_map = "0.0,1.0";
-    parse_addr("127.0.0.1:41000", guest.config.peer_via[1]);
+    parse_addr("[2001:db8::7]:41000", guest.config.peer_via[1]);
+    parse_addr("[2001:db8::2:1]:61001", guest.ip6);
     guest.port = guest.config.port = 61000;
     guest.new_save = true;
     CHECK(parse_match_text(match_text(guest), back, why));
@@ -75,7 +76,7 @@ void text() {
 
     std::string good = match_text(guest);
     for (const std::string& t : {std::string(""), std::string("mpm2 ") + good.substr(5), good + " colour=red",
-                                 good + " seats=9", good + " delay=x", good + " addr9=1.2.3.4:5",
+                                 good + " seats=9", good + " delay=x", good + " addr9=1.2.3.4:5", good + " ip6=1.2.3.4:5",
                                  std::string("mpm1 role=host port=5000"), std::string("mpm1 role=join port=5000 key=0000000000000001")}) {
         why.clear();
         CHECK(!parse_match_text(t, back, why));
@@ -115,6 +116,25 @@ void take() {
     const uint8_t game[24] = {'M', 'P', 'N', 'P', 1};
     CHECK(m.drop && m.drop(m.socket, room, sizeof room));
     CHECK(m.drop && !m.drop(m.socket, game, sizeof game));
+
+    // the socket's IPv6 half too, on its own address and port
+    Addr one;
+    parse_addr("[::1]:1", one);
+    one.port = 0;
+    UdpSocket both;
+    CHECK(both.open(0));
+    if (both.open6(one)) {
+        HandedMatch six = h;
+        six.port = both.local_addr().port;
+        six.ip6 = both.local_addr6();
+        both.close();
+        set_env("MPNET_MATCH", match_text(six));
+        Lobby::Match on6;
+        CHECK(take_handed_match(on6, why, 2000));
+        CHECK(on6.socket.local_addr6() == six.ip6);
+    } else {
+        std::printf("  this machine has no ::1: the IPv6 half isn't checked\n");
+    }
 
     // the port still held (an old copy that never let go): refused once the wait is over
     set_env("MPNET_MATCH", match_text(h));

@@ -320,6 +320,8 @@ bool UdpSocket::connect(Addr) { return false; }  // nothing here uses it
 bool UdpSocket::send(const void*, size_t) { return false; }
 
 Addr UdpSocket::local_addr() const { return Addr{0, 1}; }
+bool UdpSocket::open6(Addr) { return false; }  // the browsers pick the way, IPv6 included
+Addr UdpSocket::local_addr6() const { return {}; }
 
 intptr_t UdpSocket::release() {
     intptr_t fd = fd_;

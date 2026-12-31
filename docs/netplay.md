@@ -8,19 +8,31 @@ connectivity checks for the punch itself. No other project's punch code was read
 
 1. **Gather.** Each player opens one UDP socket and asks STUN servers which public address and port it leaves its
    router from. Two servers' answers tell whether the router keeps one port for every destination (most home routers:
-   the punch works) or gives each destination its own (a symmetric NAT: it cannot). The socket's LAN address is added,
-   for two players in the same home.
-2. **Swap.** The two exchange one line each, `mpp1 <nonce> <nat> <address:port>...`, through the room's mailbox (room
-   codes, below). The nonce is random per attempt; a probe carrying both sides' nonces is the only thing the punch takes as the peer's.
-3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms. A probe out
-   through a router opens it for answers from that address, so once both have sent, probes get through both ways. A
-   side is done when the other says it heard it; the socket keeps the address the peer's probes came from and goes
-   to the netplay core. It is not `connect()`ed: in a match of 3-4 the other guests' straight links (How a match runs)
-   come in on it too. The core passes each datagram to `punch_answer_late()` first, which answers a probe from the
-   peer's address while the peer is still punching and tells the core to drop it.
+   the punch works) or gives each destination its own (a symmetric NAT: it cannot). Three more ways in go with it:
+   - the socket's LAN address, for two players in the same home;
+   - the router's own internet address, when UPnP tells it and it is one an internet provider shares out
+     (100.64.0.0/10, CGNAT), with the socket's port: two homes behind one provider's NAT reach each other there even
+     when that NAT does not turn round what is sent to its own public address (no hairpin). The port is a guess, as
+     most routers keep it;
+   - the PC's IPv6 address, where it has one. The IPv6 half is a second system socket behind the same `UdpSocket`,
+     bound to that one address, since a PC has several and changes the temporary one about daily. No router changes an
+     IPv6 address, so no server is asked for it.
+2. **Swap.** The two exchange one line each, `mpp2 <nonce> <nat> <address:port>...` (an IPv6 address in brackets, at
+   most 8 in all), through the room's mailbox (room codes, below). The nonce is random per attempt; a probe carrying
+   both sides' nonces is the only thing the punch takes as the peer's. `mpp1`, with IPv4 addresses alone, is what a game
+   from before IPv6 sends.
+3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms, IPv4 and IPv6 at
+   once. A probe out through a router (or, over IPv6, its firewall) opens it for answers from that address, so once
+   both have sent, probes get through both ways. Each probe is an ASK, answered to where it came from; an ANSWER from
+   the address that was asked proves that way in both directions. The side with the higher nonce takes the first way
+   proven (TAKE), and the other says so (TAKEN), so both end on the same one. The socket goes to the netplay core with
+   that address. It is not `connect()`ed: in a match of 3-4 the other guests' straight links (How a match runs) come in
+   on it too. The core passes each datagram to `punch_answer_late()` first, which answers a probe from the peer while
+   the peer is still punching and tells the core to drop it.
 4. **When it fails** (a symmetric NAT, no STUN answer, or nothing through in 10 s), `PunchResult::why` is a sentence for
-   the lobby, saying why and that joining falls back to address and port (the host's port forwarded, or opened by
-   UPnP). Online play's screen shows it in a room hosted by address.
+   the lobby, saying why, that joining falls back to address and port (the host's port forwarded, or opened by
+   UPnP), and which ways were tried: "Tried: the internet (IPv4) and the home network; the other player's PC has no
+   IPv6." Online play's screen shows it in a room hosted by address.
 
 ### Room codes and the mailbox
 
@@ -46,21 +58,28 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
   line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
 - **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
   host's line came); or the punch's sentence (step 4). Each points to the host's address.
+- **Another version.** Both need the same one. A guest whose host's line is `mpp1` is told at once that the host's game
+  is older and must be updated, and one whose host's line is newer than `mpp2` that theirs must be. An older guest
+  can't read an `mpp2` line and would wait for nothing, so when its `mpp1` line comes the host posts an `mpp1` line too
+  (its IPv4 addresses), punches the old way, and the room refuses it: "Your game is older than the host's: update it."
 
 `MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
-`MPNET_STUN` replaces the STUN servers (`host:port,host:port`).
+`MPNET_STUN` replaces the STUN servers (`host:port,host:port`). `MPNET_IPV6=0` leaves IPv6 out, and an address of this
+PC's there is used in place of the one it reaches the internet from (a test's `::1`).
 
 ### Outside services it talks to
 
 | Service | What for | What it sees |
 | --- | --- | --- |
-| `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1) | the player's public IP address and port; a 20-byte request with no other data |
+| `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1), over IPv4 only | the player's public IPv4 address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
-| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address, as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 200 characters), which holds the player's punch line (public and LAN addresses and ports, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
-| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, Online play's screen), only when hosting by address:port | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
+| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address (IPv4 or IPv6), as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 400 characters; the host's a second one when an older game joins), which holds the player's punch line (public, LAN and IPv6 addresses and ports, the router's address inside its internet provider's network, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
+| the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, Online play's screen), only when hosting by address:port; and asking the router its internet address, when hosting or joining by room code | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, and by address:port one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
-a room joined by address uses no mailbox. UPnP never leaves the home network.
+a room joined by address uses no mailbox. UPnP never leaves the home network. The players of a room get each other's
+addresses, IPv6 too: a code's holders from the lines, and the guests of a room of 3-4 from the host. An IPv6 address names
+one PC where an IPv4 one names a home; most systems use a temporary one that changes about daily.
 
 A page (In a browser, below) asks the same STUN servers, through the browser's ICE (and every one listed, as browsers
 do); its notes to the mailbox hold an SDP instead of a punch line (the same addresses, with the DTLS fingerprint), up
@@ -130,11 +149,14 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   and the copies agree.
 - **The guests' links in the room** (`LINK`, rooms of 3-4). The host's ROOM gives each guest the other guests'
   addresses (as the host has them, from their own packets) and a random 64-bit secret for each two, made anew when
-  either takes its seat. A guest sends each other guest one 26-byte LINK every 100 ms (at most 3, under 1 KB a second
-  in all, to addresses checked as the match's are), takes one only from the address the host gave for that seat, with
-  that pair's secret, addressed to its own seat and exactly 26 bytes long, and tells the host in its HI which ones it
-  heard in the last second. The host drops every LINK. `netplay_lobby links` forges LINKs as every seat, with the
-  room's key and guessed secrets, at the guests the whole test; the room's answer doesn't change.
+  either takes its seat. A guest of a room code may be reachable in several ways, and not every guest has them all (one
+  has no IPv6, two share a provider), so the host names up to 3 addresses for each: the one it is on, then the others
+  its punch proved. A guest sends each of them one 26-byte LINK every 100 ms (at most 6, under 2 KB a second in all, to
+  addresses checked as the match's are), takes one only from an address the host gave for that seat, with that pair's
+  secret, addressed to its own seat and exactly 26 bytes long, and tells the host in its HI which ones it heard in the
+  last second. The host drops every LINK. The match starts each pair's link on the address that was heard.
+  `netplay_lobby links` forges LINKs as every seat, with the room's key and guessed secrets, at the guests the whole
+  test; the room's answer doesn't change.
 - **The room's seats.** The host answers a new guest's HI with a COOKIE (smaller than the HI) to the address it came
   from, and gives a seat only to an HI that says the cookie back, so a made-up address gets no seat and no ROOM every
   100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
@@ -142,8 +164,9 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **Bounds.** Every count a packet gives is checked before it is used: 2 to 4 seats; frames in a ring of 256, a delay
   of at most 60; 1400 bytes a datagram; 1 MB a blob (the save, the turn save); 4096 datagrams waiting for the game's
   thread; a game set of 64 KB, at most 64 items of 64 characters; a name of 24; 900 bytes of difference lines; a
-  repair's pieces only inside the game's RDRAM; a mailbox note of 1 KB; 16 punches at a time and 256 for a room's
-  life. Nothing a packet says grows memory past these.
+  repair's pieces only inside the game's RDRAM; a mailbox note of 1 KB; 8 addresses in a line, 3 for a guest in a ROOM
+  and 16 ways in a punch; 16 punches at a time and 256 for a room's life. Nothing a packet says grows memory past
+  these.
 - **Nothing runs as code.** No packet carries code or a file to load (the handover's `modfix.c` is not here). The
   host's save becomes `online.bin`, sized to the game's save; its options reach `apply_options` only for the keys the
   game lists, each once (the game checks their values); its turn save reaches the game's `restart` hook, which must
@@ -160,10 +183,18 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   a packet) can find the code offline in about 2^55 SHA-256s: weeks on one graphics card, hours on many. By then the
   room is long closed, and the code gives no more than they already see.
 - **Punching.** Every holder of the code reads every line. A guest takes the host's probes only from the host's own
-  addresses (its line's), so another holder can't answer as the host. The host probes the addresses in each guest's
-  line, at most 8, never 0.x, multicast or broadcast, each line once and 16 at a time: someone with the code can have
-  the host send a few 22-byte probes a second to 8 addresses of their choosing for 10 s. That stays: it is how
-  punching works, and it is too little to harm anyone.
+  addresses (its line's, whatever the port), so another holder can't answer as the host. One kind of address is taken
+  that no line names: 100.64.0.0/10, because between two homes behind one provider's NAT a probe comes from the other
+  router's address inside it, which its line has only when UPnP told it. It is taken only with both nonces, only when
+  the two lines share a public IPv4 address, and only when it came in the way this PC reaches the internet. That lets
+  nobody new in: whoever can send from 100.64.x there is behind the same NAT, leaves it by the same public address, and
+  so passes as the host already. With two public addresses it is refused, and so is a VPN that numbers its PCs from
+  100.64, whose people can be anywhere. What that leaves out: two homes a provider puts behind different public
+  addresses, where neither router says its own (their other ways still work). `punch_cli selftest` has each case. An
+  IPv6 address is taken only as the line names it. The host probes the addresses in each guest's line, at most 8, never
+  0.x, multicast or broadcast, each line once and 16 at a time: someone with the code can have the host send a few
+  22-byte probes a second to 8 addresses of their choosing for 10 s. That stays: it is how punching works, and it is
+  too little to harm anyone.
 - **UPnP.** Any device on the home network can answer the search, so one can pose as the router. Only answers from
   home (private) addresses are taken; the description, its URLBase and the controlURL are followed only to the
   address that answered; nothing that would add a line or a header to a request is used; at most 64 services are
@@ -182,23 +213,31 @@ unasked, that the punch gets through two port-keeping routers and carries 100 da
 behind one router find each other by LAN address, and that a symmetric router fails with the lobby's sentence naming
 it. Its room code cases run `netplay_emu` as a host behind one router and two guests behind the other, joining by code
 through a stand-in mailbox (`tools/netplay/mailbox_server.py`) on the emulated internet and playing a match in step, and
-a guest behind the symmetric router refused with that sentence. It needs root where network namespaces work (a
+a guest behind the symmetric router refused with that sentence. Then two homes behind one provider's NAT meet by code,
+each time a match in step: with no hairpin, through the 100.64 addresses their routers tell
+(`tools/netplay/upnp_router.py`), with only the host's named, and with a hairpin and neither named; and with neither and
+no hairpin they are refused with the ways tried. Last, IPv6 behind routers whose firewalls let in only answers, with
+IPv4 closed by the symmetric router: nothing unasked gets in, the punch gets through, and a room of three plays with
+one guest and the two guests' own link over IPv6. It needs root where network namespaces work (a
 container with `--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined`) and libcurl:
 
 ```sh
 sudo tools/netplay/test_punch.sh      # from the engine's root
 ```
 
-`punch_cli selftest` checks the STUN parsing against RFC 5769's sample response, the candidate line, and malformed
-input, with no network; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors, the codes and their
-typos, and reading ntfy's lines. `netplay_upnp` (a ctest) runs UPnP against a stand-in router on 127.0.0.1
-(the SSDP answer, the description file, the SOAP calls with a real router's error codes): the forward added as it
-should be and removed when it goes, a port another PC has, a router that keeps only permanent forwards, a router
+`punch_cli selftest` (the ctest `netplay_punch`) checks the STUN parsing against RFC 5769's sample response, the
+candidate line and its versions, malformed input, which addresses a probe is taken from, and two sides on one machine
+ending on the same way, over IPv4 and `::1`; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors,
+the codes and their typos, and reading ntfy's lines. `netplay_upnp` (a ctest) runs UPnP against a stand-in router on
+127.0.0.1 (the SSDP answer, the description file, the SOAP calls with a real router's error codes): the forward added
+as it should be and removed when it goes, a port another PC has, a router that keeps only permanent forwards, a router
 behind another one, a forward of ours left by a crash, no router, a router without forwarding, chunked answers.
 
 `tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
 guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
-that the server got only sealed notes on a topic that isn't the code; the typo and no-room refusals; and a host and a
+that the server got only sealed notes on a topic that isn't the code; the typo and no-room refusals; a host's line of an
+older and a newer version refused with which of the two must update, and an older guest answered with a line it can
+read (`netplay_emu --note`); and a host and a
 guest by code that each hand the match to a new copy of `netplay_emu` (`--relaunch`, Starting the game again into a
 match, below), which play it on the room's ports with no mismatch. `--real` plays
 a host and a guest over ntfy.sh and the public STUN servers:
@@ -285,10 +324,12 @@ zeroing and the test tools are his; the credit lines in each file say which part
   its 33 on average (p95 32 ms), and a pad took up to 101 ms to the last copy's screen (p95 97); with it, both copies
   waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
   keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
-- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (5), `u8` type, `u8` seat,
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (7), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
-  the host's, so a router or relay that moves a port mid-match does not end it. Large things (the game check, the
+  the host's, so a router or relay that moves a port mid-match does not end it. Between two guests the lower seat stays
+  on its address while the other is heard there, and the other follows it, so two that hear each other in two ways
+  settle on one. Large things (the game check, the
   start, a restart) go as blobs in 1024-byte chunks, eight in flight.
 - **Giving up.** With nothing from a peer for 60 s (three times that while connecting and in the first 60 frames,
   `MPNET_GIVE_UP` to change it) the match ends; so does a `BYE` when a player leaves. The game plays on alone.
@@ -664,15 +705,16 @@ tests it alone: the game starts over n flushes after its boot, k times.
 - starts the program again with `--game <this game>` (the runtime's own switch: the game starts straight away, with no
   start menu; the game's `main` must give the runtime its arguments, `cfg.argc` and `cfg.argv`, or the new copy stops at
   the start menu), with the match in its environment as `MPNET_MATCH` (a line of text: the role, the port, the seats, the
-  delay, the room's key, the save, the host's address for a guest, and every player's addresses for the host); on
+  delay, the room's key, the save, the host's address for a guest, every player's addresses for the host, and this PC's
+  IPv6 address and port when the room's socket had one); on
   Windows it is handed the console's handles and no other;
 - and quits this copy (`ultramodern::quit`).
 
 The new copy's first `mp_netplay_flush` takes the match (`netplay::take_handed_match`): it opens the same UDP port
-again (trying for 10 s while the old copy quits), so the routers' mappings, the hole punch's included, still lead
-to it, renews the router forward as its own, drops the room's packets still in flight, and connects. If the port
-can't be had, it says so in the game's message box and the game plays on alone. The test settings (`MPNET_LOG`,
-`MPNET_RECORD`, ...) are read from the environment again, as for a match from a launcher.
+again (trying for 10 s while the old copy quits), its IPv6 half too, so the routers' mappings, the hole punch's
+included, still lead to it, renews the router forward as its own, drops the room's packets still in flight, and
+connects. If the port can't be had, it says so in the game's message box and the game plays on alone. The test settings
+(`MPNET_LOG`, `MPNET_RECORD`, ...) are read from the environment again, as for a match from a launcher.
 
 A router that moved the forward to another port (UPnP, above) gave the room that port outside, and the new copy asks
 for the same one again, which the router normally still gives to this PC. A page can't start another copy of itself,
