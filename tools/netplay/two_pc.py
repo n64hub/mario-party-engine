@@ -205,7 +205,8 @@ def main():
     remote_cmd = ([a.replace('{docker}', docker) for a in shlex.split(o.remote_run)] if o.remote_run
                   else ['ssh', o.ssh, docker.replace('docker run', 'docker run --rm', 1)])
     jobs = {}
-    for side, cmd in (('local', local_cmd), ('remote', remote_cmd)):
+
+    def launch(side, cmd):
         jobs[side] = subprocess.Popen(cmd, stdout=open(os.path.join(out, side + '-run.log'), 'w'),
                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
@@ -221,6 +222,7 @@ def main():
     def put(side, file, text):
         if side == 'local':
             path = os.path.join(out, 'local', file)
+            os.makedirs(os.path.dirname(path), exist_ok=True)  # its run may never have started
             with open(path + '.new', 'w') as f:
                 f.write(text)
             os.replace(path + '.new', path)
@@ -238,7 +240,7 @@ def main():
             r = ready()
             if r:
                 return r
-            for s in ('local', 'remote'):
+            for s in jobs:
                 st = get(s, 'state.txt')
                 if st.startswith('failed') or jobs[s].poll() is not None and st != 'done':
                     failed = '%s side: %s (waiting for %s)' % (s, st or 'its run ended', what)
@@ -246,11 +248,16 @@ def main():
         failed = failed or 'no %s in %d s' % (what, seconds)
         return None
 
-    code = until('code', lambda: get(o.host, 'code.txt'), o.wait)
+    # one after the other: a queue here can hold the local run for longer than the remote one may stay up
+    launch('local', local_cmd)
+    until('the local side', lambda: get('local', 'state.txt'), o.wait)
+    if not failed:
+        launch('remote', remote_cmd)
+    code = not failed and until('code', lambda: get(o.host, 'code.txt'), o.wait)
     if code:
-        until('the guest\'s online screen', lambda: get(guest, 'state.txt') == 'window', o.wait)
-        put(guest, 'join.txt', code)
-        if until('the guest in the room', lambda: get(guest, 'state.txt') == 'room', 180):
+        if until('the guest\'s online screen', lambda: get(guest, 'state.txt') == 'window', o.wait):
+            put(guest, 'join.txt', code)
+        if not failed and until('the guest in the room', lambda: get(guest, 'state.txt') == 'room', 180):
             put(o.host, 'start.txt', 'go')
             until('the match', lambda: get('local', 'state.txt') == get('remote', 'state.txt') == 'match', 180)
             if not failed:

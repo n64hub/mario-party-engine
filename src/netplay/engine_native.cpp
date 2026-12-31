@@ -387,9 +387,16 @@ netplay::Game make_game() {
     g.turn_save = h.turn_save;
     g.restart = h.restart;
     g.window_aspect = mp_display_list::picture_aspect;
-    g.outside = [](const uint8_t* rdram) {
-        const mp_prc_places now = mp_prc_places_now(rdram);
-        return netplay::Game::Outside{now.build, now.exact, now.any};
+    g.outside = [] {
+        const mp_prc_places now = mp_prc_places_now();
+        netplay::Game::Outside out{now.build, now.exact, {}};
+        for (const mp_prc_place& p : now.processes) {
+            out.processes.push_back({p.key, p.entry, p.sp, p.calls, p.registers});
+        }
+        return out;
+    };
+    g.use_registers = [](const std::vector<netplay::Game::Outside::Process>& processes) {
+        for (const auto& p : processes) mp_prc_place_set_registers(p.key, p.registers);
     };
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {

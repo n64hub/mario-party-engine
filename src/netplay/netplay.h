@@ -30,6 +30,7 @@
 // docs/netplay-lobby-v2.md), Copyright (C) 2026 drwienerful, GPL-3.0-or-later. docs/netplay.md says how to use it.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -98,14 +99,23 @@ struct Game {
     std::function<std::vector<uint8_t>()> turn_save;
     std::function<void(const std::vector<uint8_t>&)> restart;
     // What of the game's state is outside RDRAM, which a repair can't bring over: where its processes are in their code
-    // (process_place.h). Copies of one build compare `exact`, others `any`; where the two differ, the match starts again
-    // rather than being repaired. On the frame's thread, as the frame starts. Without it, every repair is tried.
+    // (process_place.h). Where two copies' processes are at other places, the match starts again rather than being
+    // repaired. On the frame's thread, as every frame starts. Without it, every repair is tried.
     struct Outside {
-        uint64_t build = 0;  // 0: not known
-        uint64_t exact = 0;
-        uint64_t any = 0;
+        struct Process {
+            uint32_t key = 0;
+            uint32_t entry = 0;
+            uint32_t sp = 0;
+            uint32_t calls = 0;      // a number for the calls it sleeps in, this copy's own (places.h)
+            std::array<uint32_t, 21> registers{};  // the rest it keeps over a call, which a repair brings over
+        };
+        uint64_t build = 0;  // the native code; 0: not known, and then the calls aren't either
+        uint64_t exact = 0;  // the calls by their native addresses, in a sum: for copies of one build
+        std::vector<Process> processes;
     };
-    std::function<Outside(const uint8_t* rdram)> outside;
+    std::function<Outside()> outside;
+    // The registers a repair brought, for the same processes. On the frame's thread, right after `outside`.
+    std::function<void(const std::vector<Outside::Process>&)> use_registers;
     // While a frame waits for the others (true, again every 16 ms or so) and once it stops (false): the game keeps
     // its window showing the last picture and answering.
     std::function<void(bool waiting)> hold_screen;
@@ -141,6 +151,7 @@ struct Config {
     std::string replay;      // Role::Replay: play this recording back
     std::string lag_log;     // a test tool: when each frame was asked for and played, a line a frame (docs/netplay.md)
     uint32_t dump_at = 0xFFFFFFFFu;   // also save RDRAM at this frame
+    bool log_places = false;          // log what is outside the memory at every frame
     uint32_t break_at = 0xFFFFFFFFu;  // test: change a word of RDRAM at this frame (a planted difference)
     uint32_t break_offset = 0x00100000u;
     int snaps = 0;           // frames of RDRAM kept, so a difference found late saves that very frame (8 MB each)

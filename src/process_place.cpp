@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "process_threads.h"
 
@@ -37,13 +38,17 @@ namespace {
     struct Place {
         uint32_t entry = 0;
         uint32_t sp = 0;     // where its stack starts
-        const recomp_context* ctx = nullptr;
+        recomp_context* ctx = nullptr;
         size_t under = 0;    // the native frames under the game's
         uint64_t calls = 0;  // the calls it sleeps in
+        uint32_t number = 0; // and their number among those seen, from 1
     };
 
     // Only the process that runs, or the scheduler while none does, is here: one at a time, handed over by semaphores.
     std::unordered_map<uint32_t, Place> places;
+
+    // The calls the processes of each entry have slept in, in the order they first did.
+    std::unordered_map<uint32_t, std::vector<uint64_t>> seen;
 
     // splitmix64's mixing, over a running sum.
     void mix(uint64_t& sum, uint64_t value) {
@@ -160,10 +165,10 @@ namespace {
 
     // Each of the two takes the frames under itself, so both count the ones under the game's alike: the function that runs
     // the process is the last the game's calls came from.
-    MP_NOINLINE void note_start(uint32_t key, uint32_t entry, uint32_t sp, const recomp_context* ctx) {
+    MP_NOINLINE void note_start(uint32_t key, uint32_t entry, uint32_t sp, recomp_context* ctx) {
         Frames frames;
         const size_t n = calls(frames);
-        places[key] = { entry, sp, ctx, n > 0 ? n - 1 : 0, 0 };  // frames[0] is in this function
+        places[key] = { entry, sp, ctx, n > 0 ? n - 1 : 0, 0, 0 };  // frames[0] is in this function
     }
 
     MP_NOINLINE void note_sleep(uint32_t key) {
@@ -179,45 +184,63 @@ namespace {
             const uintptr_t at = frames[i];
             mix(sum, at >= p.from && at < p.to ? at - p.from : 0);  // a mod's code is anywhere in memory
         }
+        if (sum == it->second.calls && it->second.number) {
+            return;
+        }
+        std::vector<uint64_t>& of_entry = seen[it->second.entry];
+        const auto known = std::find(of_entry.begin(), of_entry.end(), sum);
         it->second.calls = sum;
+        it->second.number = uint32_t(known - of_entry.begin()) + 1;
+        if (known == of_entry.end()) {
+            of_entry.push_back(sum);
+        }
     }
 }
 
 void mp_prc_places_on(bool on) {
     if (on) {
         places.clear();
+        seen.clear();
     }
     mp_prc_place_start = on ? note_start : nullptr;
     mp_prc_place_sleep = on ? note_sleep : nullptr;
 }
 
-mp_prc_places mp_prc_places_now(const uint8_t* rdram) {
-    constexpr uint32_t MOST_STACK = 0x10000;
+mp_prc_places mp_prc_places_now() {
     mp_prc_places now;
     now.build = program().build;
     for (uint32_t key : mp_prc_started()) {
-        mix(now.exact, key);
-        mix(now.any, key);
+        now.processes.push_back({ key });
         auto it = places.find(key);
         if (it == places.end()) {
             continue;
         }
         const Place& place = it->second;
         const recomp_context& ctx = *place.ctx;
-        const uint32_t words[] = {
-            place.entry, uint32_t(ctx.r29), uint32_t(ctx.r16), uint32_t(ctx.r17), uint32_t(ctx.r18), uint32_t(ctx.r19),
-            uint32_t(ctx.r20), uint32_t(ctx.r21), uint32_t(ctx.r22), uint32_t(ctx.r23), uint32_t(ctx.r30),
+        now.processes.back() = { key, place.entry, uint32_t(ctx.r29), place.number, {
+            uint32_t(ctx.r16), uint32_t(ctx.r17), uint32_t(ctx.r18), uint32_t(ctx.r19), uint32_t(ctx.r20),
+            uint32_t(ctx.r21), uint32_t(ctx.r22), uint32_t(ctx.r23), uint32_t(ctx.r30),
             ctx.f20.u32l, ctx.f20.u32h, ctx.f22.u32l, ctx.f22.u32h, ctx.f24.u32l, ctx.f24.u32h,
             ctx.f26.u32l, ctx.f26.u32h, ctx.f28.u32l, ctx.f28.u32h, ctx.f30.u32l, ctx.f30.u32h,
-        };
-        mix_bytes(now.exact, words, sizeof words);
-        mix_bytes(now.any, words, sizeof words);
+        } };
+        mix(now.exact, key);
         mix(now.exact, place.calls);
-        const uint32_t from = uint32_t(ctx.r29) & 0x7FFFFCu;
-        const uint32_t to = place.sp & 0x7FFFFCu;
-        if (from < to && to - from <= MOST_STACK) {
-            mix_bytes(now.any, rdram + from, to - from);
-        }
     }
     return now;
+}
+
+void mp_prc_place_set_registers(uint32_t key, const std::array<uint32_t, 21>& registers) {
+    auto it = places.find(key);
+    if (it == places.end()) {
+        return;
+    }
+    recomp_context& ctx = *it->second.ctx;
+    size_t n = 0;
+    for (gpr* r : { &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23, &ctx.r30 }) {
+        *r = gpr(int64_t(int32_t(registers[n++])));  // a 32-bit value is kept with its sign, as the console does
+    }
+    for (fpr* f : { &ctx.f20, &ctx.f22, &ctx.f24, &ctx.f26, &ctx.f28, &ctx.f30 }) {
+        f->u32l = registers[n++];
+        f->u32h = registers[n++];
+    }
 }
