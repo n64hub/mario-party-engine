@@ -106,9 +106,12 @@ bool registered();
 // A program's own files that must travel with the save (a build with several games in it keeps some of its own, say:
 // docs/netplay.md, Saves over the network). The host's take() goes after the game's save (netplay::join_save; nothing
 // on a new save), and every copy, the host too, gets the host's bytes in use() before the game reads its save: empty
-// when none came. use() keeps them for the match only, never over the player's own files. Before the first frame; not a
-// Hooks member, so that a game built against an older engine's Hooks still links with this one.
-void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use);
+// when none came. use() keeps them for the match only, never over the player's own files. take_match() gives them as the
+// match has them now (what its players picked in a party's setup, say), for a match that goes on from its latest turn
+// (mp_netplay_turn_saved); without it that match gets take()'s again. Before the first frame; not a Hooks member, so
+// that a game built against an older engine's Hooks still links with this one.
+void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use,
+    std::function<std::vector<uint8_t>()> take_match = {});
 
 // The game check before the game has started (in a room opened from a launcher): the program, the mods that are on for
 // mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the

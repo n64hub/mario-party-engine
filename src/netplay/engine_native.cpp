@@ -88,6 +88,7 @@ int64_t fast_us = 0;      // MPNET_FAST_US: test, this copy's clock runs this mu
 bool paced = true;        // MPNET_NO_PACE=1: test, the pace is not taken (the numbers before it was)
 std::function<std::vector<uint8_t>()> extra_take;  // set_extra_save
 std::function<void(const std::vector<uint8_t>&)> extra_use;
+std::function<std::vector<uint8_t>()> extra_take_match;
 
 // The pace (Session::pace_us) moves the runtime's VI clock, which paces the game's frames: a copy ahead of the others
 // has its next frames come that much later. A sleep here would not: the VIs stay on their times, and the game just
@@ -279,12 +280,14 @@ size_t save_size() {
 // too: librecomp reads a save file over what it holds, so a short one would leave each copy's own save behind it.
 // With set_extra_save, the program's own bytes go after the game's (netplay::join_save; none on a new save), and the
 // game's part is exactly the game's save's size, so that they can be taken apart again.
-std::vector<uint8_t> save_now(bool fresh) {
+// in_match: the program's bytes as the match has them.
+std::vector<uint8_t> save_now(bool fresh, bool in_match = false) {
     std::vector<uint8_t> bytes = fresh ? std::vector<uint8_t>() : read_file(ultramodern::get_save_file_path());
     if (bytes.size() < save_size()) bytes.resize(save_size(), 0);
     if (extra_take) {
         if (save_size()) bytes.resize(save_size());
-        return netplay::join_save(bytes, fresh ? std::vector<uint8_t>() : extra_take());
+        const auto& take = in_match && extra_take_match ? extra_take_match : extra_take;
+        return netplay::join_save(bytes, fresh ? std::vector<uint8_t>() : take());
     }
     return bytes;
 }
@@ -662,9 +665,11 @@ void register_game() {
 }
 bool registered() { return is_registered; }
 
-void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use) {
+void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use,
+    std::function<std::vector<uint8_t>()> take_match) {
     extra_take = std::move(take);
     extra_use = std::move(use);
+    extra_take_match = std::move(take_match);
 }
 
 netplay::GameSet identity_before_start(const std::string& mod_game_id) { return identity_of(mod_game_id, false); }
@@ -713,7 +718,7 @@ extern "C" void mp_netplay_turn_saved(uint8_t* rdram, recomp_context* ctx) {
     for (uint32_t i = 0; i < size; i++) now.push_back(MEM_BU(i, from));
     // Waits until what the game has saved is in its file.
     ultramodern::change_save_file(recomp::current_game_id(), u8"online");
-    match_save = save_now(false);
+    match_save = save_now(false, true);
     if (size) match_save = netplay::join_party(match_save, now);
     current->turn_saved(size != 0);
     keep_way_back();

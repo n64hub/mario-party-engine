@@ -437,7 +437,9 @@ rather than the save: a build with several games in it keeps the guest games' re
 host's bytes go after its save (the game's save's size exactly, then the program's bytes, their size as 4 bytes
 little-endian and `MPXS`: `netplay::join_save`), and every copy hands the program its part before the game reads its
 save. The program keeps them for the match only, never over the player's own files. On a new save the part is empty.
-A match that starts again for a player who is back has its party after both (A player's return, above).
+A match that starts again for a player who is back has its party after both (A player's return, above), and the
+program's bytes are then the match's as of that turn (`take_match`): what its players picked in the party's setup, not
+what the host's own files still say.
 
 ### Window shapes in a match
 
