@@ -66,6 +66,7 @@ set(MP_NETPLAY_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/menu.cpp
     ${CMAKE_CURRENT_LIST_DIR}/online_look.cpp
     ${CMAKE_CURRENT_LIST_DIR}/online_screen.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../process_place.cpp
     ${MP_ONLINE_PLAY_CPP}
     ${MP_GAME_CODE_DIR}/game_code.cpp
     ${CMAKE_CURRENT_LIST_DIR}/room_natives.cpp

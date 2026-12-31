@@ -24,6 +24,7 @@
 #include "crash_report.h"
 #include "librecomp/helpers.hpp"
 #include "librecomp/overlays.hpp"
+#include "process_place.h"
 #include "process_threads.h"
 #include "recomp.h"
 
@@ -121,6 +122,9 @@ void run_process() {
     ctx.mips3_float_mode = 0;
     ctx.f_odd = &ctx.f0.u32h;
     uint8_t* rdram = now.rdram;
+    if (auto note = mp_prc_place_start.load()) {
+        note(processes.slots[now.slot].key, processes.slots[now.slot].entry, now.sp, &ctx);
+    }
     get_function(static_cast<int32_t>(processes.slots[now.slot].entry))(rdram, &ctx);
     if (processes.end_vram != 0) {
         get_function(static_cast<int32_t>(processes.end_vram))(rdram, &ctx);
@@ -233,6 +237,7 @@ extern "C" void recomp_prc_yield(uint8_t* rdram, recomp_context* ctx) {
         std::abort();
     }
     now.reason = reason_slept;
+    if (auto note = mp_prc_place_sleep.load()) note(processes.slots[now.slot].key);
     mp_coroutine_switch(&processes.slots[now.slot].at, now.scheduler);
     set_cop1_cs(now.rounding);
 }

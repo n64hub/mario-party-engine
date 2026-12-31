@@ -337,7 +337,7 @@ zeroing and the test tools are his; the credit lines in each file say which part
   its 33 on average (p95 32 ms), and a pad took up to 101 ms to the last copy's screen (p95 97); with it, both copies
   waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
   keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
-- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (7), `u8` type, `u8` seat,
+- **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (8), `u8` type, `u8` seat,
   `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart, and 16 more
   each time the match starts again for a player who is back). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
@@ -563,7 +563,11 @@ A difference is repaired before anyone sees it, when it is small:
 1. Host and guest pick a frame a little ahead (`agreed + min(2 * delay + 6, 120) + 15`), both stop there and snapshot
    RDRAM with the noise blanked.
 2. The guest sends its area hashes (256, 128 to an RSYNC); the host answers which areas differ (more than 100: too
-   many, go to step 5).
+   many, go to step 5). With them goes where each of its processes sleeps in its code (`src/process_place.h`, through
+   `Game::outside`). That is on native stacks, not in RDRAM, so a repair can't bring it over: a guest with the host's
+   memory and a process at another place stopped for good (Mario Party 1, a board still loading) or differed again at
+   once (Mario Party 3). So where it differs, go to step 5 at once. Two copies of one build compare the native calls and
+   the registers; a Windows and a Linux copy the registers and the stack in use, which may also differ by a value alone.
 3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
    into its RDRAM outside the noise ranges.
 4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.

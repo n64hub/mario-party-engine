@@ -75,8 +75,9 @@ bool Inputs::operator==(const Inputs& o) const {
 namespace {
 
 constexpr uint32_t MAGIC = 0x504E504Du;  // "MPNP"
-// 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: IPv6 addresses in START; 7: AGAIN
-constexpr uint8_t VERSION = 7;
+// 3: the seat's secret in the key; 4: a report's facts' age; 5: PEER; 6: IPv6 addresses in START; 7: AGAIN;
+// 8: the state outside RDRAM in RSYNC
+constexpr uint8_t VERSION = 8;
 constexpr uint32_t RING = 256;           // frames of reports, fingerprints and agreed frames kept
 // Every packet repeats all the reports the other side hasn't confirmed (runs of one report, packed), as many as fit
 // in one datagram, and up to 30 fingerprints (8 bytes each).
@@ -595,6 +596,7 @@ struct Session::State {
     bool rs_have = false;
     std::vector<uint8_t> rs_mem;
     std::vector<uint64_t> rs_area, rs_their;
+    Game::Outside rs_outside;
     uint32_t rs_their_got = 0;
     int rs_ndiff = -1;
     std::vector<uint32_t> rs_diff;
@@ -2415,6 +2417,7 @@ struct Session::State {
             rs_area[b] = area_hash(rs_mem.data(), b);
         }
         rs_have = true;
+        rs_outside = outside_of(mem);
         save_rdram(mem, rs_at, "repair");
     }
 
@@ -2422,6 +2425,13 @@ struct Session::State {
         head(w, RSYNC);
         w.u32(seq);
         w.u8(kind);
+    }
+
+    Game::Outside outside_of(const uint8_t* mem) {
+        Game::Outside o = game.outside ? game.outside(mem) : Game::Outside{};
+        say("outside the memory: build %016llx, exactly %016llx, in any build %016llx", (unsigned long long)o.build,
+            (unsigned long long)o.exact, (unsigned long long)o.any);
+        return o;
     }
 
     void host_rsync(Reader& r, int s) {
@@ -2437,7 +2447,19 @@ struct Session::State {
             for (uint32_t i = 0; i < RS_AREAS_PER_PKT && from + i < areas; i++) {
                 rs_their[from + i] = r.u64();
             }
+            Game::Outside their;
+            their.build = r.u64();
+            their.exact = r.u64();
+            their.any = r.u64();
             if (r.bad || part >= rs_parts(areas)) {
+                return;
+            }
+            bool one_build = their.build && their.build == rs_outside.build;
+            if (one_build ? their.exact != rs_outside.exact : their.any != rs_outside.any) {
+                say("repair %u: seat %d's game is at another place in its code: its memory alone can't mend it", rs_seq, s);
+                rs_seat = -1;
+                rs_have = false;
+                host_restart("a repair can't mend it");
                 return;
             }
             rs_their_got |= 1u << part;
@@ -2596,6 +2618,7 @@ struct Session::State {
         for (uint32_t b = 0; b < areas; b++) {
             own[b] = area_hash(rs_mem.data(), b);
         }
+        const Game::Outside outside = outside_of(rdram);
         save_rdram(rdram, played, "repair");
         g_rs_bytes = 0;
         g_rs_ok = 0;
@@ -2631,6 +2654,9 @@ struct Session::State {
                         for (uint32_t i = 0; i < RS_AREAS_PER_PKT && part * RS_AREAS_PER_PKT + i < areas; i++) {
                             w.u64(own[part * RS_AREAS_PER_PKT + i]);
                         }
+                        w.u64(outside.build);
+                        w.u64(outside.exact);
+                        w.u64(outside.any);
                         send(0, w);
                     }
                 } else if (!all_pfp) {

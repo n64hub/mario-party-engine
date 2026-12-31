@@ -18,6 +18,8 @@
 //   leaves    a program closed by its player says so: the others don't wait for it; and who comes back to a match that
 //             is over hears that at once
 //   backdiff  a difference no repair mends, once a turn is saved: every copy starts the match again from that save
+//   place     a difference while a copy is at another place in its code, which no repair mends: every copy starts the
+//             match again from the turn's save, or with none the match ends; at the same place it is repaired
 //   backloop  a copy that closes in the same turn each time: the match ends rather than go back for ever
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
@@ -755,7 +757,9 @@ struct Player {
     int stays = 0;                 // seconds its program stays open once the match is over
     uint32_t save_at = 100;
     double loss = 0;
+    Game::Outside outside;         // the state it says it has outside its memory
     // results
+    uint32_t repaired = 0;         // the repairs that took, in its last match
     int matches = 0;               // it was connected in
     bool finished = false, went_on = false;
     std::string error;
@@ -785,6 +789,7 @@ struct Player {
                 return stops_waiting;
             };
             g.quitting = [&quits] { return quits.load(); };
+            g.outside = [this](const uint8_t*) { return outside; };
             auto held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
             Session& s = *held;
             UdpSocket sock = std::move(kept);
@@ -831,6 +836,7 @@ struct Player {
                 Inputs local, a;
                 local.pads[0][0] = local.pads[0][1] = pad_of(seat, t);
                 r = s.frame(ram.data(), local, a);
+                repaired = s.stats().repairs_ok;
                 if (r != Result::Playing) {
                     break;
                 }
@@ -1047,6 +1053,45 @@ void test_back_diff() {
     room.check("a difference after a turn save", 2, true);
 }
 
+void test_place() {
+    struct Case {
+        const char* name;
+        Game::Outside host, guest;
+        uint32_t break_at;
+        bool repaired, saved;
+    } cases[] = {
+        {"one build, the same place", {7, 1, 2}, {7, 1, 3}, 150, true, true},
+        {"one build, another place", {7, 1, 2}, {7, 4, 2}, 150, false, true},
+        {"two builds, the same place", {7, 1, 2}, {8, 4, 2}, 150, true, true},
+        {"two builds, another place", {7, 1, 2}, {8, 1, 3}, 150, false, true},
+        {"builds not known, another place", {0, 1, 2}, {0, 1, 3}, 150, false, true},
+        {"another place, no turn saved", {7, 1, 2}, {7, 4, 2}, 20, false, false},
+    };
+    std::vector<std::thread> all;
+    for (const Case& c : cases) {
+        all.emplace_back([&c] {
+            Room room(2);
+            room[0].outside = c.host;
+            room[1].outside = c.guest;
+            room[1].cfg.break_at = c.break_at;
+            room[1].cfg.break_offset = 0x1000;
+            room.run();
+            if (!c.saved) {
+                for (auto& p : room.players) {
+                    CHECK(p->error == "The game went out of step and couldn't be repaired", "%s: player %d: %s", c.name,
+                          p->seat + 1, p->error.c_str());
+                    CHECK(!p->finished && p->matches == 1 && p->agreed.size() < 80, "%s: player %d played %zu frames",
+                          c.name, p->seat + 1, p->agreed.size());
+                }
+                return;
+            }
+            room.check(c.name, c.repaired ? 1 : 2, !c.repaired);
+            CHECK(room[1].repaired == (c.repaired ? 1u : 0u), "%s: %u repairs", c.name, room[1].repaired);
+        });
+    }
+    for (auto& t : all) t.join();
+}
+
 void test_back_loop() {
     Room room(2);
     room[1].closes = {50, 50, 50, 50, 50, 50};
@@ -1088,6 +1133,7 @@ int main(int argc, char** argv) {
         {"gone", test_gone},
         {"leaves", test_leaves},
         {"backdiff", test_back_diff},
+        {"place", test_place},
         {"backloop", test_back_loop},
     };
     std::filesystem::create_directories(logs + "/repair");

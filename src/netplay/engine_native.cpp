@@ -38,6 +38,7 @@
 #include "recompui/config.h"
 
 #include "../match_settings.h"
+#include "../process_place.h"
 #include "../process_threads.h"
 #include "../rewind.h"
 #include "menu.h"
@@ -386,6 +387,10 @@ netplay::Game make_game() {
     g.turn_save = h.turn_save;
     g.restart = h.restart;
     g.window_aspect = mp_display_list::picture_aspect;
+    g.outside = [](const uint8_t* rdram) {
+        const mp_prc_places now = mp_prc_places_now(rdram);
+        return netplay::Game::Outside{now.build, now.exact, now.any};
+    };
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {
         mp_netplay_menu::hold(waiting);
@@ -426,6 +431,7 @@ void keep_way_back() {
 void match_ended() {
     phase = Phase::Off;  // the game plays on alone
     match_on = false;
+    mp_prc_places_on(false);
     goes_on = false;
     match_save.clear();
     netplay::forget_match();
@@ -499,6 +505,7 @@ bool start() {
         match_ended();
         return false;
     }
+    mp_prc_places_on(true);
     goes_on = current->go_on();
     if (hosting || current->seat() > 0) keep_way_back();  // not a recording's
     if (came_back) {
