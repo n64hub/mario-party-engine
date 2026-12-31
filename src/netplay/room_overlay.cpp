@@ -43,7 +43,7 @@ enum class Step {
     Shown,
     Starting,  // the match is handed on, to this game's boot or a new copy: the last page stays
     Failed,    // that didn't work: `why`, and the first page again
-    Leaving,   // nothing drawn, and the controllers still taken until they are let go
+    Leaving,   // over a game nothing drawn, and the controllers still taken until they are let go; else drawn as it was
     Hiding,    // the context is on its way down
 };
 
@@ -160,7 +160,7 @@ void tick() {
             look::show(r.over_game, r.in_game);
             look::show(r.no_game, !r.in_game);
             look::show(r.all, true);
-            r.screen->clear();  // what a tab left
+            r.screen->clear();  // what was there last
             r.screen->escape_is_back = !r.in_game;
             r.screen->tabs.clear();
             for (size_t i = 0; !r.in_game && i < r.tabs.size(); i++) {
@@ -176,7 +176,8 @@ void tick() {
             r.step = Step::Shown;
             break;
         case Step::Leaving:
-            look::show(r.all, false);
+            // With no game behind it, the page stands until the launcher does: with it gone first, a black frame shows.
+            if (r.in_game) look::show(r.all, false);
             // The game would else see the press that closed the screen.
             if (!r.in_game || !held_buttons() || now - r.left_at > LET_GO_MS) leave(r);
             return;
@@ -195,7 +196,11 @@ void tick() {
             break;
         case netplay::RoomPages::State::Closed:
             if (r.sound) r.sound(netplay::RoomSound::Close);
-            r.screen->clear();
+            if (r.in_game) {
+                r.screen->clear();
+            } else {
+                r.screen->refresh(false);
+            }
             r.left_at = now;
             r.step = Step::Leaving;
             break;
