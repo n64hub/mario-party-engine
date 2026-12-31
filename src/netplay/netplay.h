@@ -103,6 +103,9 @@ struct Game {
     // After hold_screen(true), once the wait is long enough that somebody may be gone. True: this copy's player wants
     // to wait no more (heard on the host's alone).
     std::function<bool(const Waiting& waiting)> waiting;
+    // Whether this program is closing because its player wants it to: the others hear that they left, rather than wait
+    // for them. Any thread.
+    std::function<bool()> quitting;
     // Tells the player why the match ended or was refused.
     std::function<void(const std::string& title, const std::string& text)> show_message;
     // This copy's picture's width over its height (0 or none: the game has no window shape). The match plays by the
@@ -207,6 +210,9 @@ public:
     // This copy's way back into the match, should its game close now or the match start again (Config::again): for
     // the next Session, in this program or the next. The seats' secrets are in it. Its save is the caller's to give.
     Config again() const;
+    // After Again, and after again(): the socket, for the next Session to go on with (use_socket): the others know this
+    // copy by it.
+    UdpSocket take_socket();
     // Whether the save the match started on holds its party, for the game to go on with (Config::go_on, the host's).
     bool go_on() const;
     // The host's game saved the party: again() goes on from there.
@@ -232,6 +238,7 @@ public:
     int port_seat(int port) const;
     // The port the session's socket is bound to (a host's, for a test that asked for any).
     uint16_t local_port() const;
+    Addr local_addr6() const;  // and its IPv6 half's (none without one)
 
     struct State;
 

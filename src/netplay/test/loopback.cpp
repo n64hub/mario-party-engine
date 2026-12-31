@@ -15,6 +15,9 @@
 //   backloss  the same with a fifth of the datagrams dropped each way
 //   backeve   a program with the room's key but no seat's secret gets no seat, while somebody is gone nor after
 //   gone      nobody comes back: the match ends on every copy after the wait, or when the host stops it, and says who
+//   leaves    a program closed by its player says so: the others don't wait for it; and who comes back to a match that
+//             is over hears that at once
+//   backdiff  a difference no repair mends, once a turn is saved: every copy starts the match again from that save
 //   backloop  a copy that closes in the same turn each time: the match ends rather than go back for ever
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
@@ -741,6 +744,8 @@ struct Player {
     int64_t away = 300;
     bool comes_back = true;
     bool stops_waiting = false;    // the host's player presses Stop waiting as soon as it is there
+    uint32_t quits_at = 0xFFFFFFFFu;  // the player closes the program at this frame of the first match
+    int stays = 0;                 // seconds its program stays open once the match is over
     uint32_t save_at = 100;
     double loss = 0;
     // results
@@ -756,6 +761,8 @@ struct Player {
         std::mt19937 own(4321u + uint32_t(seat) * 77u);
         std::mt19937 dice(99u + uint32_t(seat));
         size_t closed = 0;
+        UdpSocket kept;  // the last session's, when it goes on in the same program
+        std::atomic<bool> quits{false};
         while (true) {
             ram.assign(RDRAM, 0);
             agreed.clear();
@@ -770,10 +777,11 @@ struct Player {
                 waited_for |= w.who;
                 return stops_waiting;
             };
+            g.quitting = [&quits] { return quits.load(); };
             auto held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
             Session& s = *held;
-            UdpSocket sock;
-            for (int tries = 0; tries < 100 && !sock.open(cfg.port); tries++) {
+            UdpSocket sock = std::move(kept);
+            for (int tries = 0; tries < 100 && !sock.is_open() && !sock.open(cfg.port); tries++) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             port = sock.local_addr().port;
@@ -793,6 +801,12 @@ struct Player {
             Result r = Result::Playing;
             while (true) {
                 uint32_t t = s.frame_number();
+                if (t == quits_at) {
+                    quits = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    left--;
+                    return;
+                }
                 if (t == close_at) {
                     close = true;
                     break;
@@ -820,6 +834,7 @@ struct Player {
             }
             if (r == Result::Ended) {
                 error = s.error();
+                std::this_thread::sleep_for(std::chrono::seconds(stays));
                 if (!counted) left--;
                 return;
             }
@@ -837,6 +852,7 @@ struct Player {
                 }
             }
             cfg = next;
+            if (!close) kept = s.take_socket();
             if (close) {
                 held.reset();
                 std::this_thread::sleep_for(std::chrono::milliseconds(away));
@@ -992,6 +1008,38 @@ void test_gone() {
     CHECK(twice[1].error == "The host ended the match", "the guest: %s", twice[1].error.c_str());
 }
 
+void test_leaves() {
+    Room guest(3), host(3), late(2);
+    guest[1].quits_at = 150;
+    host[0].quits_at = 150;
+    late[1].closes = {150};
+    late[1].away = 2500;
+    late[0].stops_waiting = true;  // about 2 s in
+    late[0].stays = 6;
+    auto t0 = now_ms();
+    std::thread a([&] { guest.run(); }), b([&] { host.run(); }), c([&] { late.run(); });
+    a.join();
+    b.join();
+    CHECK(now_ms() - t0 < 7000, "they waited %lld ms", (long long)(now_ms() - t0));
+    c.join();
+    CHECK(guest[0].error == "Player 2 left the match" && guest[2].error == guest[0].error, "the host: %s; the guest: %s",
+          guest[0].error.c_str(), guest[2].error.c_str());
+    CHECK(!guest[0].waited_for && !guest[2].waited_for, "somebody waited");
+    CHECK(host[1].error == "The host ended the match" && host[2].error == host[1].error, "the guests: %s; %s",
+          host[1].error.c_str(), host[2].error.c_str());
+    CHECK(late[0].error == "You stopped waiting for Player 2", "the host: %s", late[0].error.c_str());
+    CHECK(late[1].error == "The host ended the match", "too late: %s", late[1].error.c_str());
+}
+
+void test_back_diff() {
+    Room room(3);
+    for (auto& p : room.players) p->cfg.repair = false;
+    room[1].cfg.break_at = 150;
+    room[1].cfg.break_offset = 0x1000;
+    room.run();
+    room.check("a difference after a turn save", 2, true);
+}
+
 void test_back_loop() {
     Room room(2);
     room[1].closes = {50, 50, 50, 50, 50, 50};
@@ -1031,6 +1079,8 @@ int main(int argc, char** argv) {
         {"backloss", [] { back(0.2); }},
         {"backeve", test_back_eve},
         {"gone", test_gone},
+        {"leaves", test_leaves},
+        {"backdiff", test_back_diff},
         {"backloop", test_back_loop},
     };
     std::filesystem::create_directories(logs + "/repair");
