@@ -98,14 +98,15 @@ struct Game {
     std::function<std::vector<uint8_t>()> turn_save;
     std::function<void(const std::vector<uint8_t>&)> restart;
     // What of the game's state is outside RDRAM, which a repair can't bring over: where its processes are in their code
-    // (process_place.h). Copies of one build compare `exact`, others `any`; where the two differ, the match starts again
-    // rather than being repaired. On the frame's thread, as the frame starts. Without it, every repair is tried.
+    // (process_place.h). Copies of one build compare `exact`, two known builds `any`, others `least`; where the two
+    // differ, the match starts again rather than being repaired. On the frame's thread, as the frame starts. Without it, every repair is tried.
     struct Outside {
         uint64_t build = 0;  // 0: not known
         uint64_t exact = 0;
         uint64_t any = 0;
+        uint64_t least = 0;
     };
-    std::function<Outside(const uint8_t* rdram)> outside;
+    std::function<Outside(bool log)> outside;
     // While a frame waits for the others (true, again every 16 ms or so) and once it stops (false): the game keeps
     // its window showing the last picture and answering.
     std::function<void(bool waiting)> hold_screen;
@@ -141,6 +142,7 @@ struct Config {
     std::string replay;      // Role::Replay: play this recording back
     std::string lag_log;     // a test tool: when each frame was asked for and played, a line a frame (docs/netplay.md)
     uint32_t dump_at = 0xFFFFFFFFu;   // also save RDRAM at this frame
+    bool log_places = false;          // log what is outside the memory at every frame
     uint32_t break_at = 0xFFFFFFFFu;  // test: change a word of RDRAM at this frame (a planted difference)
     uint32_t break_offset = 0x00100000u;
     int snaps = 0;           // frames of RDRAM kept, so a difference found late saves that very frame (8 MB each)

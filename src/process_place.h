@@ -22,11 +22,13 @@ inline std::atomic<void (*)(uint32_t key)> mp_prc_place_sleep{};
 
 // Every started process's place in two sums, from the thread that runs the scheduler, between resumes. The same sum is
 // the same place: `exact`, the calls and the registers, between copies whose `build` is the same (the native code, 0
-// where it isn't known), and `any`, what every build agrees on: the registers and the stack in use, which on two copies
-// at the same place may also differ by a value alone.
+// where it isn't known), and `any`, what every build agrees on: the registers and the calls' number in the order the
+// match first saw them. Where the copies saw new ones in another order while out of step, `any` differs at the same place.
+// `least` is the registers alone, against a web page, which can't tell its calls (its `build` is 0).
 struct mp_prc_places {
     uint64_t build = 0;
     uint64_t exact = 0;
     uint64_t any = 0;
+    uint64_t least = 0;
 };
-mp_prc_places mp_prc_places_now(const uint8_t* rdram);
+mp_prc_places mp_prc_places_now(bool log = false);  // log: each process's on stderr

@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "process_threads.h"
 
@@ -40,10 +42,15 @@ namespace {
         const recomp_context* ctx = nullptr;
         size_t under = 0;    // the native frames under the game's
         uint64_t calls = 0;  // the calls it sleeps in
+        uint32_t number = 0; // and their number among those seen, from 1
     };
 
     // Only the process that runs, or the scheduler while none does, is here: one at a time, handed over by semaphores.
     std::unordered_map<uint32_t, Place> places;
+
+    // The calls the processes of each entry have slept in, in the order they first did. Native calls tell nothing to
+    // another build, but copies in step see the same ones in the same order, and one that falls behind sees them later.
+    std::unordered_map<uint32_t, std::vector<uint64_t>> seen;
 
     // splitmix64's mixing, over a running sum.
     void mix(uint64_t& sum, uint64_t value) {
@@ -163,7 +170,7 @@ namespace {
     MP_NOINLINE void note_start(uint32_t key, uint32_t entry, uint32_t sp, const recomp_context* ctx) {
         Frames frames;
         const size_t n = calls(frames);
-        places[key] = { entry, sp, ctx, n > 0 ? n - 1 : 0, 0 };  // frames[0] is in this function
+        places[key] = { entry, sp, ctx, n > 0 ? n - 1 : 0, 0, 0 };  // frames[0] is in this function
     }
 
     MP_NOINLINE void note_sleep(uint32_t key) {
@@ -179,25 +186,35 @@ namespace {
             const uintptr_t at = frames[i];
             mix(sum, at >= p.from && at < p.to ? at - p.from : 0);  // a mod's code is anywhere in memory
         }
+        if (sum == it->second.calls && it->second.number) {
+            return;
+        }
+        std::vector<uint64_t>& of_entry = seen[it->second.entry];
+        const auto known = std::find(of_entry.begin(), of_entry.end(), sum);
         it->second.calls = sum;
+        it->second.number = uint32_t(known - of_entry.begin()) + 1;
+        if (known == of_entry.end()) {
+            of_entry.push_back(sum);
+        }
     }
 }
 
 void mp_prc_places_on(bool on) {
     if (on) {
         places.clear();
+        seen.clear();
     }
     mp_prc_place_start = on ? note_start : nullptr;
     mp_prc_place_sleep = on ? note_sleep : nullptr;
 }
 
-mp_prc_places mp_prc_places_now(const uint8_t* rdram) {
-    constexpr uint32_t MOST_STACK = 0x10000;
+mp_prc_places mp_prc_places_now(bool log) {
     mp_prc_places now;
     now.build = program().build;
     for (uint32_t key : mp_prc_started()) {
         mix(now.exact, key);
         mix(now.any, key);
+        mix(now.least, key);
         auto it = places.find(key);
         if (it == places.end()) {
             continue;
@@ -212,11 +229,14 @@ mp_prc_places mp_prc_places_now(const uint8_t* rdram) {
         };
         mix_bytes(now.exact, words, sizeof words);
         mix_bytes(now.any, words, sizeof words);
+        mix_bytes(now.least, words, sizeof words);
         mix(now.exact, place.calls);
-        const uint32_t from = uint32_t(ctx.r29) & 0x7FFFFCu;
-        const uint32_t to = place.sp & 0x7FFFFCu;
-        if (from < to && to - from <= MOST_STACK) {
-            mix_bytes(now.any, rdram + from, to - from);
+        mix(now.any, place.number);
+        if (log) {
+            uint64_t registers = 0;
+            mix_bytes(registers, words + 2, sizeof words - 2 * sizeof words[0]);
+            std::fprintf(stderr, "[place] %08X entry %08X sp %08X calls %u registers %016llx\n", key, place.entry,
+                         words[1], place.number, (unsigned long long)registers);
         }
     }
     return now;

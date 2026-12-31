@@ -2417,7 +2417,7 @@ struct Session::State {
             rs_area[b] = area_hash(rs_mem.data(), b);
         }
         rs_have = true;
-        rs_outside = outside_of(mem);
+        rs_outside = outside_of();
         save_rdram(mem, rs_at, "repair");
     }
 
@@ -2427,10 +2427,11 @@ struct Session::State {
         w.u8(kind);
     }
 
-    Game::Outside outside_of(const uint8_t* mem) {
-        Game::Outside o = game.outside ? game.outside(mem) : Game::Outside{};
-        say("outside the memory: build %016llx, exactly %016llx, in any build %016llx", (unsigned long long)o.build,
-            (unsigned long long)o.exact, (unsigned long long)o.any);
+    Game::Outside outside_of() {
+        Game::Outside o = game.outside ? game.outside(false) : Game::Outside{};
+        say("outside the memory: build %016llx, exactly %016llx, in any build %016llx, at least %016llx",
+            (unsigned long long)o.build, (unsigned long long)o.exact, (unsigned long long)o.any,
+            (unsigned long long)o.least);
         return o;
     }
 
@@ -2451,11 +2452,15 @@ struct Session::State {
             their.build = r.u64();
             their.exact = r.u64();
             their.any = r.u64();
+            their.least = r.u64();
             if (r.bad || part >= rs_parts(areas)) {
                 return;
             }
-            bool one_build = their.build && their.build == rs_outside.build;
-            if (one_build ? their.exact != rs_outside.exact : their.any != rs_outside.any) {
+            const Game::Outside& ours = rs_outside;
+            bool same = !their.build || !ours.build ? their.least == ours.least
+                        : their.build == ours.build ? their.exact == ours.exact
+                                                    : their.any == ours.any;
+            if (!same) {
                 say("repair %u: seat %d's game is at another place in its code: its memory alone can't mend it", rs_seq, s);
                 rs_seat = -1;
                 rs_have = false;
@@ -2618,7 +2623,7 @@ struct Session::State {
         for (uint32_t b = 0; b < areas; b++) {
             own[b] = area_hash(rs_mem.data(), b);
         }
-        const Game::Outside outside = outside_of(rdram);
+        const Game::Outside outside = outside_of();
         save_rdram(rdram, played, "repair");
         g_rs_bytes = 0;
         g_rs_ok = 0;
@@ -2657,6 +2662,7 @@ struct Session::State {
                         w.u64(outside.build);
                         w.u64(outside.exact);
                         w.u64(outside.any);
+                        w.u64(outside.least);
                         send(0, w);
                     }
                 } else if (!all_pfp) {
@@ -2938,6 +2944,10 @@ struct Session::State {
             uint32_t slot = t % snap_frame.size();
             std::memcpy(snaps.data() + size_t(slot) * game.rdram_size, mem, game.rdram_size);
             snap_frame[slot] = t;
+        }
+        if (cfg.log_places && game.outside) {
+            std::fprintf(stderr, "[place] frame %u\n", t);
+            game.outside(true);
         }
         if (t == cfg.dump_at) {
             save_rdram(mem, t, "MPNET_DUMP_AT");
@@ -3264,6 +3274,7 @@ void test_settings_from_env(Config& c) {
     c.record = env("MPNET_RECORD");
     c.lag_log = env("MPNET_LAG");
     if (number(env("MPNET_DUMP_AT"), n)) c.dump_at = uint32_t(n);
+    if (number(env("MPNET_PLACES"), n)) c.log_places = n != 0;
     std::string brk = env("MPNET_BREAK_AT");
     if (!brk.empty()) {
         size_t at = brk.find('@');

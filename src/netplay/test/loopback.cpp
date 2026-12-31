@@ -789,7 +789,7 @@ struct Player {
                 return stops_waiting;
             };
             g.quitting = [&quits] { return quits.load(); };
-            g.outside = [this](const uint8_t*) { return outside; };
+            g.outside = [this](bool) { return outside; };
             auto held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
             Session& s = *held;
             UdpSocket sock = std::move(kept);
@@ -1060,12 +1060,13 @@ void test_place() {
         uint32_t break_at;
         bool repaired, saved;
     } cases[] = {
-        {"one build, the same place", {7, 1, 2}, {7, 1, 3}, 150, true, true},
-        {"one build, another place", {7, 1, 2}, {7, 4, 2}, 150, false, true},
-        {"two builds, the same place", {7, 1, 2}, {8, 4, 2}, 150, true, true},
-        {"two builds, another place", {7, 1, 2}, {8, 1, 3}, 150, false, true},
-        {"builds not known, another place", {0, 1, 2}, {0, 1, 3}, 150, false, true},
-        {"another place, no turn saved", {7, 1, 2}, {7, 4, 2}, 20, false, false},
+        {"one build, the same place", {7, 1, 2, 5}, {7, 1, 3, 6}, 150, true, true},
+        {"one build, another place", {7, 1, 2, 5}, {7, 4, 2, 5}, 150, false, true},
+        {"two builds, the same place", {7, 1, 2, 5}, {8, 4, 2, 6}, 150, true, true},
+        {"two builds, another place", {7, 1, 2, 5}, {8, 1, 3, 5}, 150, false, true},
+        {"a page, the same place", {7, 1, 2, 5}, {0, 4, 3, 5}, 150, true, true},
+        {"a page, another place", {7, 1, 2, 5}, {0, 1, 2, 6}, 150, false, true},
+        {"another place, no turn saved", {7, 1, 2, 5}, {7, 4, 2, 5}, 20, false, false},
     };
     std::vector<std::thread> all;
     for (const Case& c : cases) {

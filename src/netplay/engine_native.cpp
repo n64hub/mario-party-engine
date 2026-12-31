@@ -387,9 +387,9 @@ netplay::Game make_game() {
     g.turn_save = h.turn_save;
     g.restart = h.restart;
     g.window_aspect = mp_display_list::picture_aspect;
-    g.outside = [](const uint8_t* rdram) {
-        const mp_prc_places now = mp_prc_places_now(rdram);
-        return netplay::Game::Outside{now.build, now.exact, now.any};
+    g.outside = [](bool log) {
+        const mp_prc_places now = mp_prc_places_now(log);
+        return netplay::Game::Outside{now.build, now.exact, now.any, now.least};
     };
     // the menu's boxes over the game (menu.h), and the game's own if it has them
     g.hold_screen = [hold = h.hold_screen](bool waiting) {

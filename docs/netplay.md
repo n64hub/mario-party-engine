@@ -567,7 +567,9 @@ A difference is repaired before anyone sees it, when it is small:
    `Game::outside`). That is on native stacks, not in RDRAM, so a repair can't bring it over: a guest with the host's
    memory and a process at another place stopped for good (Mario Party 1, a board still loading) or differed again at
    once (Mario Party 3). So where it differs, go to step 5 at once. Two copies of one build compare the native calls and
-   the registers; a Windows and a Linux copy the registers and the stack in use, which may also differ by a value alone.
+   the registers. Native calls tell nothing to another build, so a Windows and a Linux copy compare the registers and
+   the calls' number: each copy numbers them, for the processes of one entry, in the order they first slept in them.
+   A web page can't tell its calls, so against one it is the registers alone.
 3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
    into its RDRAM outside the noise ranges.
 4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.
@@ -610,6 +612,7 @@ is online only through online play's screen (below). For a test, set these befor
 | `MPNET_NOISE=<file>` | more noise ranges, a line each: `<start> <end> [when=<bit>] <reason>` (hex addresses; the reason may be a `# comment`) |
 | `MPNET_RECORD=<file>` | record the match |
 | `MPNET_DUMP_AT=<frame>` | dump RDRAM at that frame too |
+| `MPNET_PLACES=1` | write where each process sleeps to stderr at every frame (`[place]`) |
 | `MPNET_BREAK_AT=<frame>[@<addr>]` | change a byte on purpose at that frame (tests the checker and repair) |
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
 | `MPNET_RESTART_AT=<n>[x<k>]` | a test: the game starts over in place n frames after its boot, k times (1), and connects on the boot after |
