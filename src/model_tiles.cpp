@@ -59,11 +59,18 @@
 // vertices of his face's 64x64 picture, the last one's to row 15, and below that row his face was drawn in it on
 // Thwomp Pull's and Chip Shot Challenge's results (n64hub/mario-party-trinity-recomp#996). A texture drawn with a
 // batch whose vertices can't be read keeps its own tile.
+// A part doesn't always draw with its own tile: Mario Party 3 loads a part's first texture only when it isn't the one
+// the part drawn before it ended with, and else draws it with that part's tile (its loads are in a list of its own,
+// which isn't one of the batch's commands, so that first tile is never clamped). Parts are drawn by the model's tree,
+// the hidden ones left out, so any part may come before any other: a tile a part ends with isn't clamped short of
+// what a part starting with its texture reaches (a 32x32 picture ended at row 15 by one part, the next one's to row
+// 31).
 // clear_edges reads a texture's texels only where it was loaded as one block from its first texel.
 
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <iterator>
 
 #include "recomp.h"
 
@@ -156,6 +163,7 @@ namespace {
         int32_t edge[2] = {0, 0};       // the edge clamped at, 0 if not
         int32_t first[2] = {0, 0};      // its first texel
         bool from_first[2] = {};        // its coordinates from its first texel
+        bool ends_part = false;         // the last tile of its part, which others may be drawn with
     };
     // A piece of a texture drawn from an edge inside it: its tile's first texel there, its coordinates from it; or
     // its coordinates from an edge inside its tile to the tile's end (inside), a join only for a piece with that tile
@@ -168,10 +176,17 @@ namespace {
         bool inside = false;
         int32_t first = 0, last = 0;
     };
-    constexpr int KEPT = 64;
+    // How far a part reaches into the texture it starts with (10.5, INT32_MAX where not known).
+    struct Opening {
+        gpr id = 0;
+        int32_t reach[2] = {0, 0};
+    };
+    constexpr int KEPT = 256;
     Clamped clamped[KEPT];
     Start starts[KEPT];
-    int next_clamped = 0, next_start = 0;
+    Opening openings[KEPT];
+    int next_clamped = 0, next_start = 0, next_opening = 0;
+    Opening opening;        // the part being built's, its batches so far
 
     // Whether a piece starts at an edge that is a join for a piece of the texture with the tile first to last, its
     // coordinates from first or not.
@@ -218,6 +233,42 @@ namespace {
         c.w1 = (c.w1 & ~(0xFFFu << shift)) | ((uint32_t)(c.last[axis] << 2) << shift);
         MEM_W(4, c.size) = (int32_t)c.w1;
         c.edge[axis] = 0;
+    }
+
+    // A tile a part ends with given back its last texels where a part starting with its texture reaches past its edge.
+    void reach_opening(uint8_t* rdram, Clamped& c, const Opening& o) {
+        if (!c.ends_part || c.id != o.id) {
+            return;
+        }
+        for (int axis = 0; axis < 2; axis++) {
+            if (c.edge[axis] != 0 && o.reach[axis] > c.edge[axis] * 32 + PAST_EDGE) {
+                unclamp(rdram, c, axis);
+            }
+        }
+    }
+
+    // The part being built is done: its last tile is held against every part's opening, and its opening against every
+    // part's last tile.
+    void end_part(uint8_t* rdram) {
+        if (opening.id != 0) {
+            openings[next_opening] = opening;
+            next_opening = (next_opening + 1) % KEPT;
+        }
+        for (Clamped& c : clamped) {
+            if (c.size == 0) {
+                continue;
+            }
+            if (c.size == tile.size) {
+                c.ends_part = true;
+                for (const Opening& o : openings) {
+                    reach_opening(rdram, c, o);
+                }
+            } else {
+                reach_opening(rdram, c, opening);
+            }
+        }
+        opening = Opening();
+        tile.size = 0;
     }
 
     // Whether a texel of the tracked tile's texture is seen: 1 if it is (alpha above 0), 0 if it is clear, -1 if its
@@ -460,6 +511,17 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
             tile.palette = (t1 >> 20) & 0xF;
         }
     }
+    // The part's batches before it loads a texture among them: its opening.
+    if (tile.size == 0 && load != 0 && texture != 0 && (opening.id == 0 || opening.id == texture)) {
+        opening.id = texture;
+        for (int32_t i = 0; i < loaded && readable; i++) {
+            opening.reach[0] = std::max<int32_t>(opening.reach[0], MEM_H(8, vertices + i * 16));
+            opening.reach[1] = std::max<int32_t>(opening.reach[1], MEM_H(10, vertices + i * 16));
+        }
+        if (!readable) {
+            opening.reach[0] = opening.reach[1] = INT32_MAX;
+        }
+    }
     // A batch drawn with another texture whose tile it didn't write here (loaded elsewhere) leaves its tile alone.
     if (tile.size == 0 || tile.id != texture || load == 0) {
         return;
@@ -577,11 +639,23 @@ extern "C" void mp_model_tiles_end(uint8_t* rdram, gpr head, gpr texture, gpr ve
 }
 
 // The builder's commands copied from where it wrote them (from, size bytes) to where they are drawn from (to): a
-// game's hook calls it where its model loader copies a part's display list out of the list it builds parts in.
+// game's hook calls it where its model loader copies a part's display list out of the list it builds parts in, the
+// part's batches all written.
 extern "C" void mp_model_tiles_copied(uint8_t* rdram, gpr from, gpr to, gpr size) {
+    end_part(rdram);
     for (Clamped& c : clamped) {
         if (c.size != 0 && (uint32_t)c.size >= (uint32_t)from && (uint32_t)c.size - (uint32_t)from < (uint32_t)size) {
             c.size = to + (c.size - from);
         }
     }
+}
+
+// A model's build starts: its textures are its own, and nothing known of another model's is.
+extern "C" void mp_model_tiles_model() {
+    tile = Tile();
+    opening = Opening();
+    std::fill(std::begin(clamped), std::end(clamped), Clamped());
+    std::fill(std::begin(starts), std::end(starts), Start());
+    std::fill(std::begin(openings), std::end(openings), Opening());
+    next_clamped = next_start = next_opening = 0;
 }
