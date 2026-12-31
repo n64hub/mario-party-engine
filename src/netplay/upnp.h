@@ -37,6 +37,10 @@ UpnpOptions upnp_options();
 // MPNET_UPNP=0 turns UPnP off.
 bool upnp_enabled();
 
+// The router's internet address (host order), asked with no forward made: 0 when it doesn't say, or UPnP is off. Blocks
+// for up to about 2 s. A room code names it when it is a shared provider's (udp.h's shared_ip, punch.h).
+uint32_t router_internet_ip();
+
 class PortForward {
 public:
     // Asks the router to send UDP `port` to this PC. Blocks for up to about 5 s. Null when it didn't, with why: a

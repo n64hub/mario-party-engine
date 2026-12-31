@@ -147,11 +147,7 @@ int http(const std::string& url, const char* method, const std::string& headers,
     return status > 0 ? status : -1;
 }
 
-bool is_private(uint32_t ip) {
-    uint8_t a = uint8_t(ip >> 24), b = uint8_t(ip >> 16);
-    return ip == 0 || a == 10 || a == 127 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ||
-           (a == 100 && b >= 64 && b < 128) || (a == 169 && b == 254);
-}
+bool is_private(uint32_t ip) { return private_ip(ip); }
 
 }  // namespace upnp_detail
 
@@ -316,6 +312,17 @@ struct PortForward::State {
         return -1;
     }
 
+    // The router's internet address, 0 when it doesn't say.
+    uint32_t internet_ip() const {
+        std::string out, ip;
+        int err;
+        Addr a;
+        if (soap("GetExternalIPAddress", "", out, err) == 200 && xml_tag(out, "NewExternalIPAddress", ip) &&
+            parse_addr(ip + ":1", a))  // (a port is needed, and 0 is refused)
+            return a.ip;
+        return 0;
+    }
+
     // Adds the forward: our port, else one of the next nine.
     bool open(std::string& why) {
         int err = 0;
@@ -355,6 +362,15 @@ struct PortForward::State {
     }
 };
 
+uint32_t router_internet_ip() {
+    if (!upnp_enabled()) return 0;
+    UpnpOptions o = upnp_options();
+    o.search_ms = 1200;  // a room code opens and joins without it
+    PortForward::State s;
+    s.http_ms = 800;
+    return s.discover(o) > 0 ? s.internet_ip() : 0;
+}
+
 std::unique_ptr<PortForward> PortForward::open(uint16_t port, std::string& why, const UpnpOptions& options) {
     auto s = std::make_shared<State>();
     s->port = port;
@@ -365,12 +381,7 @@ std::unique_ptr<PortForward> PortForward::open(uint16_t port, std::string& why, 
                     : "no router answered (UPnP is off in it, or this network has none)";
         return nullptr;
     }
-    std::string out, ip;
-    int err;
-    Addr a;
-    if (s->soap("GetExternalIPAddress", "", out, err) == 200 && xml_tag(out, "NewExternalIPAddress", ip) &&
-        parse_addr(ip + ":1", a))  // (a port is needed, and 0 is refused)
-        s->ext_ip = a.ip;
+    s->ext_ip = s->internet_ip();
     if (!s->open(why)) return nullptr;
     std::thread([s] { s->run(); }).detach();
     return std::unique_ptr<PortForward>(new PortForward(s));

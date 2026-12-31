@@ -55,16 +55,94 @@ sockaddr_in to_sockaddr(Addr a) {
 
 Addr from_sockaddr(const sockaddr_in& sa) { return Addr{ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port)}; }
 
+sockaddr_in6 to_sockaddr6(const Addr& a) {
+    sockaddr_in6 sa{};
+    sa.sin6_family = AF_INET6;
+    memcpy(&sa.sin6_addr, a.ip6.data(), 16);
+    sa.sin6_port = htons(a.port);
+    return sa;
+}
+
+Addr from_sockaddr(const sockaddr_in6& sa) {
+    Addr a;
+    memcpy(a.ip6.data(), &sa.sin6_addr, 16);
+    a.port = ntohs(sa.sin6_port);
+    return a;
+}
+
 } // namespace
 
+bool Addr::loopback() const {
+    static constexpr std::array<uint8_t, 16> one{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    return ip >> 24 == 127 || ip6 == one;
+}
+
+bool shared_ip(uint32_t ip) { return ip >> 22 == (100u << 2 | 1u); }
+
+bool private_ip(uint32_t ip) {
+    uint8_t a = uint8_t(ip >> 24), b = uint8_t(ip >> 16);
+    return ip == 0 || a == 10 || a == 127 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ||
+           shared_ip(ip) || (a == 169 && b == 254);
+}
+
+bool sendable(const Addr& a, bool loopback) {
+    if (a.port == 0 || !a.set()) return false;
+    if (a.loopback()) return loopback;
+    if (a.is6()) return (a.ip6[0] & 0xE0) == 0x20 || (a.ip6[0] & 0xFE) == 0xFC;
+    const uint32_t top = a.ip >> 24;
+    return top != 0 && top < 224;
+}
+
+void put_addr(std::vector<uint8_t>& b, const Addr& a) {
+    if (!a.set()) {
+        b.push_back(0);
+        return;
+    }
+    b.push_back(a.is6() ? 6 : 4);
+    if (a.is6()) b.insert(b.end(), a.ip6.begin(), a.ip6.end());
+    else for (int i = 0; i < 4; i++) b.push_back(uint8_t(a.ip >> (8 * i)));
+    b.push_back(uint8_t(a.port));
+    b.push_back(uint8_t(a.port >> 8));
+}
+
 std::string to_string(Addr a) {
-    char buf[32];
+    char buf[64];
+    if (a.is6()) {
+        char ip[INET6_ADDRSTRLEN] = "?";
+        net_ready();
+        inet_ntop(AF_INET6, a.ip6.data(), ip, sizeof ip);
+        snprintf(buf, sizeof buf, "[%s]:%u", ip, a.port);
+        return buf;
+    }
     snprintf(buf, sizeof buf, "%u.%u.%u.%u:%u", (a.ip >> 24) & 255, (a.ip >> 16) & 255, (a.ip >> 8) & 255, a.ip & 255,
              a.port);
     return buf;
 }
 
+// "[2001:db8::1]:port". An IPv4 address in IPv6 clothes (::ffff:1.2.3.4) is refused: it has a form of its own.
+static bool parse_addr6(std::string_view text, Addr& out) {
+    size_t close = text.find("]:");
+    if (close == std::string_view::npos || close > INET6_ADDRSTRLEN) return false;
+    Addr a;
+    if (!net_ready() || inet_pton(AF_INET6, std::string(text.substr(1, close - 1)).c_str(), a.ip6.data()) != 1)
+        return false;
+    static constexpr uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    if (!a.is6() || memcmp(a.ip6.data(), mapped, sizeof mapped) == 0) return false;
+    std::string_view port = text.substr(close + 2);
+    if (port.empty() || port.size() > 5) return false;
+    uint32_t n = 0;
+    for (char c : port) {
+        if (c < '0' || c > '9') return false;
+        n = n * 10 + (uint32_t)(c - '0');
+    }
+    if (n == 0 || n > 65535) return false;
+    a.port = (uint16_t)n;
+    out = a;
+    return true;
+}
+
 bool parse_addr(std::string_view text, Addr& out) {
+    if (!text.empty() && text[0] == '[') return parse_addr6(text, out);
     uint32_t parts[5];
     size_t n = 0;
     uint32_t cur = 0;
@@ -87,8 +165,7 @@ bool parse_addr(std::string_view text, Addr& out) {
     for (int i = 0; i < 4; i++)
         if (parts[i] > 255) return false;
     if (parts[4] == 0 || parts[4] > 65535) return false;
-    out.ip = parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3];
-    out.port = (uint16_t)parts[4];
+    out = Addr{parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3], (uint16_t)parts[4]};
     return true;
 }
 
@@ -107,30 +184,39 @@ bool resolve(const char* host, uint16_t port, Addr& out) {
 
 UdpSocket::~UdpSocket() { close(); }
 
-UdpSocket::UdpSocket(UdpSocket&& o) noexcept : fd_(o.fd_) { o.fd_ = kNoSocket; }
+UdpSocket::UdpSocket(UdpSocket&& o) noexcept : fd_(o.fd_), fd6_(o.fd6_), deaf6_(o.deaf6_) {
+    o.fd_ = o.fd6_ = kNoSocket;
+}
 
 UdpSocket& UdpSocket::operator=(UdpSocket&& o) noexcept {
     if (this != &o) {
         close();
         fd_ = o.fd_;
-        o.fd_ = kNoSocket;
+        fd6_ = o.fd6_;
+        deaf6_ = o.deaf6_;
+        o.fd_ = o.fd6_ = kNoSocket;
     }
     return *this;
 }
 
 #ifndef __EMSCRIPTEN__  // a page's room socket is WebRTC data channels (webrtc.cpp)
+
+// Without this, an ICMP "port unreachable" for one probe fails every later recvfrom on Windows with WSAECONNRESET.
+static void ignore_unreachable([[maybe_unused]] sock_t s) {
+#ifdef _WIN32
+    BOOL off = FALSE;
+    DWORD ret = 0;
+    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr, nullptr);
+#endif
+}
+
 bool UdpSocket::open(uint16_t port) {
     close();
     if (!net_ready()) return false;
     sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if ((intptr_t)s == kNoSocket) return false;
     fd_ = (intptr_t)s;
-#ifdef _WIN32
-    // Without this, an ICMP "port unreachable" for one probe fails every later recvfrom with WSAECONNRESET.
-    BOOL off = FALSE;
-    DWORD ret = 0;
-    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr, nullptr);
-#endif
+    ignore_unreachable(s);
     sockaddr_in sa = to_sockaddr(Addr{0, port});
     if (bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0) {
         close();
@@ -139,14 +225,52 @@ bool UdpSocket::open(uint16_t port) {
     return true;
 }
 
+bool UdpSocket::open6(Addr at) {
+    if (fd6_ != kNoSocket) close_native(fd6_);
+    fd6_ = kNoSocket;
+    deaf6_ = false;
+    if (!at.is6() || !net_ready()) return false;
+    const bool any_port = at.port == 0;
+    if (any_port) at.port = local_addr().port;
+    for (int i = 0; i < (any_port ? 2 : 1); i++, at.port = 0) {
+        sock_t s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+        if ((intptr_t)s == kNoSocket) return false;
+        int on = 1;
+        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&on), sizeof on);
+        ignore_unreachable(s);
+        sockaddr_in6 sa = to_sockaddr6(at);
+        if (bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) {
+            fd6_ = (intptr_t)s;
+            return true;
+        }
+        close_native((intptr_t)s);
+    }
+    return false;
+}
+
+Addr UdpSocket::local_addr6() const {
+    sockaddr_in6 sa{};
+    socklen_t len = sizeof sa;
+    if (fd6_ == kNoSocket || getsockname((sock_t)fd6_, reinterpret_cast<sockaddr*>(&sa), &len) != 0) return {};
+    return from_sockaddr(sa);
+}
+
 bool UdpSocket::is_open() const { return fd_ != kNoSocket; }
 
 void UdpSocket::close() {
     if (fd_ != kNoSocket) close_native(fd_);
-    fd_ = kNoSocket;
+    if (fd6_ != kNoSocket) close_native(fd6_);
+    fd_ = fd6_ = kNoSocket;
+    deaf6_ = false;
 }
 
 bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
+    if (to.is6()) {
+        if (fd6_ == kNoSocket) return false;
+        sockaddr_in6 sa6 = to_sockaddr6(to);
+        return sendto((sock_t)fd6_, static_cast<const char*>(data), (int)size, 0, reinterpret_cast<sockaddr*>(&sa6),
+                      sizeof sa6) == (int)size;
+    }
     sockaddr_in sa = to_sockaddr(to);
     return sendto((sock_t)fd_, static_cast<const char*>(data), (int)size, 0, reinterpret_cast<sockaddr*>(&sa),
                   sizeof sa) == (int)size;
@@ -154,37 +278,46 @@ bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
 
 int UdpSocket::recv_from(void* buf, size_t cap, Addr& from, int timeout_ms) {
     if (fd_ == kNoSocket) return -1;
+    const bool both = fd6_ != kNoSocket && !deaf6_;
 #ifdef _WIN32
-    WSAPOLLFD p{};
-    p.fd = (SOCKET)fd_;
-    p.events = POLLRDNORM;
-    int r = WSAPoll(&p, 1, timeout_ms);
+    WSAPOLLFD p[2]{};
+    p[0].fd = (SOCKET)fd_;
+    p[1].fd = (SOCKET)fd6_;
+    p[0].events = p[1].events = POLLRDNORM;
+    int r = WSAPoll(p, both ? 2 : 1, timeout_ms);
 #else
-    pollfd p{};
-    p.fd = (int)fd_;
-    p.events = POLLIN;
-    int r = poll(&p, 1, timeout_ms);
+    pollfd p[2]{};
+    p[0].fd = (int)fd_;
+    p[1].fd = (int)fd6_;
+    p[0].events = p[1].events = POLLIN;
+    int r = poll(p, both ? 2 : 1, timeout_ms);
     if (r < 0 && errno == EINTR) return 0;
 #endif
     if (r < 0) return -1;
     if (r == 0) return 0;
+    const bool six = both && p[1].revents && (six_first_ || !p[0].revents);
+    six_first_ = !six;
     sockaddr_in sa{};
-    socklen_t len = sizeof sa;
-    int n = (int)recvfrom((sock_t)fd_, static_cast<char*>(buf), (int)cap, 0, reinterpret_cast<sockaddr*>(&sa), &len);
+    sockaddr_in6 sa6{};
+    socklen_t len = six ? sizeof sa6 : sizeof sa;
+    int n = (int)recvfrom((sock_t)(six ? fd6_ : fd_), static_cast<char*>(buf), (int)cap, 0,
+                          six ? reinterpret_cast<sockaddr*>(&sa6) : reinterpret_cast<sockaddr*>(&sa), &len);
     if (n < 0) {
 #ifdef _WIN32
         int e = WSAGetLastError();
         if (e == WSAEMSGSIZE) { // cut to cap, as POSIX does; the sender is filled in all the same
-            from = from_sockaddr(sa);
+            from = six ? from_sockaddr(sa6) : from_sockaddr(sa);
             return (int)cap;
         }
         if (e == WSAECONNRESET || e == WSAEWOULDBLOCK) return 0;
 #else
         if (errno == ECONNREFUSED || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
 #endif
-        return -1;
+        if (!six) return -1;
+        deaf6_ = true;  // IPv4 goes on without it
+        return 0;
     }
-    from = from_sockaddr(sa);
+    from = six ? from_sockaddr(sa6) : from_sockaddr(sa);
     return n;
 }
 
@@ -205,6 +338,8 @@ Addr UdpSocket::local_addr() const {
 }
 
 intptr_t UdpSocket::release() {
+    if (fd6_ != kNoSocket) close_native(fd6_);
+    fd6_ = kNoSocket;
     intptr_t fd = fd_;
     fd_ = kNoSocket;
     return fd;
@@ -353,6 +488,26 @@ uint32_t local_ip_toward(Addr toward) {
     UdpSocket s;
     if (!s.open(0) || !s.connect(toward)) return 0;
     return s.local_addr().ip;
+}
+
+Addr local_ip6() {
+#ifdef __EMSCRIPTEN__
+    return {};
+#else
+    Addr out, there;
+    parse_addr("[2001:4860:4860::8888]:53", there);  // any address on the internet: connect() on UDP sends nothing
+    if (!net_ready()) return out;
+    sock_t s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if ((intptr_t)s == kNoSocket) return out;
+    sockaddr_in6 sa = to_sockaddr6(there);
+    socklen_t len = sizeof sa;
+    if (::connect(s, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0 &&
+        getsockname(s, reinterpret_cast<sockaddr*>(&sa), &len) == 0)
+        out = from_sockaddr(sa);
+    out.port = 0;
+    close_native((intptr_t)s);
+    return out;
+#endif
 }
 
 int64_t now_ms() {
