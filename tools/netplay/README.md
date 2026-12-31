@@ -32,7 +32,11 @@ heaps and frame buffers. `python -I rdiff.py autopsy-f1200-seat0.bin autopsy-f12
 code through the online screen (**pc_seat.py** and **pc_seat.sh** are one player), and compares what the two recorded.
 Give one player a script that starts a party (`--pads-host script:FILE`): random pads never press Start, so without one
 the match only loops the title, which it refuses unless you say `--title-only`. The report's `scenes` show what the
-game went through; read them before you call a run play.
+game went through; read them before you call a run play. With `--remote-zip` the Linux PC plays the release's Linux
+program, so the match is Windows against Linux.
+
+**same_game_code.sh** tells whether a release's archives can play together: it reads each program's game code
+(`docs/netplay.md`, The game check at connect). `bash same_game_code.sh GAME-windows-x64.zip GAME-linux-x64.tar.gz`
 
 **np_video.py** records the windows of running games (found by their program) to a video with ffmpeg; np_test.py
 uses its screenshot code. `python -I np_video.py out.mp4 60 --exes PATH\TO\Game.exe`
