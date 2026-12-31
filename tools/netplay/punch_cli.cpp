@@ -67,7 +67,11 @@ static void selftest_from() {
     CHECK(!takes({ours}, {other, six}, "[2001:db8::8]:5000"));     // another holder of the code
     CHECK(!takes({ours}, {other, six}, "203.0.113.30:5000"));
     CHECK(!takes({ours}, {other}, "100.64.1.2:5000"));             // two public addresses: no provider's NAT in common
-    CHECK(takes({ours}, {same}, "100.64.1.2:5000"));               // one: two homes behind one provider's NAT
+    // One: two homes behind one provider's NAT, unless this PC has 100.64 on another network card (a VPN), which
+    // test_punch.sh checks too.
+    const bool vpn = local_ip_toward(addr("100.64.1.2:5000")) != local_ip_toward(addr("8.8.8.8:53"));
+    CHECK(takes({ours}, {same}, "100.64.1.2:5000") == !vpn);
+    if (vpn) printf("selftest: 100.64 is a VPN's here, refused\n");
     CHECK(!takes({ours}, {same}, "10.0.0.9:5000"));                // but only from the provider's range
     CHECK(!takes({ours}, {same}, "100.128.0.1:5000"));
     CHECK(!takes({addr("10.0.0.2:1")}, {addr("10.0.0.2:2")}, "100.64.1.2:5000"));  // a LAN address says nothing

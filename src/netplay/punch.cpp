@@ -236,14 +236,16 @@ bool same_public(const Candidates& mine, const Candidates& theirs) {
 // of them answer a guest's punch as the host from its own address, and have the guest's match go through it.
 //
 // Between two homes behind one provider's NAT a probe can come from the other's router's address inside it, which its
-// line names only when UPnP told it. So 100.64.0.0/10 is taken too, but only when the two lines share a public
-// address. That lets nobody new in: whoever can send from 100.64.x inside that NAT leaves it by the same public
-// address, which the line names already. With different public addresses it stays refused, so another holder of the
-// code on some other 100.64 network (a VPN's, another provider's) can't answer as the host.
+// line names only when UPnP told it. So 100.64.0.0/10 is taken too, but only when the two lines share a public address
+// and the probe came in the way this PC reaches the internet. That lets nobody new in: whoever can send from 100.64.x
+// inside that NAT leaves it by the same public address, which the line names already. With different public addresses
+// it stays refused, and so does a VPN that numbers its PCs from 100.64 (its own network card, and people from
+// anywhere), so no holder of the code out there can answer as the host.
 bool from_theirs(const Candidates& mine, const Candidates& theirs, Addr from) {
     for (const Addr& a : theirs.addrs)
         if (a.same_host(from)) return true;
-    return shared_ip(from.ip) && same_public(mine, theirs);
+    return shared_ip(from.ip) && same_public(mine, theirs) &&
+           local_ip_toward(from) == local_ip_toward(Addr{0x08080808, 53});
 }
 
 } // namespace
