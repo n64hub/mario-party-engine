@@ -8,7 +8,8 @@ its log lines, its recordings and its dumps. Each file says what came from him a
 **np_test.py** starts one copy of a game per seat on this computer, joins them in one match, lets them play for
 some seconds, then says whether they stayed the same: the log lines, the recordings compared, the saves checked,
 and the first difference taken apart by rdiff.py. `python -I np_test.py 200 --exe PATH\TO\Game.exe --seats 2`. With `--profile bad` the copies play
-over relay.py, with `--pads SEAT:SOURCE` a seat is an emulated player, and the report gives the lag.
+over relay.py, with `--pads SEAT:SOURCE` a seat is an emulated player, and the report gives the lag. With
+`--crash 1:5000` seat 1's game ends at frame 5000 as in a crash and is opened again, to come back into the match.
 
 **emu.py** (written for the engine) runs emulated players with no game: 2 to 4 `netplay_emu` copies of the core over
 the network emulator, judged on sync and lag; engine CI runs its `ci` suite. `python -I emu.py --emu build/netplay --suite ci`

@@ -133,10 +133,22 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   room's key. In its PONG, sent to that address alone, the host gives each seat a random 64-bit secret; every other
   packet's key is the room's key XOR the seat's secret, either way. So a packet with only the room's key (from any
   guest, or anyone with the address) can't pass as another seat, move a seat (or the host) to another address, or
-  answer for them. After the start no HELLO gets a seat. A match started from a room gives each seat only to the
+  answer for them. After the start no HELLO gets a seat, but for one that carries that seat's own secret: its player's
+  game closed, and a new copy comes back (next). A match started from a room gives each seat only to the
   address the room had for it (`Config::seat_addr`); a match started by `MPNET_JOIN` (tests, the harness) gives a
   seat to the first HELLO with the key. `netplay_loopback takeover` sends both copies every kind of packet as the
   other seat, with and without the key, the whole match; the match plays on unharmed.
+- **A seat is given back only to who had it** (A player's return, below). The new copy's HELLO carries the room's key
+  XOR the seat's secret, which only the host and that seat's copy were ever sent; with the room's key alone it is
+  dropped, and in a match that starts again even the first HELLO and PONG must have the secret. So a stranger, or
+  another player of the room, can't take the seat of a player who dropped, or make the match start again. Someone on
+  the way, who can read the secret, can: they could play that seat's pads before too. The returning copy passes the
+  same game check as at the first start. The secret is kept outside the program in one place, the match's file beside
+  the game's settings (`src/netplay/return_match.h`): for this user alone (its permissions on Linux and macOS, the
+  user's own folder on Windows), good for that one match, and removed as the match ends. Whoever can read it can read
+  the player's saves and settings as well. A match goes back to the same turn at most 3 times, so nobody can hold a
+  room in a loop. `netplay_loopback backeve` sends every kind of packet as the missing guest
+  and as the host, with the room's key and with none, while the match waits and starts again: the seat stays its player's.
 - **Two guests' own link** (`PEER`, matches of 3-4). The host makes a random 64-bit secret for every two guests and
   sends it, with each other guest's address, in each one's START, so only those two have it; a PEER's key is the
   room's XOR it. A guest takes a PEER only from a guest seat of this match other than its own, with that pair's key
@@ -162,7 +174,7 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
   100 ms (no amplifying). The host's ROOM and BYE carry the guest's own random id, and a guest drops one without it,
   so nobody off the way can close or rewrite a guest's room.
 - **Bounds.** Every count a packet gives is checked before it is used: 2 to 4 seats; frames in a ring of 256, a delay
-  of at most 60; 1400 bytes a datagram; 1 MB a blob (the save, the turn save); 4096 datagrams waiting for the game's
+  of at most 60; 1400 bytes a datagram; 1 MB a blob (the save with the party beside it, the turn save); 64 KB a party; 4096 datagrams waiting for the game's
   thread; a game set of 64 KB, at most 64 items of 64 characters; a name of 24; 900 bytes of difference lines; a
   repair's pieces only inside the game's RDRAM; a mailbox note of 1 KB; 8 addresses in a line, 3 for a guest in a ROOM
   and 16 ways in a punch; 16 punches at a time and 256 for a room's life. Nothing a packet says grows memory past
@@ -170,7 +182,8 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **Nothing runs as code.** No packet carries code or a file to load (the handover's `modfix.c` is not here). The
   host's save becomes `online.bin`, sized to the game's save; its options reach `apply_options` only for the keys the
   game lists, each once (the game checks their values); its turn save reaches the game's `restart` hook, which must
-  check its size before using it (`engine_native.h`).
+  check its size before using it (`engine_native.h`), and the party it goes on with reaches the game's patch only at
+  exactly the size the patch asks for (`mp_netplay_go_on`).
 - **The host is trusted with the game, not the PC.** The host decides every frame, sends the save, the options and
   the turn save, and a repair writes its RDRAM into the others'. So a host can play anyone's pads and change the
   game's state on every copy, as a host of a board game can. It can't reach past the game's emulated memory and
@@ -325,14 +338,67 @@ zeroing and the test tools are his; the credit lines in each file say which part
   waited 1.5 ms (at most 2.6), a pad at most 66 ms (p95 49). Neither missed a frame: a copy that waits inside its frame
   keeps its rate, but the wait is frame time the game no longer has, and a heavier frame on the fast copy would hitch.
 - **Packets** are UDP, at most 1400 bytes, each with a header: `u32 'MPNP'`, `u8` version (7), `u8` type, `u8` seat,
-  `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart). A packet
+  `u8` 0, `u64` the match's key (`MPNET_KEY`), `u32` the match's generation (one more after each restart, and 16 more
+  each time the match starts again for a player who is back). A packet
   with another key or generation is dropped. The host takes a seat's address from its latest valid packet, and a guest
   the host's, so a router or relay that moves a port mid-match does not end it. Between two guests the lower seat stays
   on its address while the other is heard there, and the other follows it, so two that hear each other in two ways
   settle on one. Large things (the game check, the
   start, a restart) go as blobs in 1024-byte chunks, eight in flight.
-- **Giving up.** With nothing from a peer for 60 s (three times that while connecting and in the first 60 frames,
-  `MPNET_GIVE_UP` to change it) the match ends; so does a `BYE` when a player leaves. The game plays on alone.
+- **Giving up.** With nothing from a player for 90 s (180 s in the first 60 frames) the match ends, or when the host's
+  player stops waiting (A player's return, below); so does it at once with a `BYE`, when a player leaves. The game
+  plays on alone. Connecting fails after 60 s with no answer (the host's room: 180 s). `MPNET_GIVE_UP` changes all of
+  them.
+
+### A player's return
+
+A player whose game closes in the middle of a match (a crash, a power cut, the wrong window closed) can come back to it,
+the host's too. What the players see:
+
+- **The others.** The match holds, and after 2 s a box says who is missing and how long it still waits: "Waiting for
+  Player 2. The match waits 88 more seconds for them to come back." The host's has Stop Waiting, which asks once and
+  then ends the match for everyone. Nobody back in 90 s (`Config::wait_ms`): it ends, saying who didn't come back.
+- **The player who dropped** opens the game again and is asked "Return to your match?", with how long the others still
+  wait. Return to Your Match is all it takes: no room, no code. After Don't Return
+  the others wait on until their time is up, or their host stops.
+- **Everyone** then starts their game again in place, in the seat and with the controllers they had, and the party goes on
+  from the start of its latest turn. Before its first turn (the menus, the setup) the match starts again from its beginning.
+- **Leaving on purpose** (Quit, closing the window) is no drop: the others hear it at once and the match ends as before.
+
+**How it works.** Nothing of the match is sent to the new copy to catch up with. The whole room starts the match over
+instead, on the host's save from the latest turn, by the same connect, game check and first frame as the first time:
+
+1. While a match is on, each copy keeps a small file beside its settings, `online_match_<port>.match`
+   (`src/netplay/return_match.h`): the match as `restart_into_match` hands it to a new copy, with this seat's secret, and
+   on the host also the save it would go on with. Its time is renewed every 3 s, so it says when the game was last there.
+   The match's end removes it, and so does leaving. The next copy of the program finds a file that is less than 90 s old
+   and whose port no running copy has, and offers the return. A web page keeps none: it has no port to come back on.
+2. The returning copy takes the same port and sends its HELLO with the seat's secret, and a number it made for itself as it
+   started. The host sees the known seat with a new number, and starts the match again: every copy's session ends with
+   `Result::Again`, the host calling the others with an `AGAIN` until they are there.
+3. `Session::again()` gives each copy the `Config` for its next session: the same seats, secrets, addresses and
+   settings, the generation 16 higher, so that nothing of the old match is taken for the new. The game starts over in place
+   (Starting the game again into a match, below), and its first flush connects the new session on the same socket.
+4. The host's own return is the same from the other side: its new copy hosts the match again from its file, and calls the
+   guests, who are waiting.
+
+**The party beside the save.** What a game writes to its save at a turn's start isn't enough: a party its players don't
+save is in no save file, and one they do save would have to be picked in the menus. So the game's patch hands the
+engine the party itself, at each turn's start, with `mp_netplay_turn_saved(party, size)`: the structs the game would
+save, packed as the patch likes, 64 KB at most. The host keeps it with its save of that moment (`netplay::join_party`:
+after everything else in the save, its size and `MPXP`), and every copy of the match gets the two. At the next boot the patch
+asks `mp_netplay_go_on(party, size)`, and when that says 1 it takes the party up and goes straight to its board.
+A size of 0 says the party is over (back in the menus), and from then the match would start again from its beginning.
+No player's own save gets the party: it lives in the match's save and its file, and goes with them.
+
+**The same turn again and again.** A crash the turn itself brings would come back after the return. So a match starts
+again at most 3 times with no new turn saved in between (`MAX_RETURNS`); then it ends, and says why. The patch doesn't
+call `mp_netplay_turn_saved` for the turn it has just gone on with, or the count would start over each time.
+
+A difference no repair could mend uses it too: a game without the `turn_save` and `restart` hooks (none has them now)
+starts the match again from the latest turn's party, within the same 3 (Repair, then restart).
+
+What the players did since the turn began is played anew.
 
 ### The game check at connect
 
@@ -371,6 +437,7 @@ rather than the save: a build with several games in it keeps the guest games' re
 host's bytes go after its save (the game's save's size exactly, then the program's bytes, their size as 4 bytes
 little-endian and `MPXS`: `netplay::join_save`), and every copy hands the program its part before the game reads its
 save. The program keeps them for the match only, never over the player's own files. On a new save the part is empty.
+A match that starts again for a player who is back has its party after both (A player's return, above).
 
 ### Window shapes in a match
 
@@ -496,7 +563,8 @@ A difference is repaired before anyone sees it, when it is small:
 4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.
 5. When repair fails, takes over 20 s, or the tries run out, the host starts everyone again from the last turn's save:
    `turn_save()` on the host, sent as a blob, `restart()` on every copy, and lockstep starts over at the next
-   generation. At most three restarts a match; after that, or when the game has no turn save, the match ends.
+   generation. At most three restarts a match; after that the match ends. A game without these hooks starts the match
+   again from the latest turn's party instead (A player's return, above); with no party to go on with, it ends.
 
 `MPNET_NO_REPAIR=1` skips straight to the restart.
 
@@ -505,7 +573,8 @@ A difference is repaired before anyone sees it, when it is small:
 `MPNET_RECORD=<file>` writes every agreed frame: a header (`u32 'MPNR'`, `u32` 2, seat, seats, delay, the play aspect
 as an `f32`, the game's id; version 1 had no aspect),
 then per frame `u32` frame, the 13 agreed input words and the `u64` digest; `u32 0xFFFFFFFF` marks a restart.
-The save the match started from goes beside it as `<file>.save`. `MPNET_REPLAY=<file>` plays a recording back alone,
+The save the match started from goes beside it as `<file>.save`. A match that starts again (A player's return) is a new
+recording, `<file>.<generation>`: `inputs.rec`, then `inputs.rec.16`, `inputs.rec.32`. `MPNET_REPLAY=<file>` plays a recording back alone,
 on that save, and reports the first frame whose digest is not the recorded one. The host's play options are not in the
 recording: replay with the same ones.
 
@@ -537,7 +606,9 @@ is online only through online play's screen (below). For a test, set these befor
 | `MPNET_ONLINE_AT=<n>` | a test: online play's screen opens n frames after the game's boot, wherever the game is |
 | `MPNET_CLIPBOARD=0` | a test: a room's code neither goes to the clipboard nor comes from it |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
-| `MPNET_GIVE_UP=<s>` | seconds of silence before a match ends (default 60) |
+| `MPNET_GIVE_UP=<s>` | seconds without an answer before connecting fails (default 60) and without a player before a match ends (default 90) |
+| `MPNET_CLOSE_AT=<frame>` | a test: this copy ends at that frame of the match as in a crash, with no goodbye; not again after a return |
+| `MPNET_RETURN=1` | a test: the game's first flush goes back into the match its last copy was in, with nobody asked. `0`: the player isn't asked either |
 | `MPNET_PADS=<source>` | test: controller 1 is an emulated player: `random:SEED[:HOLD]`, `script:FILE` or `record:FILE[@PORT]` (below) |
 | `MPNET_LAG=<file>` | test: a line per frame, `<frame> <asked_us> <played_us> <delay>`, for the harness's lag numbers |
 | `MPNET_FAST_US=<us>` | test: this copy's VI clock runs that many microseconds a frame fast, as a PC whose clock is a little fast |
@@ -564,6 +635,20 @@ game's `syms.ld` (an engine patch must not call a new native, or every game that
 port and returns 1, or 2 on the first frame after a restart, or 0 when netplay is off and `io` is unchanged. Right after
 it, `mp_netplay::facts_age()` says how many frames old the agreed facts are (from the game's own native, as MP3's
 `mp3_netplay_delay`).
+
+So that a player whose game closed can come back (A player's return, above), the patch calls two natives more, both in
+the game's `syms.ld`:
+
+```c
+mp_netplay_turn_saved(&party, sizeof party);   // at a turn's start, where the game itself saves: all it needs to go on
+if (mp_netplay_go_on(&party, sizeof party)) {  // once, after the boot's first flush: put the party back, and go to its
+    ...                                        // board past the title and the menus
+}
+```
+
+They do nothing outside a match. Each game's is its `patches/match_party.c`: the structs its own save holds of a party, the
+place in its turn loop where it saves, and the scene its menus would open a saved party with. A game without them still
+gets its player back, but the match starts again from its beginning.
 
 Its play readers (Window shapes in a match, above) call `f32 mp_play_aspect_ratio(void)`. The game lists that in
 its `syms.ld` too, and passes it to `board_back_stage_widened_at`.
@@ -625,8 +710,11 @@ button hints at the bottom have no bar behind them. It replaces the handover's o
   removed when the match ends, or when the room closes without one; a crashed game's lasts until its hour is up, and
   the next host on that port replaces it. `MPNET_UPNP=0` turns it off; `MPNET_UPNP_SSDP=<ip:port>` sends the search
   to a stand-in router instead of the whole home network.
-- **In the match.** `src/netplay/menu.h`'s boxes over the game, in the same look: waiting for a player, a player who left, a match repaired or
-  restarted at the turn's start (`mp_netplay_menu::hold`, `message`, `note`).
+- **In the match.** `src/netplay/menu.h`'s boxes over the game, in the same look: a line at the top while the match holds
+  and when it was repaired or restarted (`mp_netplay_menu::hold`, `note`); a box in the middle for a player whose game
+  closed, with the seconds left and the host's Stop Waiting (`waiting`), and for a match that ended (`message`).
+- **Return to your match?** The box a player gets when they open the game again after it closed in a match (A player's
+  return, above), over the start menu, with the seconds the others still wait.
 
 The room talks over the same UDP socket the match then plays on, as packets starting `MPLB` (HI from a guest, COOKIE back
 to a new one, SET for its game set in pieces, ROOM from the host, BYE, and LINK between two guests), keyed by `room_key(game_id)`: a room joined by address is open to
@@ -705,7 +793,8 @@ runtime keep the boot (`recomp::allow_restarts`), and the restart is only asked 
 `mp_netplay_flush` does it, on the game's main thread, where every process is parked. The runtime ends the game's
 threads and puts its memory back, then the engine ends every process's thread (`mp_prc_end_all`), reads the player's own
 save file again and forgets the last match, and the boot's first flush plays the new one. `MPNET_RESTART_AT=<n>[x<k>]`
-tests it alone: the game starts over n flushes after its boot, k times.
+tests it alone: the game starts over n flushes after its boot, k times. A match that starts again for a player who is back
+does the same on every copy that is still there, in the middle of play.
 
 The program's own variables stay, so a game whose C++ keeps anything the game reads sets it to its start at the boot's
 first flush; a patch's static in the game's memory, loaded again at the boot, says it is the first. Mario Party 1's count
@@ -748,7 +837,11 @@ fake RDRAM, no game. It checks that pads arrive by port, that the delay is set f
 packet loss, that a planted difference is caught at its frame, repaired 256 bytes at a time and dumped, that a
 difference with repair off restarts both from the turn save, that a guest with another ROM is refused with the reason,
 that a recording replays with no difference from the match's save, that three copies with 4:3, 21:9 and 16:9 windows
-all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. `netplay_lobby` tests
+all play by 21:9 (and their recording replays by it), and that a noise list reads its reasons. The `back` tests end a copy
+in the middle of a match and bring it back in a new one: a guest, two, the host, the host and a guest, in the first
+turn and after a turn save, with packet loss (`backloss`), with strangers asking for the seat (`backeve`), the same turn
+crashing each time (`backloop`), a difference no repair mends (`backdiff`), nobody back in time and the host who stops
+waiting (`gone`), and players who leave on purpose or come too late (`leaves`). `netplay_lobby` tests
 the room the same way (two guests and a host, no game: names, seats, ping, ready, ports, a different game,
 a started match playing frames, leaving, a full room, the cookie) and online play's switch (`online`: on,
 unless `MPNET_ONLINE` is `0`). Engine CI builds and runs both on Linux and Windows (`ctest`).
@@ -760,6 +853,7 @@ which only a game's build has, so this build leaves them out; engine CI's `mp3` 
 cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
 cmake --build build/netplay
 build/netplay/netplay_loopback          # or name tests: pads delay loss repair restart refused replay aspect noise
+                                        # takeover links saves back backloss backeve gone leaves backdiff backloop
 build/netplay/netplay_lobby             # or: room differs match leave full cookie links online
 ```
 
@@ -802,7 +896,9 @@ lag numbers:
    a game sends every frame, into an outage too, so its router only forgets it while `--hold SEAT:A-B` has that copy
    stopped, as a laptop sleeps: `--hold 3:300-306 --nat 3:2` brings seat 3 back from a new port),
    `--pads SEAT:SOURCE` makes a seat an emulated player, `--seat-aspect SEAT:Expand` and `--seat-window SEAT:WxH` (the
-   window's size, e.g. `--seat-window 2:1680x720` for 21:9) give copies different window shapes, and `--seat-option` different host options. Its report says PASS or the first differing frame with
+   window's size, e.g. `--seat-window 2:1680x720` for 21:9) give copies different window shapes, and `--seat-option` different host options. `--crash SEAT:FRAME` ends a copy in
+   the middle of the match as a crash does and opens the game again 3 s later (`--back SECS`), which must find its own way back;
+   the frames before the crash and after the return are each compared on every copy. Its report says PASS or the first differing frame with
    rdiff.py's account of the memory, and the lag. Several copies of a game on one GPU are heavy: bots run it as a
    gpu-queue job at their card's priority.
 

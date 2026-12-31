@@ -2162,8 +2162,8 @@ struct Session::State {
     }
 
     // Host: seat s's player is back in a new copy, which can only start the match from its beginning (0: nobody is, but
-    // the games differ and no repair held): everyone does, from the last turn's save (the caller's, with again()). This session ends with it, and says so to the others; the next
-    // one says it again to whoever didn't hear.
+    // the games differ and no repair held): everyone does, from the last turn's save (the caller's, with again()). This
+    // session ends with it, and says so to the others; the next one says it again to whoever didn't hear.
     void start_again(int s) {
         if (ended) {
             return;
