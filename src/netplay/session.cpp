@@ -2417,7 +2417,7 @@ struct Session::State {
             rs_area[b] = area_hash(rs_mem.data(), b);
         }
         rs_have = true;
-        rs_outside = game.outside ? game.outside(mem) : Game::Outside{};
+        rs_outside = outside_of(mem);
         save_rdram(mem, rs_at, "repair");
     }
 
@@ -2425,6 +2425,13 @@ struct Session::State {
         head(w, RSYNC);
         w.u32(seq);
         w.u8(kind);
+    }
+
+    Game::Outside outside_of(const uint8_t* mem) const {
+        Game::Outside o = game.outside ? game.outside(mem) : Game::Outside{};
+        say("outside the memory: build %016llx, exactly %016llx, in any build %016llx", (unsigned long long)o.build,
+            (unsigned long long)o.exact, (unsigned long long)o.any);
+        return o;
     }
 
     void host_rsync(Reader& r, int s) {
@@ -2611,7 +2618,7 @@ struct Session::State {
         for (uint32_t b = 0; b < areas; b++) {
             own[b] = area_hash(rs_mem.data(), b);
         }
-        const Game::Outside outside = game.outside ? game.outside(rdram) : Game::Outside{};
+        const Game::Outside outside = outside_of(rdram);
         save_rdram(rdram, played, "repair");
         g_rs_bytes = 0;
         g_rs_ok = 0;
