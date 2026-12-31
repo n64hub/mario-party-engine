@@ -566,10 +566,15 @@ A difference is repaired before anyone sees it, when it is small:
    many, go to step 5). With them goes where each of its processes sleeps in its code (`src/process_place.h`, through
    `Game::outside`). That is on native stacks, not in RDRAM, so a repair can't bring it over: a guest with the host's
    memory and a process at another place stopped for good (Mario Party 1, a board still loading) or differed again at
-   once (Mario Party 3). So where it differs, go to step 5 at once. Two copies of one build compare the native calls and
-   the registers. Native calls tell nothing to another build, so a Windows and a Linux copy compare the registers and
-   the calls' number: each copy numbers them, for the processes of one entry, in the order they first slept in them.
-   A web page can't tell its calls, so against one it is the registers alone.
+   once (Mario Party 3). So where it differs, go to step 5 at once. Every copy compares the registers, and two copies
+   of one build the native calls too. Those tell nothing to another build, a Windows and a Linux player's, where one
+   place can even have two (a compiler gives a loop's first pass its own code). So each copy numbers its calls for
+   itself and logs every frame's (`src/netplay/places.h`). The guest says when each process was last where it is now,
+   before the games went out of step. Where the host's process was then where it is now, they are at the same place;
+   if not, the host asks the same the other way round. Where one copy's process is in calls it never slept in before the
+   difference, the other's must be too, and as many places on. That is wrong for a moment where only one build has a second
+   number for a place and first comes to it just then: the match starts again though a repair would have done. A web page
+   can't tell its calls, so against one it is the registers alone.
 3. For those areas the guest asks the hashes of each 256-byte piece, then only the pieces that differ, and writes them
    into its RDRAM outside the noise ranges.
 4. The guest checks the areas again and both play on. Three tries; the count starts over after 60 clean frames.

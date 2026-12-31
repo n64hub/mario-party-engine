@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -48,8 +47,7 @@ namespace {
     // Only the process that runs, or the scheduler while none does, is here: one at a time, handed over by semaphores.
     std::unordered_map<uint32_t, Place> places;
 
-    // The calls the processes of each entry have slept in, in the order they first did. Native calls tell nothing to
-    // another build, but copies in step see the same ones in the same order, and one that falls behind sees them later.
+    // The calls the processes of each entry have slept in, in the order they first did.
     std::unordered_map<uint32_t, std::vector<uint64_t>> seen;
 
     // splitmix64's mixing, over a running sum.
@@ -208,13 +206,12 @@ void mp_prc_places_on(bool on) {
     mp_prc_place_sleep = on ? note_sleep : nullptr;
 }
 
-mp_prc_places mp_prc_places_now(bool log) {
+mp_prc_places mp_prc_places_now() {
     mp_prc_places now;
     now.build = program().build;
     for (uint32_t key : mp_prc_started()) {
         mix(now.exact, key);
-        mix(now.any, key);
-        mix(now.least, key);
+        now.processes.push_back({ key });
         auto it = places.find(key);
         if (it == places.end()) {
             continue;
@@ -228,16 +225,10 @@ mp_prc_places mp_prc_places_now(bool log) {
             ctx.f26.u32l, ctx.f26.u32h, ctx.f28.u32l, ctx.f28.u32h, ctx.f30.u32l, ctx.f30.u32h,
         };
         mix_bytes(now.exact, words, sizeof words);
-        mix_bytes(now.any, words, sizeof words);
-        mix_bytes(now.least, words, sizeof words);
         mix(now.exact, place.calls);
-        mix(now.any, place.number);
-        if (log) {
-            uint64_t registers = 0;
-            mix_bytes(registers, words + 2, sizeof words - 2 * sizeof words[0]);
-            std::fprintf(stderr, "[place] %08X entry %08X sp %08X calls %u registers %016llx\n", key, place.entry,
-                         words[1], place.number, (unsigned long long)registers);
-        }
+        uint64_t registers = 0;
+        mix_bytes(registers, words + 2, sizeof words - 2 * sizeof words[0]);
+        now.processes.back() = { key, place.entry, words[1], place.number, registers };
     }
     return now;
 }

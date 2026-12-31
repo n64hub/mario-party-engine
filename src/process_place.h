@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 #include "recomp.h"
 
@@ -20,15 +21,21 @@ void mp_prc_places_on(bool on);
 inline std::atomic<void (*)(uint32_t key, uint32_t entry, uint32_t sp, const recomp_context* ctx)> mp_prc_place_start{};
 inline std::atomic<void (*)(uint32_t key)> mp_prc_place_sleep{};
 
-// Every started process's place in two sums, from the thread that runs the scheduler, between resumes. The same sum is
-// the same place: `exact`, the calls and the registers, between copies whose `build` is the same (the native code, 0
-// where it isn't known), and `any`, what every build agrees on: the registers and the calls' number in the order the
-// match first saw them. Where the copies saw new ones in another order while out of step, `any` differs at the same place.
-// `least` is the registers alone, against a web page, which can't tell its calls (its `build` is 0).
+// Every started process's place, from the thread that runs the scheduler, between resumes. `exact` sums them all, and is
+// the same at the same place between copies whose `build` is the same (the native code; 0 where it isn't known, a web
+// page's, which can't tell its calls). Another build has other native calls, so for it each process has a number for the
+// calls it sleeps in: this copy's own, from 1 for each entry, in the order the match first saw them. netplay/places.h
+// tells from the numbers of two copies whether they are at the same place.
+struct mp_prc_place {
+    uint32_t key = 0;
+    uint32_t entry = 0;      // 0: it started before places were noted
+    uint32_t sp = 0;
+    uint32_t calls = 0;      // 0: it hasn't slept yet
+    uint64_t registers = 0;  // a sum of the others a call keeps
+};
 struct mp_prc_places {
     uint64_t build = 0;
     uint64_t exact = 0;
-    uint64_t any = 0;
-    uint64_t least = 0;
+    std::vector<mp_prc_place> processes;
 };
-mp_prc_places mp_prc_places_now(bool log = false);  // log: each process's on stderr
+mp_prc_places mp_prc_places_now();

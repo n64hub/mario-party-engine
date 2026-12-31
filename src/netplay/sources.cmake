@@ -12,6 +12,7 @@ set(MP_NETPLAY_CORE_SOURCES
     lobby.cpp
     mailbox.cpp
     pads.cpp
+    places.cpp
     punch.cpp
     relaunch.cpp
     return_match.cpp

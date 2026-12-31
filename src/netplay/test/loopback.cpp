@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "../netplay.h"
+#include "../places.h"
 
 using namespace netplay;
 
@@ -757,7 +758,7 @@ struct Player {
     int stays = 0;                 // seconds its program stays open once the match is over
     uint32_t save_at = 100;
     double loss = 0;
-    Game::Outside outside;         // the state it says it has outside its memory
+    std::function<Game::Outside(uint32_t)> outside;  // the state it says it has outside its memory, by frame
     // results
     uint32_t repaired = 0;         // the repairs that took, in its last match
     int matches = 0;               // it was connected in
@@ -789,8 +790,9 @@ struct Player {
                 return stops_waiting;
             };
             g.quitting = [&quits] { return quits.load(); };
-            g.outside = [this](bool) { return outside; };
-            auto held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
+            std::unique_ptr<Session> held;
+            if (outside) g.outside = [this, &held] { return outside(held->frame_number()); };
+            held = std::make_unique<Session>(g, cfg);  // gone before the next one, so its port is free
             Session& s = *held;
             UdpSocket sock = std::move(kept);
             for (int tries = 0; tries < 100 && !sock.is_open() && !sock.open(cfg.port); tries++) {
@@ -1053,20 +1055,44 @@ void test_back_diff() {
     room.check("a difference after a turn save", 2, true);
 }
 
+// One process whose sleeps go round three places: its registers tell nothing, the calls' numbers are each copy's own.
+using Numbers = std::function<uint32_t(uint32_t frame)>;
+
+std::function<Game::Outside(uint32_t)> sleeper(uint64_t build, uint64_t exact, Numbers calls, uint64_t registers = 5) {
+    return [=](uint32_t frame) {
+        return Game::Outside{build, exact, {{0x80100000, 0x80001000, 0x80200000, calls(frame), registers}}};
+    };
+}
+
 void test_place() {
+    const Numbers round = [](uint32_t f) { return 1 + f / 10 % 3; };
+    const Numbers other_order = [](uint32_t f) { return 3 - f / 10 % 3; };
+    // One of its places has two numbers, the second from a frame on, as where a compiler gave a loop's first pass its own
+    // code. The repair comes some 20 to 40 frames past the difference at 150.
+    const Numbers split = [=](uint32_t f) { return f >= 100 ? round(f) + 3 : round(f); };
+    const Numbers late = [=](uint32_t f) { return f >= 150 ? round(f - 10) : round(f); };
+    const Numbers fresh = [=](uint32_t f) { return f >= 155 ? 4 : round(f); };
+    const Numbers fresh_too = [=](uint32_t f) { return f >= 155 ? 9 : round(f); };
+    const Numbers fresh_second = [=](uint32_t f) { return f >= 165 ? 5 : f >= 155 ? 4 : round(f); };
     struct Case {
         const char* name;
-        Game::Outside host, guest;
+        std::function<Game::Outside(uint32_t)> host, guest;
         uint32_t break_at;
         bool repaired, saved;
     } cases[] = {
-        {"one build, the same place", {7, 1, 2, 5}, {7, 1, 3, 6}, 150, true, true},
-        {"one build, another place", {7, 1, 2, 5}, {7, 4, 2, 5}, 150, false, true},
-        {"two builds, the same place", {7, 1, 2, 5}, {8, 4, 2, 6}, 150, true, true},
-        {"two builds, another place", {7, 1, 2, 5}, {8, 1, 3, 5}, 150, false, true},
-        {"a page, the same place", {7, 1, 2, 5}, {0, 4, 3, 5}, 150, true, true},
-        {"a page, another place", {7, 1, 2, 5}, {0, 1, 2, 6}, 150, false, true},
-        {"another place, no turn saved", {7, 1, 2, 5}, {7, 4, 2, 5}, 20, false, false},
+        {"one build, the same place", sleeper(7, 1, round), sleeper(7, 1, other_order), 150, true, true},
+        {"one build, another place", sleeper(7, 1, round), sleeper(7, 4, round), 150, false, true},
+        {"two builds, the same place", sleeper(7, 1, round), sleeper(8, 4, other_order), 150, true, true},
+        {"two builds, two numbers in the guest", sleeper(7, 1, round), sleeper(8, 4, split), 150, true, true},
+        {"two builds, two numbers in the host", sleeper(7, 1, split), sleeper(8, 4, round), 150, true, true},
+        {"two builds, one behind", sleeper(7, 1, round), sleeper(8, 1, late), 150, false, true},
+        {"two builds, other registers", sleeper(7, 1, round), sleeper(8, 1, round, 6), 150, false, true},
+        {"two builds, a new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_too), 150, true, true},
+        {"two builds, a new place in one", sleeper(7, 1, round), sleeper(8, 4, fresh), 150, false, true},
+        {"two builds, the next new place", sleeper(7, 1, fresh), sleeper(8, 4, fresh_second), 150, false, true},
+        {"a page, the same place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }), 150, true, true},
+        {"a page, another place", sleeper(7, 1, round), sleeper(0, 0, [](uint32_t) { return 0; }, 6), 150, false, true},
+        {"another place, no turn saved", sleeper(7, 1, round), sleeper(7, 4, round), 20, false, false},
     };
     std::vector<std::thread> all;
     for (const Case& c : cases) {
@@ -1091,6 +1117,18 @@ void test_place() {
         });
     }
     for (auto& t : all) t.join();
+
+    // what was out of step tells nothing, nor what comes after
+    PlaceLog log;
+    auto one = [](uint32_t calls) { return std::vector<PlaceLog::Process>{{1, 2, 3, calls, 0}}; };
+    for (uint32_t f = 0; f < 40; f++) log.add(f, one(1 + f / 10));
+    CHECK(log.last(one(2), 40, {})[0].frame == 19, "last at 2: %u", log.last(one(2), 40, {})[0].frame);
+    CHECK(log.last(one(2), 40, {{15, 30}})[0].frame == 14, "in a gap: %u", log.last(one(2), 40, {{15, 30}})[0].frame);
+    CHECK(!log.last(one(2), 40, {{10, 14}, {14, 20}})[0].ever, "seen in a gap alone");
+    CHECK(!log.last(one(3), 20, {})[0].ever && log.last(one(4), 20, {})[0].order == 1, "seen after alone");
+    CHECK(log.was_at(one(2)[0], 1, 10) && !log.was_at(one(2)[0], 1, 20) && !log.was_at(one(2)[0], 1, 40), "was at 2");
+    log.add(40, {});
+    CHECK(!log.was_at(one(4)[0], 1, 40) && log.was_at(one(4)[0], 1, 39), "gone at 40");
 }
 
 void test_back_loop() {
