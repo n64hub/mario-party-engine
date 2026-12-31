@@ -5,7 +5,7 @@ python -I np_test.py [SECONDS=200] --exe GAME.exe [--game-id ID] [--config-dir D
                   [--seats N] [--every MS=1000] [--args "..."] [--noise FILE | --no-noise] [--syms FILE]
                   [--delay D] [--ports MAP] [--break-at F[@ADDR]] [--dump-at F] [--snaps N=48] [--no-repair]
                   [--give-up SECS] [--join-port P] [--drop SEAT:S] [--rejoin SEAT:S] [--mods a,b]
-                  [--crash SEAT:FRAME] [--back SECS]
+                  [--crash SEAT:FRAME] [--back SECS] [--back-asks]
                   [--seat-mods SEAT:+a,-b] [--seat-option SEAT:key=value] [--seat-config SEAT:modid]
                   [--seat-save SEAT:new|FILE] [--seat-rm SEAT:file] [--aspect Original|Expand]
                   [--seat-aspect SEAT:Original|Expand] [--seat-window SEAT:WxH] [--profile NAME] [--seed S] [--outage SEAT:A-B]
@@ -44,7 +44,8 @@ seatN, the first's seatNfirst.
 --crash SEAT:FRAME: that copy ends as a crash would at that frame of the match (MPNET_CLOSE_AT), and starts again
 --back SECS (3) later with nothing but MPNET_RETURN=1, so it must find its own way back into the match
 (docs/netplay.md, A player's return). The match that starts again is a recording of its own on every copy
-(inputs.rec.<n>), and the report compares those as well.
+(inputs.rec.<n>), and the report compares those as well. --back-asks: it starts as a player's would, without
+MPNET_RETURN and at the launcher, and asks "Return to your match?"; whoever runs the test answers it.
 --mods a,b: exactly these mods on in every copy (mods.json), for the run. --seat-mods SEAT:+a,-b /
 --seat-option SEAT:key=value / --seat-config SEAT:modid (game-set tests, each may be given more than once): that
 copy gets mod a turned on and b off, a general.json option changed, or a made-up mod_config/modid.json (as if that
@@ -508,10 +509,11 @@ def main():
                 os.makedirs(d, exist_ok=True)
                 env = {k: v for k, v in envs[s].items() if k not in (
                     'MPNET_HOST', 'MPNET_JOIN', 'MPNET_SEAT', 'MPNET_SEATS', 'MPNET_KEY', 'MPNET_CLOSE_AT')}
-                env.update(MPNET_RETURN='1', MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'),
+                asks = '--back-asks' in args
+                env.update(MPNET_RETURN='' if asks else '1', MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'),
                            MPNET_LAG=os.path.join(d, 'lag.txt'))
                 second[s] = start_game(copy_exe[s], copies[s], env, open(os.path.join(out, 'seat%dr.log' % s), 'w'),
-                                       seat_args(args, game_args, s))
+                                       [a for a in seat_args(args, game_args, s) if not (asks and a == '--boot')])
         for s, at in list(drops.items()) + list(rejoins.items()):
             if now >= at and procs[s].poll() is None:
                 close_game(procs[s])
