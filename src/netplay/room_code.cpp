@@ -4,6 +4,7 @@
 #include "mailbox.h"
 #include "sha256.h"
 #include "stun.h"  // random_bytes
+#include "upnp.h"
 #include "webrtc.h"
 
 #include <cstdlib>
@@ -45,6 +46,7 @@ std::string mailbox_why(const std::string& server, const std::string& detail) {
 struct HostSide {
     Mailbox mailbox;
     PunchHost punches;
+    bool told_older = false;  // the line an older game can read is in the mailbox
     HostSide(const RoomSecret& s, const std::string& server, Candidates mine, PunchOptions opt)
         : mailbox(s.data(), s.size(), server), punches(std::move(mine), opt) {}
 };
@@ -122,6 +124,18 @@ RoomCodeOptions room_code_options() {
             at = end + 1;
         }
     }
+#ifndef __EMSCRIPTEN__
+    if (const char* env = std::getenv("MPNET_IPV6"); env && *env) {
+        Addr a;
+        if (std::strcmp(env, "0") == 0) {
+            o.gather.ipv6 = false;
+        } else if (parse_addr("[" + std::string(env) + "]:1", a)) {
+            a.port = 0;
+            o.gather.ip6 = a;
+        }
+    }
+    o.gather.router_ip = router_internet_ip;
+#endif
     return o;
 }
 
@@ -261,14 +275,28 @@ std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std
     }
     code = room_code_text(secret);
     options.key = room_code_key(secret);
-    options.tick = [side](UdpSocket& s) {
+    options.tick = [side, mine](UdpSocket& s) {
         std::string text;
         Candidates guest;
-        while (side->mailbox.take(text, 0))
-            if (read_note(text, 'g', guest)) side->punches.add(guest);
+        while (side->mailbox.take(text, 0)) {
+            if (!read_note(text, 'g', guest)) continue;
+            // An older game reads only a version 1 line, and would say there is no room: it gets one, and the room
+            // then tells it to update (Lobby). Posting can take seconds: not on the room's thread.
+            if (guest.version == 1 && !side->told_older) {
+                side->told_older = true;
+                Candidates old = mine;
+                old.version = 1;
+                std::thread([side, old] {
+                    std::string detail;
+                    side->mailbox.post(note('h', old), detail);
+                }).detach();
+            }
+            side->punches.add(guest);
+        }
         side->punches.tick(s);
     };
     options.other = [side](UdpSocket& s, const uint8_t* p, size_t n, Addr from) { side->punches.take(s, p, n, from); };
+    options.also_at = [side](Addr guest) { return side->punches.also_at(guest); };
     return Lobby::host(std::move(sock), std::move(options));
 }
 
@@ -300,7 +328,16 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
     bool found = false;
     while (!found && now_ms() < until) {
         std::string text;
-        if (mailbox.take(text, 250)) found = read_note(text, 'h', host);
+        if (!mailbox.take(text, 250)) continue;
+        found = read_note(text, 'h', host);
+        // The host's first line is its own version's. (One in version 1 beside it is for an older guest.)
+        const int version = text.rfind("h ", 0) == 0 ? line_version(std::string_view(text).substr(2)) : 0;
+        if (found ? host.version < mine.version : version > mine.version) {
+            why = found ? "The host's game is an older version than yours. You both need the same one: ask the host to "
+                          "update."
+                        : "The host's game is a newer version than yours. You both need the same one: update yours.";
+            return nullptr;
+        }
     }
     if (!found) {
         std::string trouble = mailbox.trouble();
@@ -315,6 +352,9 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
         return nullptr;
     }
     options.key = room_code_key(secret);
+    options.other = [mine, host](UdpSocket& s, const uint8_t* p, size_t n, Addr from) {
+        punch_answer_late(s, p, n, from, mine, host);
+    };
     return Lobby::join(std::move(sock), res.peer, std::move(options));
 }
 

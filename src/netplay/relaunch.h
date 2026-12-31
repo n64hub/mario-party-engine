@@ -9,6 +9,8 @@
 // same local port and is the same address to them. In between, nobody listens on it for a few seconds; the others'
 // connect() waits for it (Config::give_up_ms, three times over before the first frames).
 //
+//   The same for the socket's IPv6 half, on its own address and port.
+//
 //   MPNET_MATCH   "mpm1" and the match's settings as key=value words (match_text): what a room's take_match() gave
 //                 and the game's settings can't give again. The test settings (MPNET_LOG, MPNET_RECORD, ...) come
 //                 from the environment, which the new copy inherits, as a room's match takes them
@@ -29,6 +31,7 @@ namespace netplay {
 struct HandedMatch {
     Config config;
     uint16_t port = 0;     // the room's local UDP port, bound again by the new copy
+    Addr ip6;              // and its IPv6 half's address (udp.h, open6), when it has one
     bool new_save = false;
     bool forwarded = false;  // UPnP forwarded the port: the new copy asks the router again (upnp.h)
 };

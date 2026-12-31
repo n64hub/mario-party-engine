@@ -123,7 +123,8 @@ struct Config {
     uint32_t break_offset = 0x00100000u;
     int snaps = 0;           // frames of RDRAM kept, so a difference found late saves that very frame (8 MB each)
     bool repair = true;
-    // a guest, a test tool: reach the other guest in seat s at peer_via[s] (port 0: where the host says it is)
+    // a guest: reach the other guest in seat s at peer_via[s], where the room heard it (none: where the host says it
+    // is). A test tool sets it too.
     Addr peer_via[MAX_SEATS];
     uint32_t give_up_ms = 60000;  // without the frame for this long, the match ends (3x before the first frames)
 };
