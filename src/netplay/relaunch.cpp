@@ -179,6 +179,15 @@ std::string match_text(const HandedMatch& m) {
         if (c.seat_addr[s].port) t += " addr" + std::to_string(s) + "=" + to_string(c.seat_addr[s]);
         if (c.peer_via[s].port) t += " via" + std::to_string(s) + "=" + to_string(c.peer_via[s]);
     }
+    if (c.again) {
+        t += " again=1 gen=" + std::to_string(c.gen) + " returns=" + std::to_string(c.returns) +
+             " goon=" + (c.go_on ? "1" : "0");
+        for (int s = 0; s < MAX_SEATS; s++) {
+            if (!c.seat_secret[s]) continue;
+            std::snprintf(key, sizeof key, "%016llx", (unsigned long long)c.seat_secret[s]);
+            t += " secret" + std::to_string(s) + "=" + key;
+        }
+    }
     return t;
 }
 
@@ -240,6 +249,22 @@ bool parse_match_text(const std::string& text, HandedMatch& out, std::string& wh
             c.want_seat = int(n);
         } else if (k == "ports") {
             c.port_map = v;
+        } else if (k == "again") {
+            if (v != "1") return bad(word);
+            c.again = true;
+        } else if (k == "gen") {
+            if (!number(v, n) || n > 0xFFFFFFFFull) return bad(word);
+            c.gen = uint32_t(n);
+        } else if (k == "returns") {
+            if (!number(v, n) || n > 0xFFFFFFFFull) return bad(word);
+            c.returns = uint32_t(n);
+        } else if (k == "goon") {
+            if (v != "0" && v != "1") return bad(word);
+            c.go_on = v == "1";
+        } else if (k.rfind("secret", 0) == 0) {
+            unsigned long long seat = 0;
+            if (!number(k.substr(6), seat) || seat >= MAX_SEATS || v.size() != 16 || !number(v, n, 16)) return bad(word);
+            c.seat_secret[seat] = n;
         } else if ((k.rfind("addr", 0) == 0 || k.rfind("via", 0) == 0) && k.size() > 3) {
             bool addr = k[0] == 'a';
             if (!number(k.substr(addr ? 4 : 3), n) || n >= MAX_SEATS) return bad(word);
@@ -251,6 +276,7 @@ bool parse_match_text(const std::string& text, HandedMatch& out, std::string& wh
     }
     if (first || !has_role || !has_port || !has_key) return bad("role, port and key are needed");
     if (c.role == Role::Join && c.host.port == 0) return bad("a guest needs the host's address");
+    if (c.role == Role::Join && c.again && !c.seat_secret[c.want_seat]) return bad("a player's return needs the seat's secret");
     return true;
 }
 
@@ -329,7 +355,12 @@ bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms) {
     std::string text = v;
     unset_var();
     HandedMatch h;
-    if (!parse_match_text(text, h, why)) return false;
+    return parse_match_text(text, h, why) && open_match(h, out, why, wait_ms);
+}
+
+bool late_packet(UdpSocket&, const uint8_t* p, size_t n) { return punch_is_probe(p, n) || lobby_packet(p, n); }
+
+bool open_match(const HandedMatch& h, Lobby::Match& out, std::string& why, int wait_ms) {
     // The old copy closes the port as it starts this one: bind it as soon as it is free.
     auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
     UdpSocket sock;
@@ -357,8 +388,7 @@ bool take_handed_match(Lobby::Match& out, std::string& why, int wait_ms) {
     test_settings_from_env(out.config);
     out.socket = std::move(sock);
     out.new_save = h.new_save;
-    // What the room and the punch still send (a late probe, a guest's HI) is no longer anyone's here.
-    out.drop = [](UdpSocket&, const uint8_t* p, size_t n) { return punch_is_probe(p, n) || lobby_packet(p, n); };
+    out.drop = late_packet;
     if (h.forwarded) {
         std::string upnp_why;
         out.forward = PortForward::open(h.port, upnp_why);  // replaces the old copy's forward as ours
