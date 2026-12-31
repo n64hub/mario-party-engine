@@ -84,3 +84,7 @@ add_test(NAME netplay_relaunch COMMAND netplay_relaunch)
 add_executable(netplay_same_math test/same_math.cpp)
 target_compile_features(netplay_same_math PRIVATE cxx_std_20)
 add_test(NAME netplay_same_math COMMAND netplay_same_math)
+
+# The code two copies of a game must share to play (game_code.cmake), on a made-up game.
+add_test(NAME netplay_game_code COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/game_code
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/test/game_code.cmake)

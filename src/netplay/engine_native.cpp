@@ -26,12 +26,6 @@
 #include <mutex>
 #include <span>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
-
 #include "recomp.h"
 #include "librecomp/config.hpp"
 #include "librecomp/game.hpp"
@@ -59,6 +53,8 @@ float picture_aspect();  // src/display_list.h: the window's picture's shape (sr
 float play_aspect();     // the match's, or picture_aspect out of one
 void set_play_aspect_source(float (*source)());
 }
+
+extern const char mp_game_code[];  // game_code.cpp, which the build writes (game_code.cmake)
 
 namespace mp_netplay {
 
@@ -97,21 +93,14 @@ void move_clock(int64_t us) {
 #endif
 }
 
-// This program into the hash: its file, or in a page the build id its linker stamped it with (webrtc.h). False when it
-// can't be read: the game check then has the version alone.
-bool add_own_program(netplay::Sha256& hash) {
+// This program into the hash: the code of all it is built from (game_code.cmake), which its Windows and Linux builds
+// share. A page adds the build id its linker stamped it with (webrtc.h), as it plays only pages (docs/netplay.md).
+void add_own_program(netplay::Sha256& hash) {
+    hash.add(mp_game_code, std::strlen(mp_game_code));
 #if defined(__EMSCRIPTEN__)
     std::vector<uint8_t> id = netplay::page_build_id();
+    hash.add("page", 4);
     hash.add(id.data(), id.size());
-    return !id.empty();
-#elif defined(_WIN32)
-    std::wstring path(32768, L'\0');
-    DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
-    path.resize(n);
-    return hash.add_file(std::filesystem::path(path));
-#else
-    std::error_code ec;
-    return hash.add_file(std::filesystem::read_symlink("/proc/self/exe", ec));
 #endif
 }
 
@@ -202,10 +191,9 @@ netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
     netplay::GameItem program;
     program.kind = netplay::ItemKind::Program;
     program.version = recomp::get_project_version().to_string();
-    netplay::Sha256 exe;
-    if (add_own_program(exe)) {
-        program.code = first16(exe.finish());
-    }
+    netplay::Sha256 built_from;
+    add_own_program(built_from);
+    program.code = first16(built_from.finish());
     set.push_back(program);
 
     if (with_rom) {
