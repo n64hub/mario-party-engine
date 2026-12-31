@@ -113,6 +113,12 @@ bool registered();
 void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<void(const std::vector<uint8_t>&)> use,
     std::function<std::vector<uint8_t>()> take_match = {});
 
+// For a program that changes its ROM as it runs (one that adds other games' files to it, say), called just before it
+// does: from here on the game check compares the ROM as it is now. Without it a copy that has played, which goes on in
+// the program it runs in, has another ROM than one just opened, and the player who comes back to the match
+// (docs/netplay.md, A player's return) is refused.
+void keep_rom_code();
+
 // The game check before the game has started (in a room opened from a launcher): the program, the mods that are on for
 // mod_game_id, the settings and the options. Not the ROM, which isn't loaded yet (its hash is the program's, and the
 // match checks it again at connect).

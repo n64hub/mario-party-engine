@@ -406,6 +406,10 @@ Each copy describes itself as a list of items (`game_set.h`): the program (its v
 SHA-256, every enabled mod in load order (its id, version and the SHA-256 of its file), and the play options. A guest whose program, ROM or mods differ from the host's is refused, and both sides are told what
 differs, one line each ("Player 2 has a different ROM from the host's", "Player 2 lacks the mod ...").
 
+A program that changes its ROM as it runs (one with other games' files added to it) calls
+`mp_netplay::keep_rom_code()` just before it does, so that the check is of the ROM as it was: a copy that has played has
+the changed one, and a player who comes back to the match in a program just opened has not.
+
 The game code is one SHA-256 over what the program was built from: the sources a play depends on (the game's, with its
 recompiled code and its patches; the engine's, the runtime's, the menus' and the renderer's) and the built
 `patches.bin`. Every build makes it (`src/netplay/game_code.cmake`), so the Windows and the Linux build of one version

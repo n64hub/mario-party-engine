@@ -25,6 +25,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 
 #include "recomp.h"
@@ -194,6 +195,12 @@ void take_host_settings(const std::vector<std::pair<std::string, std::string>>& 
     host_settings_taken++;
 }
 
+std::array<uint8_t, 16> rom_code() {
+    std::span<const uint8_t> bytes = recomp::get_rom();
+    return first16(netplay::sha256(bytes.data(), bytes.size()));
+}
+std::optional<std::array<uint8_t, 16>> kept_rom_code; // keep_rom_code
+
 // What two copies must share: this program, the ROM, the mods that are on (in their order) and the game's settings,
 // and the host's play options.
 netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
@@ -209,8 +216,7 @@ netplay::GameSet identity_of(const std::string& mod_game_id, bool with_rom) {
     if (with_rom) {
         netplay::GameItem rom;
         rom.kind = netplay::ItemKind::Rom;
-        std::span<const uint8_t> bytes = recomp::get_rom();
-        rom.code = first16(netplay::sha256(bytes.data(), bytes.size()));
+        rom.code = kept_rom_code ? *kept_rom_code : rom_code();
         set.push_back(rom);
     }
 
@@ -670,6 +676,10 @@ void set_extra_save(std::function<std::vector<uint8_t>()> take, std::function<vo
     extra_take = std::move(take);
     extra_use = std::move(use);
     extra_take_match = std::move(take_match);
+}
+
+void keep_rom_code() {
+    if (!kept_rom_code) kept_rom_code = rom_code();
 }
 
 netplay::GameSet identity_before_start(const std::string& mod_game_id) { return identity_of(mod_game_id, false); }
