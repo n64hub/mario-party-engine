@@ -5,6 +5,7 @@ python -I np_test.py [SECONDS=200] --exe GAME.exe [--game-id ID] [--config-dir D
                   [--seats N] [--every MS=1000] [--args "..."] [--noise FILE | --no-noise] [--syms FILE]
                   [--delay D] [--ports MAP] [--break-at F[@ADDR]] [--dump-at F] [--snaps N=48] [--no-repair]
                   [--give-up SECS] [--join-port P] [--drop SEAT:S] [--rejoin SEAT:S] [--mods a,b]
+                  [--crash SEAT:FRAME] [--back SECS]
                   [--seat-mods SEAT:+a,-b] [--seat-option SEAT:key=value] [--seat-config SEAT:modid]
                   [--seat-save SEAT:new|FILE] [--seat-rm SEAT:file] [--aspect Original|Expand]
                   [--seat-aspect SEAT:Original|Expand] [--seat-window SEAT:WxH] [--profile NAME] [--seed S] [--outage SEAT:A-B]
@@ -40,6 +41,10 @@ default is 60).
 --drop SEAT:S: that copy's game is closed after S seconds, as if the player left.
 --rejoin SEAT:S: that copy's game closes after S seconds and starts again 3 s later; its second game's output is
 seatN, the first's seatNfirst.
+--crash SEAT:FRAME: that copy ends as a crash would at that frame of the match (MPNET_CLOSE_AT), and starts again
+--back SECS (3) later with nothing but MPNET_RETURN=1, so it must find its own way back into the match
+(docs/netplay.md, A player's return). The match that starts again is a recording of its own on every copy
+(inputs.rec.1), and the report compares those as well.
 --mods a,b: exactly these mods on in every copy (mods.json), for the run. --seat-mods SEAT:+a,-b /
 --seat-option SEAT:key=value / --seat-config SEAT:modid (game-set tests, each may be given more than once): that
 copy gets mod a turned on and b off, a general.json option changed, or a made-up mod_config/modid.json (as if that
@@ -444,6 +449,9 @@ def main():
     envs, procs = [], []
     drops = dict((s, float(v)) for s, v in per_seat(args, '--drop'))
     rejoins = dict((s, float(v)) for s, v in per_seat(args, '--rejoin'))
+    crashes = dict((s, int(v)) for s, v in per_seat(args, '--crash'))
+    back = float(opt(args, '--back', '3'))
+    crashed = {}  # --crash: seat -> when its game was seen to have ended
     holds = per_seat_holds(args)
     held = {}  # seat -> its game, while --hold has it stopped
     for s, c in enumerate(copies):
@@ -471,6 +479,8 @@ def main():
             env['MPNET_NO_REPAIR'] = '1'
         if '--break-at' in args and s == 1:
             env['MPNET_BREAK_AT'] = opt(args, '--break-at')
+        if s in crashes:
+            env['MPNET_CLOSE_AT'] = str(crashes[s])
         envs.append(env)
         procs.append(start_game(copy_exe[s], c, env, open(os.path.join(out, 'seat%d.log' % s), 'w'),
                                 seat_args(args, game_args, s)))
@@ -486,8 +496,22 @@ def main():
     while time.time() - t0 < float(secs):
         now = time.time() - t0
         running = [p for p in procs + list(second.values()) if p.poll() is None]
-        if not running and not any(s not in second for s in rejoins):
+        if not running and not any(s not in second for s in list(rejoins) + list(crashes)):
             break
+        for s in crashes:
+            if s not in crashed and procs[s].poll() is not None:
+                crashed[s] = now
+                say('copy %s crashed at %.0f s (exit code %s)' % (chr(65 + s), now, procs[s].returncode))
+            if s in crashed and s not in second and now >= crashed[s] + back:
+                say('copy %s starts its game again, to return to the match' % chr(65 + s))
+                d = os.path.join(out, 'seat%dr' % s)
+                os.makedirs(d, exist_ok=True)
+                env = {k: v for k, v in envs[s].items() if k not in (
+                    'MPNET_HOST', 'MPNET_JOIN', 'MPNET_SEAT', 'MPNET_SEATS', 'MPNET_KEY', 'MPNET_CLOSE_AT')}
+                env.update(MPNET_RETURN='1', MPNET_LOG=d, MPNET_RECORD=os.path.join(d, 'inputs.rec'),
+                           MPNET_LAG=os.path.join(d, 'lag.txt'))
+                second[s] = start_game(copy_exe[s], copies[s], env, open(os.path.join(out, 'seat%dr.log' % s), 'w'),
+                                       seat_args(args, game_args, s))
         for s, at in list(drops.items()) + list(rejoins.items()):
             if now >= at and procs[s].poll() is None:
                 close_game(procs[s])
@@ -564,9 +588,25 @@ def main():
                 say('seat %d: %s' % (s, line))
         if any('stopped answering' in x for x in logs[s]):
             say('WARNING (seat %d): a copy stopped answering; the comparison after that is incomplete' % s)
+    if crashes:  # the match before the crash is compared too, below: the crashed copy's from its first game
+        again = []
+        for s in range(seats):
+            try:
+                again.append(np_record.load(os.path.join(out, 'seat%d' % s, 'inputs.rec.1')))
+            except (OSError, ValueError):
+                again.append(None)
+        say('the match after the return: frames recorded per copy: %s' % [np_record.frames(r) if r else 0
+                                                                          for r in again])
+        if len(crashed) != len(crashes) or not all(again):
+            say('FAIL: the match did not start again on every copy')
+        else:
+            same, lines = np_record.compare(again)
+            say('the match after the return: %s' % ('identical' if same else 'DIFFERENT'))
+            for line in lines:
+                say('   ', line)
     recs = []
     for s in range(seats):
-        p = os.path.join(out, 'seat%d' % s, 'inputs.rec')
+        p = os.path.join(out, 'seat%d%s' % (s, 'first' if s in crashes and s in second else ''), 'inputs.rec')
         try:
             recs.append(np_record.load(p))
         except (OSError, ValueError):
