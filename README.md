@@ -198,7 +198,9 @@ It holds no ROM and nothing made from one, and builds only as part of a game.
   texture, its tile and the batch's vertices from the commands the model builder writes for each batch of triangles,
   through hooks a game puts at the builder's start and end (`mp_model_tiles_start`, and `mp_model_tiles_end` with the
   vertex buffer the batch's segment-1 addresses are in), and rewrites the tile's size and the
-  vertices' coordinates in place, adding nothing to the display list.
+  vertices' coordinates in place, adding nothing to the display list. Two more hooks are for a game that builds its
+  models part by part: `mp_model_tiles_copied` where a part's list is copied to its own memory, and
+  `mp_model_tiles_model` where a model's build starts.
 - `patches/pad.c`: the controllers' setup, with the lock the controllers' reads take made before the reads start,
   not after: a read between the two waited on the lock for good at boot, and the game with it.
 - `patches/sound_end.c`: the sound's end at a scene change, in a game that names it (`SOUND_END`), waits for the last
