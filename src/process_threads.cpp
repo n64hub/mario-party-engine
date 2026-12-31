@@ -56,6 +56,7 @@
 #include "librecomp/overlays.hpp"
 #include "ultramodern/ultramodern.hpp"
 #include "lightweightsemaphore.h"
+#include "process_place.h"
 #include "process_threads.h"
 #include "process_rewind.h"
 #include "rewind.h"
@@ -193,6 +194,7 @@ namespace {
         }
         ctx.mips3_float_mode = 0;
         ctx.f_odd = &ctx.f0.u32h;
+        if (auto note = mp_prc_place_start.load()) note(w->key, w->entry, w->sp, &ctx);
         get_function(static_cast<int32_t>(w->entry))(w->rdram, &ctx);
         // A process that returns ends as HuPrcEnd ends it, which a process that returns on a console would not reach
         // (its return address is whatever the jmp_buf held): kill its children, unlink it, run its destructor.
@@ -376,6 +378,7 @@ extern "C" void recomp_prc_yield(uint8_t* rdram, recomp_context* ctx) {
         fprintf(stderr, "recomp_prc_yield: not on a process's thread\n");
         std::abort();
     }
+    if (auto note = mp_prc_place_sleep.load()) note(current->key);
     hand_back(current, reason_slept);
 }
 

@@ -51,6 +51,9 @@ with a header that says how they hand the baton over). `src/process_coroutines.c
 coroutines, for a test build only ([netplay-rollback.md](netplay-rollback.md)). In a game started with Rewind and Save
 States on, `src/process_rewind.cpp` runs them on the runtime's coroutines ([rewind.md](rewind.md)).
 
+In an online match all three also note where each process sleeps (`src/process_place.h`), since that isn't in RDRAM: a
+repair asks first whether both copies' processes are at the same place ([netplay.md](netplay.md), Repair, then restart).
+
 ## What a game needs
 
 - `src/process_threads.cpp` as it is. Nothing in it is one game's: its natives take a process's key (its address) and

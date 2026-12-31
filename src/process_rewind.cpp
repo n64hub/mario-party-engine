@@ -18,6 +18,7 @@
 #include "crash_report.h"
 #include "librecomp/helpers.hpp"
 #include "librecomp/overlays.hpp"
+#include "process_place.h"
 #include "rewind_keep.h"
 #include "ultramodern/coroutines.hpp"
 
@@ -76,6 +77,7 @@ namespace {
         ctx.mips3_float_mode = 0;
         ctx.f_odd = &ctx.f0.u32h;
         uint8_t* rdram = now.rdram;
+        if (auto note = mp_prc_place_start.load()) note(process.key, process.entry, now.sp, &ctx);
         get_function(static_cast<int32_t>(process.entry))(rdram, &ctx);
         // As process_threads.cpp ends one that returns.
         if (processes.end_vram != 0) {
@@ -148,6 +150,7 @@ void mp_process_rewind::yield() {
         fail("recomp_prc_yield: not in a process");
     }
     now.reason = reason_slept;
+    if (auto note = mp_prc_place_sleep.load()) note(now.process->key);
     coroutines::switch_to(now.scheduler);
     set_cop1_cs(now.rounding);
 }
