@@ -932,8 +932,9 @@ namespace {
     constexpr int TINTS = 4;
     // The most members a group of the sprite manager's table is taken to have, past which its address isn't a group's.
     constexpr uint16_t GROUP_MOST = 256;
-    // How many groups that slide in are kept (mp_hud_slide_group): a title's few.
-    constexpr int SLIDES = 4;
+    // How many groups that slide in are kept (mp_hud_slide_group): a title's few, or a screen's: Mario
+    // Party 3's choice of a course has five, its title, three names and a picture.
+    constexpr int SLIDES = 8;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
