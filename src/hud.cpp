@@ -6096,6 +6096,24 @@ namespace {
             }
             wide[i] = (uint16_t)std::max(found, 0);
         }
+        // Rows the game hasn't drawn of the picture (the last of Balloon Burst's, and those under the screen's bottom
+        // while it is grown), and what pieces of them would be: as the row over them, in the columns with any piece.
+        for (int32_t x = 0; x < SIDES_WIDE; x++) {
+            bool any = false;
+            for (int32_t y = 0; (y < SCREEN_H) && !any; y++) {
+                any = drawn[y * SIDES_WIDE + x] != 0;
+            }
+            const int32_t own = x - SIDES_PAST;
+            auto shown = [&](int32_t y) {
+                return drawn[y * SIDES_WIDE + x] || ((own >= 0) && (own < SCREEN_W) && sides.read[y * SCREEN_W + own]);
+            };
+            for (int32_t y = 1; any && (y < SCREEN_H); y++) {
+                if (!shown(y) && shown(y - 1)) {
+                    wide[y * SIDES_WIDE + x] = wide[(y - 1) * SIDES_WIDE + x];
+                    drawn[y * SIDES_WIDE + x] = 1;
+                }
+            }
+        }
     }
 
     // The sides of the picture these rectangles draw, made from patches (picture_patches, of the table's own by rows)
