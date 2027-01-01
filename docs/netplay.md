@@ -623,7 +623,7 @@ is online only through online play's screen (below). For a test, set these befor
 | `MPNET_SNAPS=<n>` | keep `n` frames of RDRAM, so a dump is the frame of the difference |
 | `MPNET_RESTART_AT=<n>[x<k>]` | a test: the game starts over in place n frames after its boot, k times (1), and connects on the boot after |
 | `MPNET_ONLINE_AT=<n>` | a test: online play's screen opens n frames after the game's boot, wherever the game is |
-| `MPNET_CLIPBOARD=0` | a test: a room's code neither goes to the clipboard nor comes from it |
+| `MPNET_CLIPBOARD=0` | a test: a room's code or address neither goes to the clipboard nor comes from it |
 | `MPNET_NO_REPAIR=1` | restart instead of repairing |
 | `MPNET_GIVE_UP=<s>` | seconds without an answer before connecting fails (default 60) and without a player before a match ends (default 90) |
 | `MPNET_CLOSE_AT=<frame>` | a test: this copy ends at that frame of the match as in a crash, with no goodbye; not again after a return |
@@ -705,9 +705,10 @@ button hints at the bottom have no bar behind them. It replaces the handover's o
 - **The pages.** The first has everything on it: the player's name at the top, Host a Room on the left (on a UDP port,
   7100 by default, or with a room code) and Join a Room on the right (the host's `address:port`, for where a room code
   doesn't get through, or a room code). Choosing a field opens its letters; typing or pasting on it does too. Host and
-  Join act at once on a filled field, and open it, saying why, when it won't do. A hosted room's code is put on the
-  clipboard, and Join starts with a code found there. The name, port and last address are kept in `online.txt` in the
-  game's config folder. Letters are typed on the keyboard or picked on the screen with a controller.
+  Join act at once on a filled field, and open it, saying why, when it won't do. A hosted room's code, or its address,
+  is put on the clipboard, and Join starts with a code found there. The name, port and last address are kept in
+  `online.txt` in the game's config folder; the first page says only that an address is saved. Letters are typed on the keyboard or
+  picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
   is the same (the game check before the match: program, ROM, mods in order), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
@@ -717,8 +718,10 @@ button hints at the bottom have no bar behind them. It replaces the handover's o
   2 s without each hearing the other, every player's room says so under the players: "Ann and Bob can't reach
   each other directly: their pads will go through the host, which adds input delay for both." The host can still
   start; the line goes when the two hear each other. Hosting by address asks STUN for the public address to show (the
-  table above) and, at the same time, the home router to open the port (UPnP, below); the room's address line says what
+  table above) and, at the same time, the home router to open the port (UPnP, below); a line in the room says what
   the router did: "Your router opened UDP port 7100 (UPnP)", or why not and that the port must be forwarded by hand.
+  **No IP address is on the screen unless its player asks for it**, as the game may be on a stream: the host's is on the
+  clipboard, and the room's Show Address shows it, with the one for the home network, until Hide Address.
 - **UPnP** (`src/netplay/upnp.h`, after drwienerful's `upnp.c`). An SSDP search on the home network finds the router;
   its description file names its WANIPConnection (or WANPPPConnection) service, and SOAP calls to it ask for its
   internet address and add a UDP forward of the room's port to this PC (described `Mario Party online play`, for an

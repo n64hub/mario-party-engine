@@ -15,7 +15,11 @@ struct OpenedRoom {
     std::unique_ptr<Lobby> lobby;          // null: why says why not
     std::string why;
     std::shared_ptr<PortForward> forward;  // host_on_port: the router's forward of the port, when UPnP opened it
-    std::string address;                   // host_on_port: a line saying where players join
+    // host_on_port. The first two have this player's IP address in them: a page shows them only when asked to, as the
+    // game may be on a stream.
+    std::string address;                   // what the others type to join ("" when none was found)
+    std::string where;                     // a line with every address players can join at ("" with none)
+    std::string router;                    // a line on the port: what the router did, or what it must do
     std::string code;                      // a room code's host: the code
 };
 

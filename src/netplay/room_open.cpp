@@ -35,18 +35,22 @@ std::string ip_text(uint32_t ip) {
     return s.substr(0, s.rfind(':'));
 }
 
-// The host's line: where players join, and whether the router was made to send the port here (UPnP: `forward`, or why
-// not in upnp_why; neither when it is off).
-std::string address_line(uint16_t port, uint32_t ip, uint32_t lan, const PortForward* forward,
-                         const std::string& upnp_why) {
-    uint16_t outside = forward ? forward->external_port() : port;  // the router's port: another PC may have had ours
+// Where players join: the address to send them, and the line with every one.
+void say_where(OpenedRoom& out, uint16_t port, uint32_t ip, uint32_t lan) {
+    // the router's port: another PC may have had ours
+    const uint16_t outside = out.forward ? out.forward->external_port() : port;
+    const std::string here = lan && lan != ip ? ip_text(lan) + ":" + std::to_string(port) : "";
+    out.address = ip ? ip_text(ip) + ":" + std::to_string(outside) : here;
+    if (out.address.empty()) return;
+    out.where = "Players join at " + out.address;
+    if (ip && !here.empty()) out.where += ", or on this network at " + here;
+    out.where += ".";
+}
+
+// Whether the router was made to send the port here (UPnP: `forward`, or why not in upnp_why; neither when it is off).
+std::string router_line(uint16_t port, const PortForward* forward, const std::string& upnp_why) {
+    const uint16_t outside = forward ? forward->external_port() : port;
     std::string line;
-    if (ip) line = "Players join at " + ip_text(ip) + ":" + std::to_string(outside);
-    if (lan && lan != ip) {
-        line += std::string(line.empty() ? "Players join at " : ", or on this network at ") + ip_text(lan) + ":" +
-                std::to_string(port);
-    }
-    if (!line.empty()) line += ". ";
     std::string p = "UDP port " + std::to_string(port);
     if (forward && forward->behind_another_router()) {
         line += "Your router opened UDP port " + std::to_string(outside) +
@@ -92,7 +96,8 @@ OpenedRoom host_on_port(uint16_t port, LobbyOptions options) {
     uint32_t ip = public_ip(sock);
     if (upnp.joinable()) upnp.join();
     if (!ip && out.forward && !out.forward->behind_another_router()) ip = out.forward->external_ip();
-    out.address = address_line(port, ip, local_ip_toward(Addr{0x08080808u, 53}), out.forward.get(), upnp_why);
+    say_where(out, port, ip, local_ip_toward(Addr{0x08080808u, 53}));
+    out.router = router_line(port, out.forward.get(), upnp_why);
     out.lobby = Lobby::host(std::move(sock), std::move(options));
     if (!out.lobby) out.forward.reset();
     return out;

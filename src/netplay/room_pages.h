@@ -89,7 +89,7 @@ struct RoomPagesSetup {
     std::function<std::string()> name;  // as saved between runs
     std::function<void(const std::string&)> save_name;
     std::function<std::string()> pasted;             // the clipboard's text (may be null)
-    std::function<void(const std::string&)> copied;  // puts a hosted room's code there (may be null)
+    std::function<void(const std::string&)> copied;  // puts a hosted room's code or address there (may be null)
 
     // A room by address and port, for where room codes don't get through; no `host` (a web page): no such choices.
     struct ByAddress {
@@ -105,7 +105,7 @@ public:
     enum class State { Closed, Open, Started };
     // The choices' ids, for what lays a page out by them (the first page: online_screen.cpp).
     enum Id : int { HOST = 1, JOIN, CODE, NAME, CLOSE, CANCEL, START, READY, SETTINGS, LEAVE, STAY, BACK, REMOVE, DELAY,
-                    SAVE, HOST_PORT, PORT_NUMBER, ADDRESS, JOIN_ADDRESS, PORT = 100, PLAYER = 200 };
+                    SAVE, HOST_PORT, PORT_NUMBER, ADDRESS, JOIN_ADDRESS, SHOW_ADDRESS, PORT = 100, PLAYER = 200 };
     static constexpr int WAY_OUT = 30000;  // back(), as an id no choice has: for a way out drawn beside an entry
 
     explicit RoomPages(RoomPagesSetup setup) : with(std::move(setup)) {}
@@ -171,7 +171,9 @@ private:
     bool hosting = false;  // what is being opened
     std::unique_ptr<Lobby> lobby;
     std::string code;
-    std::string reached;    // where players join a room by address
+    // A room hosted by address: OpenedRoom's. An IP address is on a page only once its player asks for it.
+    std::string own_address, where, router;
+    bool address_shown = false;
     std::shared_ptr<PortForward> forward;
     LobbyView view;
     int64_t pings_at = 0;  // when the pings shown were taken: they change ten times a second, the page once
