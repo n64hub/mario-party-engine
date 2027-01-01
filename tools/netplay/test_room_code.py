@@ -214,7 +214,8 @@ def test_refused(emu, env, code, expect, log_dir, what):
     rc, res = g.result(40)
     took = time.monotonic() - t0
     room = res.get("room", "")
-    check(rc != 0 and expect.lower() in room.lower(), f"refused, saying \"{room}\" ({took:.1f} s)")
+    # 1 is the refusal's own exit code: a guest that crashed on its way out has another, and its text is lost
+    check(rc == 1 and expect.lower() in room.lower(), f"refused, saying \"{room}\" (exit {rc}, {took:.1f} s)")
     return took
 
 

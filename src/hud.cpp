@@ -646,6 +646,33 @@
 //   holds for the floor's pieces (zoom_to_sides and floor_pieces, below). Mario Party 2's Toad in the Box's stage, past
 //   1.5: its curtains' folds and the drape above them stepped at each copy of a fold, and its floor's checker, a
 //   floor in perspective, went on as a sawtooth (#354). recomp_hud_scene_pattern turns both off.
+// - recomp_hud_scene_patches, from a game's patch as a scene starts, after recomp_hud_scene_zoom (which clears them),
+//   for a picture that goes on past its sides neither as one pattern nor mirrored: a table of the picture's own pieces
+//   and where each is drawn again, at its own size, past the picture's sides out to the window's (ScenePatch and
+//   draw_patches, below), and lists of the game's patch to draw them in. Mostly with a scene held whole at 4:3 (a
+//   widest of 4:3 itself), so nothing of its picture is cut. Mario Party 2's Deep Sea Salvage and Balloon Burst and
+//   Mario Party 3's Stacked Deck and Three Door Monty were zoomed until they reached a wide window's sides, or as near
+//   as what must stay in view let them, which cut their clouds, balloons, ? marks and roofs at the top and left black
+//   at the sides besides: a strip of sky with no cloud in it, a course of bricks or a row of a checkered floor goes on
+//   instead (n64hub/mario-party-trinity-recomp#1035). Each patch says which picture of the scene it is a piece of by
+//   how many rows that picture has, so a front strip's pieces aren't cut from the backdrop behind it.
+//   A patch may land on the picture itself, over what its painter cut off at its sides: Mario Party 2's Rakin' 'em In
+//   has tree trunks that end at 4:3's left and right edges, and leaves of its own trees are drawn over where they end
+//   (n64hub/mario-party-trinity-recomp#1037). Where that is on rows of the picture drawn after the piece's own, the
+//   piece is drawn once the whole picture is, its texture loaded again (draw_patches).
+// - recomp_hud_scene_shade, from a game's patch after recomp_hud_scene_patches, for a picture whose patches go on from
+//   what was painted for 4:3: black laid over the picture and its patches past 4:3's sides, none at the side itself and
+//   more with each pixel out to a darkest at a width, as dark from there to the window's side (draw_shade). What the
+//   scene draws after the picture, its 3D and its HUD, is not shaded. In Mario Party 3's Eatsa Pizza the bottles, the
+//   fork and the pizza cutter are cut off at 4:3's sides, and the table past them goes into shadow instead of on
+//   brightly beside half a bottle (n64hub/mario-party-trinity-recomp#1037).
+// - mp_hud_patches_picture, from a game's hook before the end of a picture the scene draws at a place and scale of its
+//   own (a camera closing in on a painted stage), with the rows its patches name it by, where the picture's own pixel
+//   0, 0 is on the 4:3 screen and how many of the screen's pixels one of its own is: that picture's patches are then in
+//   its own pixels and move and grow with it. It holds for that picture only. Each of its rectangles the game cut at the
+//   screen's left edge is drawn from the picture's first texel past it: Mario Party 2's Grab Bag's arena, its camera
+//   closing in on the players, ended at 4:3's left edge with black beside it, its right side going on past 4:3's
+//   (n64hub/mario-party-trinity-recomp#1033). Rows that name no patch (1) do that alone.
 // - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
@@ -1196,6 +1223,21 @@ namespace {
     gpr scene_floor_rows = 0;
     gpr scene_floor_lists = 0;
     int32_t scene_floor_list = 0;
+    // From recomp_hud_scene_patches: the table of the scene's patches, how many it has (0 for none), the lists they are
+    // drawn in and how many commands each of those holds, and the one of them drawn in last.
+    gpr scene_patches = 0;
+    int32_t scene_patch_count = 0;
+    gpr scene_patch_lists = 0;
+    int32_t scene_patch_commands = 0;
+    int32_t scene_patch_list = 0;
+    // From recomp_hud_scene_shade: how many pixels of the 4:3 screen past its sides the shade is darkest, and how dark
+    // that is (0 for no shade, 1 for black).
+    float scene_shade_width = 0.0f, scene_shade_dark = 0.0f;
+    // The widest a shade gets darker over, a column a pixel (draw_shade).
+    constexpr float SHADE_MOST = 128.0f;
+    // From mp_hud_patches_picture, for the next picture drawn: the rows its patches name it by (0 for as many as it is
+    // drawn in), where its pixel 0, 0 is on the 4:3 screen, and its scale.
+    float patched_rows = 0.0f, patched_x = 0.0f, patched_y = 0.0f, patched_scale = 1.0f;
     // Whether the next sprite is drawn behind the 3D, from mp_hud_sprite_behind.
     bool sprite_behind = false;
     // Whether the next sprite is HUD kept at 4:3 though it is as wide as the screen, from mp_hud_sprite_held.
@@ -1362,7 +1404,9 @@ namespace {
         sprite_drawn_past, sprite_reach_kept, nudges, lowered, zooms,
         picture_widest, picture_4x3, picture_sides, front_pictures, panels_kept,
         scene_widest, scene_pattern, scene_centre, scene_pieces, piece_shift_now,
-        scene_mirror, scene_floor_top, scene_floor_rows, scene_floor_lists);
+        scene_mirror, scene_floor_top, scene_floor_rows, scene_floor_lists,
+        scene_patches, scene_patch_count, scene_patch_lists, scene_patch_commands, scene_shade_width,
+        scene_shade_dark);
 
     float mem_f32(uint8_t* rdram, gpr address) {
         uint32_t bits = (uint32_t)MEM_W(0, address);
@@ -4156,6 +4200,10 @@ namespace {
 // recomp_hud_scene_zoom(widest), a native the patches call, its float in f12: see the header.
 extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
     scene_widest = ctx->f12.fl;
+    scene_patch_count = 0;
+    patched_rows = patched_x = patched_y = 0.0f;
+    patched_scale = 1.0f;
+    scene_shade_dark = 0.0f;
 }
 
 // recomp_hud_scene_pattern(width), a native the patches call, its int in a0, the pattern's width in pixels of the 4:3
@@ -4174,6 +4222,32 @@ extern "C" void recomp_hud_scene_sides(uint8_t* rdram, recomp_context* ctx) {
     scene_floor_lists = ctx->r7;
     int32_t top = (int32_t)ctx->r5;
     scene_floor_top = ((top > 0) && (top < SCREEN_H) && (scene_floor_rows != 0) && (scene_floor_lists != 0)) ? top : 0;
+}
+
+// recomp_hud_scene_patches(patches, count, lists, commands), a native the patches call after recomp_hud_scene_zoom, its
+// arguments in a0 to a3: a table of count patches (ScenePatch), and PATCH_LISTS lists of commands commands each: see
+// the header.
+extern "C" void recomp_hud_scene_patches(uint8_t* rdram, recomp_context* ctx) {
+    scene_patches = ctx->r4;
+    scene_patch_lists = ctx->r6;
+    scene_patch_commands = (int32_t)ctx->r7;
+    bool any = (scene_patches != 0) && (scene_patch_lists != 0) && (scene_patch_commands > 1);
+    scene_patch_count = any ? std::max((int32_t)ctx->r5, 0) : 0;
+}
+
+// recomp_hud_scene_shade(width, dark), a native the patches call after recomp_hud_scene_patches, its floats in f12 and
+// f14: how far past the 4:3 screen's sides, in its pixels, the shade is darkest, and how dark it is there, 0 to 1: see
+// the header.
+extern "C" void recomp_hud_scene_shade(uint8_t* rdram, recomp_context* ctx) {
+    scene_shade_width = std::clamp(ctx->f12.fl, 1.0f, SHADE_MOST);
+    scene_shade_dark = (scene_patch_count > 0) ? std::clamp(ctx->f14.fl, 0.0f, 1.0f) : 0.0f;
+}
+
+extern "C" void mp_hud_patches_picture(uint8_t* rdram, float rows, float x, float y, float scale) {
+    patched_rows = rows;
+    patched_x = x;
+    patched_y = y;
+    patched_scale = (scale > 0.0f) ? scale : 1.0f;
 }
 
 // recomp_hud_scene_centre(line), a native the patches call, its int in a0, a line of the 4:3 screen (0 for its middle):
@@ -5507,6 +5581,217 @@ namespace {
         out.push_back({0xDE000000u, (uint32_t)at});
     }
 
+    // A scene's patch (recomp_hud_scene_patches), as the game's patch lays it out, eight floats: the rows its picture has
+    // (0 for any picture), within two; the piece's left, top, width and height in the picture, in pixels of the 4:3
+    // screen, or of the picture's own where its hook says where it is (mp_hud_patches_picture); where the piece's upper
+    // left is drawn again; and how far across the next copy of it is from there (left where it is below 0), as many
+    // times as reach the window's side, 0 for once. Fractions of a pixel are drawn to the quarter: a row of a floor in
+    // perspective repeats at no whole number.
+    struct ScenePatch {
+        float rows, x, y, w, h, to_x, to_y, step;
+    };
+    // The lists of the game's patch they are drawn in, one a picture with any, in turn, so one RT64 hasn't drawn yet
+    // isn't written over; and the most copies of one patch, a strip 8 pixels wide out to a 32:9 window's side.
+    constexpr int32_t PATCH_LISTS = 8;
+    constexpr int32_t PATCH_MOST = 40;
+
+    // The scene's patches for the picture about to be drawn, its rectangles spanning rows rows of the 4:3 screen.
+    std::vector<ScenePatch> picture_patches(uint8_t* rdram, float rows) {
+        std::vector<ScenePatch> patches;
+        for (int32_t i = 0; i < scene_patch_count; i++) {
+            ScenePatch patch;
+            gpr at = scene_patches + (gpr)(i * (int32_t)sizeof(ScenePatch));
+            patch.rows = mem_f32(rdram, at);
+            patch.x = mem_f32(rdram, at + 4);
+            patch.y = mem_f32(rdram, at + 8);
+            patch.w = mem_f32(rdram, at + 12);
+            patch.h = mem_f32(rdram, at + 16);
+            patch.to_x = mem_f32(rdram, at + 20);
+            patch.to_y = mem_f32(rdram, at + 24);
+            patch.step = mem_f32(rdram, at + 28);
+            if ((patch.rows <= 0.0f) || (std::fabs(patch.rows - rows) <= 2.0f)) {
+                patches.push_back(patch);
+            }
+        }
+        return patches;
+    }
+
+    // Draws pieces in a picture's list of the scene's patches (list, 0 for none yet, used commands of it so far),
+    // called from out: not where they don't fit in what is left of it, which stderr says once a table, as the window's
+    // sides are then black in places.
+    void patch_pieces(uint8_t* rdram, std::vector<Command>& out, const std::vector<Command>& pieces, gpr& list,
+                      int32_t& used) {
+        if (pieces.empty()) {
+            return;
+        }
+        if (list == 0) {
+            scene_patch_list = (scene_patch_list + 1) % PATCH_LISTS;
+            list = scene_patch_lists + (gpr)(scene_patch_list * scene_patch_commands * 8);
+            used = 0;
+        }
+        if (used + (int32_t)pieces.size() + 1 > scene_patch_commands) {
+            static gpr said = 0;
+            if (said != scene_patches) {
+                said = scene_patches;
+                fprintf(stderr, "[hud] a scene's patches (the table at 0x%08X) need more than their %d commands a list\n",
+                        (uint32_t)scene_patches, scene_patch_commands);
+            }
+            return;
+        }
+        gpr at = list + (gpr)(used * 8);
+        for (size_t i = 0; i < pieces.size(); i++) {
+            MEM_W((int32_t)(i * 8), at) = (int32_t)pieces[i].w0;
+            MEM_W((int32_t)(i * 8 + 4), at) = (int32_t)pieces[i].w1;
+        }
+        MEM_W((int32_t)(pieces.size() * 8), at) = (int32_t)0xDF000000;
+        MEM_W((int32_t)(pieces.size() * 8 + 4), at) = 0;
+        used += (int32_t)pieces.size() + 1;
+        out.push_back({0xDE000000u, (uint32_t)at});
+    }
+
+    // A piece of a rectangle, length quarter pixels long from texel first on by step, kept to the texels the rectangle
+    // itself draws, from rect_first on over rect_texels (texels in 32nds, steps in 1024ths a pixel). A piece whose edge
+    // is a little past the rectangle's (draw_patches) would take in a texel its tile doesn't hold, a light line beside it.
+    void keep_texels(int32_t& first, int32_t& step, int32_t length, int32_t rect_first, float rect_texels) {
+        if ((step <= 0) || (length <= 0)) {
+            return;
+        }
+        float last = first + length * step / 128.0f, rect_last = rect_first + rect_texels;
+        if ((first >= rect_first) && (last <= rect_last + 1.0f)) {
+            return;
+        }
+        float from = std::max((float)first, (float)rect_first), to = std::min(last, rect_last);
+        if (to > from) {
+            first = (int32_t)std::lround(from);
+            step = std::max(1, (int32_t)((to - from) * 128.0f / length));
+        }
+    }
+
+    // The parts of patches (picture_patches) that are in the rectangle r, each drawn where its patch says, zoomed with
+    // the picture (by zoom about centre_y), out to half quarter pixels from the screen's middle, the window's side.
+    // Drawn right after r, whose texels are the only ones loaded then, in the picture's list (list, 0 for none yet, used
+    // commands of it so far), called from out: what the scene draws after the picture is drawn over them as over it.
+    // A part that lands on the picture itself on rows under r's would be drawn over by the rectangles of those rows:
+    // it is drawn only where late is set, by a second call once the whole picture is drawn and r's texels are loaded
+    // again, and the others only where it isn't. Whether any part was left for the other call.
+    bool draw_patches(uint8_t* rdram, std::vector<Command>& out, const std::vector<ScenePatch>& patches,
+                      const TextureRect& r, float zoom, int32_t centre_y, float half, gpr& list, int32_t& used,
+                      bool late = false) {
+        bool left_out = false;
+        const bool copy = (r.past != 0);
+        const int32_t step_s = copy ? STEP_ONE : r.dsdx;
+        const int32_t new_dsdx = (int32_t)std::lround(r.dsdx / zoom);
+        const int32_t new_dtdy = (int32_t)std::lround(r.dtdy / zoom);
+        const float middle = HALF * 4;
+        const float scale = patched_scale * 4.0f;
+        auto across = [&](float x) { return (int32_t)std::lround(middle + (x - middle) * zoom); };
+        auto down = [&](float y) { return (int32_t)std::lround(centre_y + (y - centre_y) * zoom); };
+        std::vector<Command> pieces;
+        for (const ScenePatch& patch : patches) {
+            // The patch's part in the rectangle, in quarter pixels of the 4:3 screen. Of a picture at a place of its own,
+            // whose rectangles' edges the game cut to the quarter pixel, an edge of the patch's as near one is kept as it
+            // is: two patches side by side from rows or columns cut differently have to meet, not stand a quarter apart.
+            float patch_x = patched_x * 4.0f + patch.x * scale, patch_y = patched_y * 4.0f + patch.y * scale;
+            const float near = (patched_rows > 0.0f) ? 2.0f : 0.0f;
+            auto edge = [&](float mine, float rect, bool least) {
+                return (std::fabs(mine - rect) < near) ? mine : (least ? std::min(mine, rect) : std::max(mine, rect));
+            };
+            float from_x = edge(patch_x, (float)r.ulx, false), to_x = edge(patch_x + patch.w * scale, (float)(r.lrx + r.past), true);
+            float from_y = edge(patch_y, (float)r.uly, false), to_y = edge(patch_y + patch.h * scale, (float)(r.lry + r.past), true);
+            if ((from_x >= to_x) || (from_y >= to_y)) {
+                continue;
+            }
+            float dy = (patch.to_y - patch.y) * scale;
+            int32_t top = down(from_y + dy), bottom = std::min(down(to_y + dy), SCREEN_H * 4);
+            if ((top >= bottom) || (bottom <= 0)) {
+                continue;
+            }
+            int32_t t = (int32_t)std::lround(r.t + (centre_y + (top - centre_y) / zoom - dy - r.uly) * r.dtdy / 128.0f);
+            bool under = (bottom > down(r.lry + r.past));
+            for (int32_t k = 0; k < PATCH_MOST; k++) {
+                float dx = (patch.to_x - patch.x + k * patch.step) * scale;
+                int32_t left = across(from_x + dx), right = across(to_x + dx);
+                if ((under && (right > across(0)) && (left < across(SCREEN_W * 4))) != late) {
+                    left_out = true;
+                    if (patch.step == 0.0f) {
+                        break;
+                    }
+                    continue;
+                }
+                // Past the window's side it goes toward, none after it is in the window; short of the other, one may be.
+                if (((patch.step <= 0.0f) && (right <= middle - half)) || ((patch.step >= 0.0f) && (left >= middle + half))) {
+                    break;
+                }
+                if ((right > middle - half) && (left < middle + half) && (left < right)) {
+                    float at = middle + (left - middle) / zoom - dx;
+                    int32_t s = (int32_t)std::lround(r.s + (at - r.ulx) * step_s / 128.0f);
+                    int32_t piece_s = s, piece_t = t, piece_dsdx = new_dsdx, piece_dtdy = new_dtdy;
+                    if ((near > 0.0f) && !copy) {
+                        keep_texels(piece_s, piece_dsdx, right - left, r.s, (r.lrx - r.ulx) * r.dsdx / 128.0f);
+                        keep_texels(piece_t, piece_dtdy, bottom - top, r.t, (r.lry - r.uly) * r.dtdy / 128.0f);
+                    }
+                    GfxCommand rect[3];
+                    gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right - r.past,
+                                        bottom - r.past, r.tile, piece_s, piece_t, piece_dsdx, piece_dtdy);
+                    add(pieces, rect, 3);
+                }
+                if (patch.step == 0.0f) {
+                    break;
+                }
+            }
+        }
+        patch_pieces(rdram, out, pieces, list, used);
+        return left_out;
+    }
+
+    // The scene's shade (recomp_hud_scene_shade) past the 4:3 screen's sides, zoomed with its picture (by zoom), out to
+    // half quarter pixels from the screen's middle: black columns a pixel of the 4:3 screen wide, each darker than the
+    // one in from it, by less and less so that no edge shows where it is darkest, then one out to the window's side.
+    // Each is a texture rectangle whose combiner takes the primitive colour alone, as a fill rectangle can't start left
+    // of the screen; the modes and the colour it sets are put back.
+    void draw_shade(uint8_t* rdram, std::vector<Command>& out, float zoom, float half, gpr& list, int32_t& used) {
+        const float middle = HALF * 4;
+        if ((scene_shade_dark <= 0.0f) || (half <= middle * zoom)) {
+            return;
+        }
+        std::vector<Command> pieces;
+        GfxCommand open[3];
+        gEXPushOtherMode(&open[0]);
+        gEXPushCombineMode(&open[1]);
+        gEXPushPrimColor(&open[2]);
+        pieces.push_back({0xE7000000u, 0});
+        add(pieces, open, 3);
+        // One cycle, no dither, blended by its own alpha over the picture (G_RM_XLU_SURF), and G_CC_PRIMITIVE.
+        pieces.push_back({0xEF000CF0u, 0x00504240u});
+        pieces.push_back({0xFCFFFFFFu, 0xFFFDF6FBu});
+        const int32_t columns = (int32_t)std::ceil(scene_shade_width);
+        for (int32_t i = 0; i < columns; i++) {
+            float from = (middle + i * 4) * zoom, to = (i + 1 < columns) ? (middle + (i + 1) * 4) * zoom : half + 4.0f;
+            if (from >= half) {
+                break;
+            }
+            float left = 1.0f - (float)(i + 1) / columns;
+            uint32_t alpha = (uint32_t)std::lround(255.0f * scene_shade_dark * (1.0f - left * left));
+            pieces.push_back({0xE7000000u, 0});
+            pieces.push_back({0xFA000000u, alpha});
+            int32_t near = (int32_t)std::lround(from), far = (int32_t)std::lround(to);
+            GfxCommand rect[3];
+            gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, HALF * 4 - far, 0, HALF * 4 - near,
+                                SCREEN_H * 4, 0, 0, 0, 0, 0);
+            add(pieces, rect, 3);
+            gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, HALF * 4 + near, 0, HALF * 4 + far,
+                                SCREEN_H * 4, 0, 0, 0, 0, 0);
+            add(pieces, rect, 3);
+        }
+        GfxCommand close[3];
+        gEXPopPrimColor(&close[0]);
+        gEXPopCombineMode(&close[1]);
+        gEXPopOtherMode(&close[2]);
+        pieces.push_back({0xE7000000u, 0});
+        add(pieces, close, 3);
+        patch_pieces(rdram, out, pieces, list, used);
+    }
+
     // The commands from start to *gfx with each texture rectangle zoomed about the screen's centre by zoom (a scene's
     // about the line recomp_hud_scene_centre names, which is its middle unless a game says another), a picture's
     // until the screen's width reaches the window's (see the header): its edges as far from the centre as zoom times as
@@ -5577,6 +5862,15 @@ namespace {
         if (cut) {
             cut_past_edges(commands, rects, is_rect, drawn);
         }
+        // A picture at a place and scale of its own (mp_hud_patches_picture): each rectangle the game cut at the
+        // screen's left edge, its texel there as far into the picture as it cut, from the picture's first texel again.
+        for (int i = 0; scene_picture && (patched_rows > 0.0f) && (i < count); i++) {
+            TextureRect& r = rects[i];
+            if (is_rect[i] && (r.ulx == 0) && (r.lrx > 0) && (r.s > 0) && (r.dsdx > 0) && (r.past == 0)) {
+                r.ulx = -(int32_t)std::lround(r.s * 128.0 / r.dsdx);
+                r.s = 0;
+            }
+        }
         // Whether a rectangle in r's rows starts left of the screen.
         auto starts_left = [&](const TextureRect& r) {
             for (int i = 0; i < count; i++) {
@@ -5586,6 +5880,36 @@ namespace {
             }
             return false;
         };
+        // The scene's patches of this picture, and the list they are drawn in (0 till the first), with its commands so
+        // far.
+        std::vector<ScenePatch> patches;
+        gpr patch_list = 0;
+        int32_t patch_used = 0;
+        // Whether the picture is as wide as the screen. A narrower one has patches only where its hook names it
+        // (mp_hud_patches_picture): Mario Party 3's Eatsa Pizza lays its pizza over the table as two pictures half the
+        // screen's width and all its height, which the table's patches would be cut from too.
+        bool whole = false;
+        // The rectangles with patches still to draw once the picture is (draw_patches), and where the commands that
+        // load each one's texels start: after the rectangle before it.
+        std::vector<std::array<int, 2>> late;
+        int load_from = 0;
+        // None in a window that isn't wider than 4:3: a patch that laps over the picture's edge, for the two to meet
+        // softly, would only change the picture there.
+        if (scene_picture && (scene_patch_count > 0) && (picture_aspect() > 4.0f / 3.0f + 0.001f)) {
+            int32_t first = INT32_MAX, last = INT32_MIN, from = INT32_MAX, to = INT32_MIN;
+            for (int i = 0; i < count; i++) {
+                if (is_rect[i]) {
+                    first = std::min(first, rects[i].uly);
+                    last = std::max(last, rects[i].lry + rects[i].past);
+                    from = std::min(from, rects[i].ulx);
+                    to = std::max(to, rects[i].lrx + rects[i].past);
+                }
+            }
+            whole = (from <= 0) && (to >= (SCREEN_W - 1) * 4);
+            if ((first < last) && (whole || (patched_rows > 0.0f))) {
+                patches = picture_patches(rdram, (patched_rows > 0.0f) ? patched_rows : (last - first) / 4.0f);
+            }
+        }
         // The tallest piece under a scissor of the game's, for piece_shift.
         int32_t tallest_top = 0, tallest_bottom = 0;
         for (int i = 0; i < count; i++) {
@@ -5667,6 +5991,13 @@ namespace {
                                 new_t, new_dsdx, new_dtdy);
             add(out, zoomed_rect, 3);
             zoomed_any = true;
+            if (!patches.empty()) {
+                if (draw_patches(rdram, out, patches, r, zoom, centre_y, SCREEN_H * 2.0f * picture_aspect(),
+                                 patch_list, patch_used)) {
+                    late.push_back({load_from, i - 2});
+                }
+                load_from = i + 1;
+            }
             if (pattern <= 0) {
                 continue;
             }
@@ -5763,8 +6094,24 @@ namespace {
                 floor_pieces(rdram, out, r, zoom, centre_y, half, floor_top, floor_list, floor_used);
             }
         }
+        for (const auto& [from, at] : late) {
+            for (int i = from; i < at; i++) {
+                if ((commands[i].w0 >> 24) != G_SETSCISSOR) {
+                    out.push_back(commands[i]);
+                }
+            }
+            draw_patches(rdram, out, patches, rects[at], zoom, centre_y, SCREEN_H * 2.0f * picture_aspect(), patch_list,
+                         patch_used, true);
+        }
+        if (!patches.empty() && whole) {
+            draw_shade(rdram, out, zoom, SCREEN_H * 2.0f * picture_aspect(), patch_list, patch_used);
+        }
         if (pieces && (tallest_bottom > tallest_top)) {
             piece_shift_now = piece_shift(tallest_top, tallest_bottom, zoom);
+        }
+        if (scene_picture) {
+            patched_rows = patched_x = patched_y = 0.0f;
+            patched_scale = 1.0f;
         }
         if (!zoomed_any) {
             return false;

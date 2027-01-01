@@ -45,7 +45,9 @@ class Mailbox {
 public:
     // Starts reading the mailbox of this secret (any bytes: the room code's 7) on `server`.
     Mailbox(const uint8_t* secret, size_t size, std::string server);
-    ~Mailbox();  // returns at once; reading stops at once on Windows, within a second elsewhere
+    // Returns at once; reading stops at once on Windows, within a second elsewhere, and a program that ends before that
+    // waits for it.
+    ~Mailbox();
     Mailbox(const Mailbox&) = delete;
     Mailbox& operator=(const Mailbox&) = delete;
 

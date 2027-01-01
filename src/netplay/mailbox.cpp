@@ -450,6 +450,24 @@ enum : int {
     kTimeoutMs = 155, kConnectTimeoutMs = 156, kInfoResponseCode = 0x200002,
 };
 
+// The program's end while a request runs. A closed mailbox's reader is still in its request for up to a second, and a
+// program that ended in that second (a room code refused, and the game closed) pulled libcurl's TLS library from under
+// it: OpenSSL frees itself as the program ends, and the reader, still using it, crashed the program there.
+std::atomic<int> curl_calls{0};  // the requests running now, on any thread
+std::atomic<bool> curl_leaving{false};
+
+// Ends every request, and waits for them: each asks curl_progress at least once a second. Not for longer than that
+// takes, as a request stuck in a name's lookup asks nothing.
+void curl_leave() {
+    curl_leaving = true;
+    for (int i = 0; i < 150 && curl_calls > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
+struct CurlRunning {
+    CurlRunning() { curl_calls++; }
+    ~CurlRunning() { curl_calls--; }
+};
+
 const Curl* curl() {
     static Curl c;
     static std::once_flag once;
@@ -472,7 +490,9 @@ const Curl* curl() {
         if (!global_init || !c.easy_init || !c.easy_setopt || !c.easy_perform || !c.easy_cleanup || !c.easy_getinfo ||
             !c.slist_append || !c.slist_free_all || !c.easy_strerror || global_init(3 /* CURL_GLOBAL_DEFAULT */) != 0) {
             c.easy_init = nullptr;
+            return;
         }
+        std::atexit(curl_leave);  // after libcurl's start, which sets OpenSSL's own end: the last set runs first
     });
     return c.easy_init ? &c : nullptr;
 }
@@ -494,6 +514,7 @@ size_t curl_write(char* p, size_t size, size_t count, void* user) {
 
 int curl_progress(void* user, int64_t, int64_t, int64_t, int64_t) {  // about once a second, data or not
     auto* call = static_cast<CurlCall*>(user);
+    if (curl_leaving) return 1;
     if (!call->cancel) return 0;
     std::lock_guard<std::mutex> lock(call->cancel->m);
     return call->cancel->stopped ? 1 : 0;
@@ -503,6 +524,11 @@ bool curl_run(const std::string& url, const std::string* body, long timeout_ms, 
     const Curl* c = curl();
     if (!c) {
         why = "room codes need libcurl (the libcurl4 package), which this system doesn't have";
+        return false;
+    }
+    CurlRunning running;  // counted before the look at curl_leaving: curl_leave sees it, or it sees curl_leave
+    if (curl_leaving) {
+        why = "the game is closing";
         return false;
     }
     void* h = c->easy_init();
