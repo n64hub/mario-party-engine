@@ -932,8 +932,9 @@ namespace {
     constexpr int TINTS = 4;
     // The most members a group of the sprite manager's table is taken to have, past which its address isn't a group's.
     constexpr uint16_t GROUP_MOST = 256;
-    // How many groups that slide in are kept (mp_hud_slide_group): a title's few.
-    constexpr int SLIDES = 4;
+    // How many groups that slide in are kept (mp_hud_slide_group): a title's few, or a screen's: Mario
+    // Party 3's choice of a course has five, its title, three names and a picture.
+    constexpr int SLIDES = 8;
     // Half the screen, from its left edge to its centre, where a rectangle aligned to the screen's centre is placed from.
     constexpr int32_t HALF = SCREEN_W / 2;
     // The furthest a message's sprite is moved right: a texture rectangle's x (10.2) stops at 1023, and a message's
@@ -5892,7 +5893,9 @@ namespace {
         // load each one's texels start: after the rectangle before it.
         std::vector<std::array<int, 2>> late;
         int load_from = 0;
-        if (scene_picture && (scene_patch_count > 0)) {
+        // None in a window that isn't wider than 4:3: a patch that laps over the picture's edge, for the two to meet
+        // softly, would only change the picture there.
+        if (scene_picture && (scene_patch_count > 0) && (picture_aspect() > 4.0f / 3.0f + 0.001f)) {
             int32_t first = INT32_MAX, last = INT32_MIN, from = INT32_MAX, to = INT32_MIN;
             for (int i = 0; i < count; i++) {
                 if (is_rect[i]) {
