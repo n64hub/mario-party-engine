@@ -5869,7 +5869,9 @@ namespace {
         // load each one's texels start: after the rectangle before it.
         std::vector<std::array<int, 2>> late;
         int load_from = 0;
-        if (scene_picture && (scene_patch_count > 0)) {
+        // None in a window that isn't wider than 4:3: a patch that laps over the picture's edge, for the two to meet
+        // softly, would only change the picture there.
+        if (scene_picture && (scene_patch_count > 0) && (picture_aspect() > 4.0f / 3.0f + 0.001f)) {
             int32_t first = INT32_MAX, last = INT32_MIN, from = INT32_MAX, to = INT32_MIN;
             for (int i = 0; i < count; i++) {
                 if (is_rect[i]) {
