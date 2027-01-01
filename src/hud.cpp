@@ -656,7 +656,10 @@
 // - mp_hud_patches_picture, from a game's hook before the end of a picture the scene draws at a place and scale of its
 //   own (a camera closing in on a painted stage), with the rows its patches name it by, where the picture's own pixel
 //   0, 0 is on the 4:3 screen and how many of the screen's pixels one of its own is: that picture's patches are then in
-//   its own pixels and move and grow with it. It holds for that picture only.
+//   its own pixels and move and grow with it. It holds for that picture only. Each of its rectangles the game cut at the
+//   screen's left edge is drawn from the picture's first texel past it: Mario Party 2's Grab Bag's arena, its camera
+//   closing in on the players, ended at 4:3's left edge with black beside it, its right side going on past 4:3's
+//   (n64hub/mario-party-trinity-recomp#1033). Rows that name no patch (1) do that alone.
 // - mp_hud_sprite_behind, from a game's hook before mp_hud_sprite_start, says whether the sprite about to be drawn is
 //   drawn behind the scene's 3D (Mario Party 2's sprites of attribute 0x4000, which SprExec chains into the list
 //   SprLayerHook draws before the models), or is a piece of the scene's picture drawn over it; it holds for that sprite
@@ -4165,6 +4168,8 @@ namespace {
 extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
     scene_widest = ctx->f12.fl;
     scene_patch_count = 0;
+    patched_rows = patched_x = patched_y = 0.0f;
+    patched_scale = 1.0f;
 }
 
 // recomp_hud_scene_pattern(width), a native the patches call, its int in a0, the pattern's width in pixels of the 4:3
@@ -5706,6 +5711,15 @@ namespace {
         }
         if (cut) {
             cut_past_edges(commands, rects, is_rect, drawn);
+        }
+        // A picture at a place and scale of its own (mp_hud_patches_picture): each rectangle the game cut at the
+        // screen's left edge, its texel there as far into the picture as it cut, from the picture's first texel again.
+        for (int i = 0; scene_picture && (patched_rows > 0.0f) && (i < count); i++) {
+            TextureRect& r = rects[i];
+            if (is_rect[i] && (r.ulx == 0) && (r.lrx > 0) && (r.s > 0) && (r.dsdx > 0) && (r.past == 0)) {
+                r.ulx = -(int32_t)std::lround(r.s * 128.0 / r.dsdx);
+                r.s = 0;
+            }
         }
         // Whether a rectangle in r's rows starts left of the screen.
         auto starts_left = [&](const TextureRect& r) {
