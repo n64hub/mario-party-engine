@@ -71,7 +71,10 @@
 //   rest in the middle, with the x it comes to rest at: in a wider window it is drawn further out, by as far as the
 //   window reaches past 4:3 where it is wholly past 4:3's edge and less the nearer it is to where it rests, so it comes
 //   in at the window's edge and slides evenly to its place. Drawn at the game's own x, the title of Mario Party's
-//   Peach's Birthday Cake, 284 wide, appeared 50 pixels inside a 16:9 window's left edge.
+//   Peach's Birthday Cake, 284 wide, appeared 50 pixels inside a 16:9 window's left edge. mp_hud_slide_group_at does it
+//   for a group of several sprites side by side, a name's letters, with the address of the one x the game moves them all
+//   by: each is drawn as much further out as the others, and groups at the same x stay together (Mario Party 3's names
+//   of Dizzy Dinghies' courses, each over its course's picture).
 // - mp_hud_side_span_start and mp_hud_side_span_end around a stretch of a function that draws a HUD box in its own code
 //   (texture and fill rectangles through the display list's pointer), with the side of the window it goes to: while the
 //   scene around it is zoomed out to the window's sides, the box is drawn at that side's edge, as far in from it as it
@@ -1076,10 +1079,12 @@ namespace {
     Split splits[SIDES];
     int32_t split_members = 0;
     int splits_next = 0;
-    // The groups that slide in from past the screen's edge (mp_hud_slide_group), 0 for none, with the x they rest at.
+    // The groups that slide in from past the screen's edge (mp_hud_slide_group), 0 for none, with the x they rest at, and
+    // the address of the x the whole group is at (mp_hud_slide_group_at), 0 where each sprite goes by its own.
     struct Slide {
         gpr group;
         float rest;
+        gpr place;
     };
     Slide slides[SLIDES];
     int32_t slide_members = 0;
@@ -1867,9 +1872,11 @@ namespace {
             if ((known.group == 0) || !has_member(rdram, known.group, slide_members, sprite)) {
                 continue;
             }
-            // How far it has to go, as a share of the way from wholly past the edge it comes from.
-            const float left = x - known.rest;
-            const float way = ((left < 0.0f) ? known.rest : (SCREEN_W - known.rest)) + width / 2.0f;
+            // How far it has to go, as a share of the way from wholly past the edge it comes from. A whole group's by the
+            // group's x, and from the edge itself: by each sprite's own, a name's letters were drawn apart.
+            const bool whole = (known.place != 0);
+            const float left = (whole ? mem_f32(rdram, known.place) : x) - known.rest;
+            const float way = ((left < 0.0f) ? known.rest : (SCREEN_W - known.rest)) + (whole ? 0.0f : width / 2.0f);
             return (way > 0.0f) ? (int32_t)std::lround(left / way * (float)reach_past_4x3() * 4.0f) : 0;
         }
         return 0;
@@ -2115,10 +2122,18 @@ extern "C" void mp_hud_split_member(uint8_t* rdram, gpr group, int32_t members, 
     slot->middle = (float)middle;
 }
 
+extern "C" void mp_hud_slide_group_at(uint8_t* rdram, gpr group, int32_t members, int32_t rest, gpr place);
+
 // mp_hud_slide_group(group, members, rest): the group at group, its members' addresses at members bytes into it, slides
 // in from past the screen's left or right edge to rest with its middle at x rest: see the header. Until the group is
 // killed; called again for a group, it takes the new rest.
 extern "C" void mp_hud_slide_group(uint8_t* rdram, gpr group, int32_t members, int32_t rest) {
+    mp_hud_slide_group_at(rdram, group, members, rest, 0);
+}
+
+// mp_hud_slide_group_at(group, members, rest, place): the same for a group whose sprites the game moves all at once, by
+// the float at place, which rests at rest: each is drawn as far out as the others.
+extern "C" void mp_hud_slide_group_at(uint8_t* rdram, gpr group, int32_t members, int32_t rest, gpr place) {
     slide_members = members;
     if (group == 0) {
         return;
@@ -2140,6 +2155,7 @@ extern "C" void mp_hud_slide_group(uint8_t* rdram, gpr group, int32_t members, i
     }
     slot->group = group;
     slot->rest = (float)rest;
+    slot->place = place;
 }
 
 // mp_hud_bar(ids, count, basic, groups, members, top, bottom): count of the game's basic sprites, their indexes at ids
@@ -4682,7 +4698,10 @@ extern "C" void mp_hud_sprite_start(uint8_t* rdram, gpr gfx, gpr sprite) {
             } else if (width <= 0.0f) {
                 reach_start(rdram, gfx);
             } else if (at) {
-                if (reaches_past_4x3(sprite_x, width)) {
+                // A sliding group's (mp_hud_slide_group) too, drawn out from its x, as reach_resolve has it for a game
+                // that gives the x later.
+                sprite_out = slide_out(rdram, sprite, sprite_x, width);
+                if (reaches_past_4x3(sprite_x, width) || (sprite_out != 0)) {
                     reach_start(rdram, gfx);
                 }
             } else {
