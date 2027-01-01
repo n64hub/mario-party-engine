@@ -667,8 +667,8 @@
 // - recomp_hud_scene_soft_patches, from a game's patch after recomp_hud_scene_zoom (which clears them) and
 //   recomp_hud_scene_patches (whose lists it uses), for a painting whose own pieces can't meet without a line between
 //   them: a second table of pieces of one of the scene's pictures (SoftPatch), painted over one another in its order,
-//   each fading in over a few pixels at its edges, or an ellipse. The two sides are composed from them as above
-//   (paint_soft). In Mario Party 2's Balloon Burst the hills beside the picture stepped in colour from block to block,
+//   each fading in over a few pixels at its edges, or an ellipse. The two sides are composed from them as above, in
+//   16-bit colour (paint_soft). In Mario Party 2's Balloon Burst the hills beside the picture stepped in colour from block to block,
 //   in upright lines, and Hot Bob-omb's crowd was cut off along the edges of square blocks, with bare floor in places;
 //   now the hills pass into each other, and the crowd is whole Bob-ombs of the picture's own, one before the other
 //   (n64hub/mario-party-trinity-recomp#1122).
@@ -5813,12 +5813,13 @@ namespace {
     // as CI8, drawn by the picture's own palette), kept while its texels they are made from stay as they were.
     struct Sides {
         float rows = 0.0f;
-        // How many bytes a texel is.
-        int32_t bytes = 0;
+        // How many bytes a texel of the picture is, and one of its sides: those painted from soft patches, whose mixed
+        // colours a picture of colour indices has none for, are RGBA16.
+        int32_t bytes = 0, side_bytes = 0;
         // The picture's texels, whether each has been read, and whether the sides are made from it.
         std::vector<uint16_t> texels;
         std::vector<uint8_t> read, used;
-        // The 256 colours (RGBA16) its indices are of, for soft patches (paint_soft), which mix them.
+        // The 256 colours (RGBA16) its indices are of, for soft patches (paint_soft).
         std::vector<uint16_t> palette;
         // Each of the picture's rectangles' first row and the one past its last.
         std::vector<std::array<int32_t, 2>> strips;
@@ -6007,17 +6008,20 @@ namespace {
         return palette;
     }
 
-    // Paints soft patches on a picture with its sides (wide, SIDES_WIDE by SCREEN_H texels, and drawn, where there are
-    // any), each over those before it: as much of it as it has faded in by there, from nothing at its edge to all of it
-    // soft pixels in, and all of it where there is nothing yet under it. An edge of the picture's top or bottom doesn't
-    // fade. Where two mix, the mixed colour, or for a picture of colour indices the nearest of its palette's.
+    // Paints soft patches on a picture with its sides (wide, SIDES_WIDE by SCREEN_H texels, made RGBA16, and drawn, where
+    // there are any), each over those before it: as much of it as it has faded in by there, from nothing at its edge to
+    // all of it soft pixels in, and all of it where there is nothing yet under it. An edge of the picture's top or bottom
+    // doesn't fade.
     void paint_soft(Sides& sides, const std::vector<SoftPatch>& patches, std::vector<uint16_t>& wide,
                     std::vector<uint8_t>& drawn) {
         using Color = std::array<float, 3>;
-        const bool indices = (sides.bytes == 1);
-        auto color = [&](uint16_t texel) {
-            uint16_t c = indices ? sides.palette[texel & 0xFF] : texel;
-            return Color{(float)(c >> 11), (float)((c >> 6) & 31), (float)((c >> 1) & 31)};
+        if (sides.bytes == 1) {
+            for (uint16_t& texel : wide) {
+                texel = sides.palette[texel & 0xFF];
+            }
+        }
+        auto color = [](uint16_t texel) {
+            return Color{(float)(texel >> 11), (float)((texel >> 6) & 31), (float)((texel >> 1) & 31)};
         };
         std::vector<Color> mixed(wide.size());
         std::vector<uint8_t> mixes(wide.size(), 0);
@@ -6046,6 +6050,8 @@ namespace {
                     float part = (soft > 0.0f) ? std::min(in / soft, 1.0f) : 1.0f;
                     part = part * part * (3.0f - 2.0f * part);
                     sides.used[from] = 1;
+                    const uint16_t own_texel = sides.texels[from];
+                    const uint16_t texel = (sides.bytes == 1) ? sides.palette[own_texel & 0xFF] : own_texel;
                     for (int32_t k = 0; sides.read[from] && (k < PATCH_MOST); k++) {
                         const int32_t to_x = patch.to_x + k * patch.step + x + SIDES_PAST;
                         if ((to_x >= 0) && (to_x < SIDES_WIDE)) {
@@ -6054,10 +6060,10 @@ namespace {
                             const bool under = drawn[to] || ((own >= 0) && (own < SCREEN_W) &&
                                                              sides.read[to_y * SCREEN_W + own]);
                             if (!under || (part >= 1.0f)) {
-                                wide[to] = sides.texels[from];
+                                wide[to] = texel;
                                 mixes[to] = 0;
                             } else {
-                                Color below = mixes[to] ? mixed[to] : color(wide[to]), above = color(sides.texels[from]);
+                                Color below = mixes[to] ? mixed[to] : color(wide[to]), above = color(texel);
                                 for (int32_t c = 0; c < 3; c++) {
                                     mixed[to][c] = below[c] + (above[c] - below[c]) * part;
                                 }
@@ -6072,29 +6078,17 @@ namespace {
                 }
             }
         }
-        // The palette's nearest to each colour of RGBA16's, found once.
-        std::vector<int32_t> nearest(indices ? 0x8000 : 0, -1);
+        // The mixed ones to RGBA16's 32 steps, every other pixel a little up and the rest down, as the games' paintings are
+        // dithered, so no lines show where a step is.
         for (size_t i = 0; i < wide.size(); i++) {
-            if (!mixes[i]) {
-                continue;
-            }
-            const int32_t r = (int32_t)std::lround(mixed[i][0]), g = (int32_t)std::lround(mixed[i][1]),
-                          b = (int32_t)std::lround(mixed[i][2]);
-            if (!indices) {
-                wide[i] = (uint16_t)((r << 11) | (g << 6) | (b << 1) | 1);
-                continue;
-            }
-            int32_t& found = nearest[(r << 10) | (g << 5) | b];
-            float least = 0.0f;
-            for (int32_t k = 0; (found < 0 || least > 0.0f) && (k < 256); k++) {
-                Color c = color((uint16_t)k);
-                float far = (c[0] - r) * (c[0] - r) + (c[1] - g) * (c[1] - g) + (c[2] - b) * (c[2] - b);
-                if (((sides.palette[k] & 1) != 0) && ((found < 0) || (far < least))) {
-                    found = k;
-                    least = far;
+            if (mixes[i]) {
+                const float dither = (((i / SIDES_WIDE + i % SIDES_WIDE) & 1) != 0) ? 0.25f : -0.25f;
+                uint16_t texel = 1;
+                for (int32_t c = 0; c < 3; c++) {
+                    texel |= (uint16_t)(std::clamp((int32_t)std::lround(mixed[i][c] + dither), 0, 31) << (11 - 5 * c));
                 }
+                wide[i] = texel;
             }
-            wide[i] = (uint16_t)std::max(found, 0);
         }
         // Rows the game hasn't drawn of the picture (the last of Balloon Burst's, and those under the screen's bottom
         // while it is grown), and what pieces of them would be: as the row over them, in the columns with any piece.
@@ -6122,8 +6116,7 @@ namespace {
     // or a place no patch covers short of the window's sides, half pixels of the 4:3 screen from its middle. Of two
     // patches over one another the last shows, or, of a picture drawn at one depth (at_one_depth; as last seen where it
     // can't tell), the first, and one of draw_patches' late ones over any before them.
-    // Made from soft (picture_soft_patches) in their place where there are any (paint_soft), and then as far out as they
-    // go.
+    // Made from soft (picture_soft_patches) in their place where there are any (paint_soft), as far out as they go.
     const Sides* compose_sides(uint8_t* rdram, const std::vector<ScenePatch>& patches, float rows,
                                const std::vector<Command>& commands, const std::vector<TextureRect>& rects,
                                const std::vector<bool>& is_rect, float half, std::optional<bool> one_depth,
@@ -6248,7 +6241,9 @@ namespace {
             for (int32_t y = 0; y < SCREEN_H; y++) {
                 std::copy_n(&sides.texels[y * SCREEN_W], SCREEN_W, &wide[y * SIDES_WIDE + SIDES_PAST]);
             }
+            sides.side_bytes = sides.bytes;
             if (!soft.empty()) {
+                sides.side_bytes = 2;
                 paint_soft(sides, soft, wide, drawn);
             }
             for (bool late : {false, true}) {
@@ -6345,12 +6340,12 @@ namespace {
                 }
                 // Its width a whole number of TMEM's words (8 bytes), a column over on its right, which for the left
                 // side is the picture's next one, and its last row once more.
-                int32_t words = 8 / sides.bytes;
+                int32_t words = 8 / sides.side_bytes;
                 side.x = left - SIDES_PAST;
                 side.y = top;
                 side.width = ((right - left + 1) + words - 1) / words * words;
                 side.height = bottom - top;
-                side.data.assign(side.width * sides.bytes * (side.height + 1), 0);
+                side.data.assign(side.width * sides.side_bytes * (side.height + 1), 0);
                 for (int32_t y = 0; y <= side.height; y++) {
                     for (int32_t x = 0; x < side.width; x++) {
                         int32_t from_x = std::min(left + x, SIDES_WIDE - 1), from_y = std::min(top + y, bottom - 1);
@@ -6359,8 +6354,8 @@ namespace {
                             sides.used[from_y * SCREEN_W + from_x - SIDES_PAST] = 1;
                         }
                         // As the game's memory holds them, a big-endian word's bytes turned about.
-                        int32_t at = (y * side.width + x) * sides.bytes;
-                        if (sides.bytes == 2) {
+                        int32_t at = (y * side.width + x) * sides.side_bytes;
+                        if (sides.side_bytes == 2) {
                             side.data[at ^ 3] = (uint8_t)(value >> 8);
                             side.data[(at + 1) ^ 3] = (uint8_t)value;
                         } else {
@@ -6425,7 +6420,7 @@ namespace {
         const int32_t step = std::max(1, (int32_t)std::lround(STEP_ONE / scale));
         auto across = [&](float x) { return (int32_t)std::lround(middle + ((patched_x + x * patched_scale) * 4.0f - middle) * zoom); };
         auto down = [&](float y) { return (int32_t)std::lround(centre_y + ((patched_y + y * patched_scale) * 4.0f - centre_y) * zoom); };
-        // TMEM whole, or the half of it below the palette.
+        // TMEM whole, or the half of it below the picture's palette, which what the game draws next may be of too.
         const int32_t room = (sides.bytes == 2) ? 4096 : 2048;
         std::vector<Command> pieces;
         if (over) {
@@ -6433,17 +6428,18 @@ namespace {
             gEXPushOtherMode(&open[0]);
             pieces.push_back({0xE7000000u, 0});
             add(pieces, open, 1);
-            // The render mode's Z_CMP off.
+            // The render mode's Z_CMP off, and no palette.
             pieces.push_back({0xE2001B00u, 0});
+            pieces.push_back({0xE3001001u, 0});
         }
         for (const Sides::Side& side : sides.side) {
             if (side.height == 0) {
                 continue;
             }
-            const int32_t row = side.width * sides.bytes, most = std::max(room / row - 1, 1);
+            const int32_t row = side.width * sides.side_bytes, most = std::max(room / row - 1, 1);
             // All but the column over.
             const int32_t left = across((float)side.x), right = across((float)(side.x + side.width - 1));
-            const uint32_t format = (sides.bytes == 2) ? 0x100000u : 0x480000u;
+            const uint32_t format = (sides.side_bytes == 2) ? 0x100000u : 0x480000u;
             const uint32_t settings = 0xF5000000u | format | ((uint32_t)(row / 8) << 9);
             for (int32_t y = 0; y < side.height; y += most) {
                 int32_t rows = std::min(most, side.height - y);
