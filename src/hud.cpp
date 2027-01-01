@@ -5648,6 +5648,24 @@ namespace {
         out.push_back({0xDE000000u, (uint32_t)at});
     }
 
+    // A piece of a rectangle, length quarter pixels long from texel first on by step, kept to the texels the rectangle
+    // itself draws, from rect_first on over rect_texels (texels in 32nds, steps in 1024ths a pixel). A piece whose edge
+    // is a little past the rectangle's (draw_patches) would take in a texel its tile doesn't hold, a light line beside it.
+    void keep_texels(int32_t& first, int32_t& step, int32_t length, int32_t rect_first, float rect_texels) {
+        if ((step <= 0) || (length <= 0)) {
+            return;
+        }
+        float last = first + length * step / 128.0f, rect_last = rect_first + rect_texels;
+        if ((first >= rect_first) && (last <= rect_last + 1.0f)) {
+            return;
+        }
+        float from = std::max((float)first, (float)rect_first), to = std::min(last, rect_last);
+        if (to > from) {
+            first = (int32_t)std::lround(from);
+            step = std::max(1, (int32_t)((to - from) * 128.0f / length));
+        }
+    }
+
     // The parts of patches (picture_patches) that are in the rectangle r, each drawn where its patch says, zoomed with
     // the picture (by zoom about centre_y), out to half quarter pixels from the screen's middle, the window's side.
     // Drawn right after r, whose texels are the only ones loaded then, in the picture's list (list, 0 for none yet, used
@@ -5706,9 +5724,14 @@ namespace {
                 if ((right > middle - half) && (left < middle + half) && (left < right)) {
                     float at = middle + (left - middle) / zoom - dx;
                     int32_t s = (int32_t)std::lround(r.s + (at - r.ulx) * step_s / 128.0f);
+                    int32_t piece_s = s, piece_t = t, piece_dsdx = new_dsdx, piece_dtdy = new_dtdy;
+                    if ((near > 0.0f) && !copy) {
+                        keep_texels(piece_s, piece_dsdx, right - left, r.s, (r.lrx - r.ulx) * r.dsdx / 128.0f);
+                        keep_texels(piece_t, piece_dtdy, bottom - top, r.t, (r.lry - r.uly) * r.dtdy / 128.0f);
+                    }
                     GfxCommand rect[3];
                     gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right - r.past,
-                                        bottom - r.past, r.tile, s, t, new_dsdx, new_dtdy);
+                                        bottom - r.past, r.tile, piece_s, piece_t, piece_dsdx, piece_dtdy);
                     add(pieces, rect, 3);
                 }
                 if (patch.step == 0.0f) {
