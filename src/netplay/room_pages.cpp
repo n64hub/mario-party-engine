@@ -141,7 +141,10 @@ void RoomPages::home(const std::string& reason) {
     lobby.reset();
     forward.reset();
     code.clear();
-    reached.clear();
+    own_address.clear();
+    where.clear();
+    router.clear();
+    address_shown = false;
     view = LobbyView{};
     why = reason;
     go(At::Home);
@@ -177,9 +180,12 @@ RoomPages::State RoomPages::update() {
             lobby = std::move(room.lobby);
             forward = std::move(room.forward);
             code = room.code;
-            reached = room.address;
+            own_address = room.address;
+            where = room.where;
+            router = room.router;
             tried.clear();
-            if (hosting && with.copied && !code.empty()) with.copied(code);
+            const std::string& to_send = code.empty() ? own_address : code;
+            if (hosting && with.copied && !to_send.empty()) with.copied(to_send);
             pings_at = 0;
             go(At::Room);
         }
@@ -279,8 +285,11 @@ void RoomPages::build_home(RoomPage& p) const {
     p.choices.push_back({.id = HOST, .text = "Host with Room Code",
                          .help = "You get a code to send your friends. Nothing to set up."});
     if (by_address) {
-        p.choices.push_back({.id = ADDRESS, .text = "Host's Address", .value = address,
-                             .help = "The address and port the host's room shows.", .field = true});
+        // the last host's address is theirs, not for whoever sees this screen
+        p.choices.push_back({.id = ADDRESS, .text = "Host's Address", .value = address.empty() ? "" : "Saved",
+                             .help = address.empty() ? "The address and port the host sends you."
+                                                     : "The last one is kept, out of sight. Choosing this shows it.",
+                             .field = true});
         p.choices.push_back({.id = JOIN_ADDRESS, .text = "Join by Address",
                              .help = "Joins the room at that address."});
     }
@@ -303,7 +312,7 @@ void RoomPages::build_entry(RoomPage& p) const {
             break;
         case At::EnterAddress:
             p.title = "The Host's Address";
-            line = "The address and port the host's room shows, like 203.0.113.5:7100.";
+            line = "The address and port the host sends you, like 203.0.113.5:7100.";
             p.columns = 13;
             p.done = "Join";
             break;
@@ -343,7 +352,13 @@ void RoomPages::build_room(RoomPage& p) const {
     p.code = code;
     for (auto& pl : view.players) p.players.push_back(player_line(pl));
     for (auto& who : view.ports) p.ports.push_back(page_port(view, who));
-    if (view.host && !reached.empty()) p.lines.push_back(reached);
+    if (address_shown) {
+        p.lines.push_back(where);
+    } else if (!own_address.empty()) {
+        p.lines.push_back(with.copied ? "Your address is copied: paste it to your friends. It stays hidden here."
+                                      : "Your address is hidden. Show Address has it, to send to your friends.");
+    }
+    if (!router.empty()) p.lines.push_back(router);
     for (auto& pr : view.via_host) {
         const LobbyPlayer *a = player_at(view, pr.first), *b = player_at(view, pr.second);
         if (a && b) p.lines.push_back(a->name + " and " + b->name + " play through the host: more input delay.");
@@ -352,8 +367,9 @@ void RoomPages::build_room(RoomPage& p) const {
         if (!view.can_start && !view.not_yet.empty()) p.lines.push_back(view.not_yet);
         if (view.can_start) p.lines.push_back("Everyone is ready.");
         p.choices = {{.id = START, .text = "Start", .can = view.can_start, .role = PageRole::Go},
-                     {SETTINGS, "Settings"},
-                     {.id = LEAVE, .text = "Close Room", .role = PageRole::Back}};
+                     {SETTINGS, "Settings"}};
+        if (!own_address.empty()) p.choices.push_back({SHOW_ADDRESS, address_shown ? "Hide Address" : "Show Address"});
+        p.choices.push_back({.id = LEAVE, .text = "Close Room", .role = PageRole::Back});
         p.at = START;
         return;
     }
@@ -451,6 +467,7 @@ void RoomPages::choose(int id) {
             else join_code(std::string(tried));
             return;
         case SETTINGS: go(At::Settings); return;
+        case SHOW_ADDRESS: address_shown = !address_shown; return;
         case REMOVE: go(At::Remove); return;
         case READY:
             if (lobby) lobby->set_ready(!ready());

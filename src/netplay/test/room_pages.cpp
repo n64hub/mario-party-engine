@@ -88,7 +88,9 @@ struct Copy {
         s.by_address.host = [](uint16_t port, LobbyOptions o) {
             OpenedRoom r;
             r.lobby = Lobby::host(port, std::move(o), r.why);
-            r.address = "Players join at 127.0.0.1:" + std::to_string(port) + ".";
+            r.address = "127.0.0.1:" + std::to_string(port);
+            r.where = "Players join at " + r.address + ".";
+            r.router = "Your router must send UDP port " + std::to_string(port) + " to this PC.";
             return r;
         };
         s.by_address.join = [](const std::string& to, LobbyOptions o) { return join_address(to, std::move(o)); };
@@ -406,8 +408,14 @@ void test_address() {
     CHECK(host.port == number && host.choice("UDP Port: " + number), "\"%s\" kept", host.port.c_str());
     CHECK(host.pages.page().at == RoomPages::PORT_NUMBER, "the cursor isn't on the port again");
     host.press("Host Room");
-    if (!play(host, nullptr, [&] { return host.says("Players join at 127.0.0.1:" + number); })) return;
+    if (!play(host, nullptr, [&] { return host.says("Your address is copied"); })) return;
     CHECK(host.pages.page().code.empty(), "a code");
+    CHECK(host.clipboard == "127.0.0.1:" + number, "\"%s\" copied", host.clipboard.c_str());
+    CHECK(!host.says("127.0.0.1") && host.says("Your router must send"), "the address shown unasked");
+    host.press("Show Address");
+    CHECK(host.says("Players join at 127.0.0.1:" + number), "the address not shown when asked for");
+    host.press("Hide Address");
+    CHECK(!host.says("127.0.0.1") && host.choice("Show Address"), "the address still there");
 
     guest.pages.open();
     guest.press("Join by Address");
@@ -423,7 +431,7 @@ void test_address() {
     guest.pages.back();
     guest.pages.update();
     guest.press("Leave Room");
-    CHECK(guest.choice("Host's Address: 127.0.0.1:" + number), "the address isn't on the first page");
+    CHECK(guest.choice("Host's Address: Saved"), "the first page shows the host's address, or has none");
     guest.press("Join by Address");
     CHECK(!guest.pages.page().typing, "asked for the address it has");
     play(host, &guest, [&] { return host.says("Bob: not ready") && guest.choice("Ready"); });

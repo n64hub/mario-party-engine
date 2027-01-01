@@ -728,9 +728,9 @@ struct Lobby::State {
                 int64_t since = heard ? heard : started_ms;
                 if (now - since > int64_t(opt.give_up_ms)) {
                     close(heard ? "The host stopped answering."
-                                : "No answer from " + to_string(host_addr) +
-                                      ". Check the address, and that the host's port is open (forwarded on the "
-                                      "router, or opened by UPnP), and that you both have the game's same version.");
+                                : "No answer from the host. Check the address, and that the host's port is open "
+                                  "(forwarded on the router, or opened by UPnP), and that you both have the game's "
+                                  "same version.");
                     break;
                 }
                 if (now - last_tick >= TICK_MS) {

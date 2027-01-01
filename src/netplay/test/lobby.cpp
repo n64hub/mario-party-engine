@@ -279,7 +279,7 @@ void test_leave() {
     o.give_up_ms = 500;
     auto c = Lobby::join(local(1), o, why);
     CHECK(wait_for([&] { return c->view().stage == LobbyStage::Closed; }), "no host: closed");
-    CHECK(c->view().why.find("No answer from 127.0.0.1:1") == 0, "why: %s", c->view().why.c_str());
+    CHECK(c->view().why.find("No answer from the host.") == 0, "why: %s", c->view().why.c_str());
 }
 
 void test_full() {
