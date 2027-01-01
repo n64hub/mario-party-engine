@@ -707,7 +707,8 @@ button hints at the bottom have no bar behind them. It replaces the handover's o
   doesn't get through, or a room code). Choosing a field opens its letters; typing or pasting on it does too. Host and
   Join act at once on a filled field, and open it, saying why, when it won't do. A hosted room's code, or its address,
   is put on the clipboard, and Join starts with a code found there. The name, port and last address are kept in
-  `online.txt` in the game's config folder; the first page says only that an address is saved. Letters are typed on the keyboard or picked on the screen with a controller.
+  `online.txt` in the game's config folder; the first page says only that an address is saved. Letters are typed on the keyboard or
+  picked on the screen with a controller.
 - **The room** (`src/netplay/lobby.h`). The host sees each player with their ping, ready or not, and whether their game
   is the same (the game check before the match: program, ROM, mods in order), with each difference spelled
   out; it can remove a player, pick who plays which controller port, the least input delay (Auto, the least that
