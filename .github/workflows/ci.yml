@@ -43,14 +43,14 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: |
           cmake -S src/netplay -B build/netplay -DCMAKE_BUILD_TYPE=Release
           cmake --build build/netplay --config Release
       - name: Loopback test
         run: ctest --test-dir build/netplay -C Release --output-on-failure
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Network emulator test
@@ -65,7 +65,7 @@ jobs:
         run: python -I tools/netplay/test_room_code.py --emu build/netplay
       - name: Keep a failed run's logs and dumps
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: emu-runs-${{ matrix.os }}
           path: build/emu-runs
@@ -73,15 +73,15 @@ jobs:
   netplay-web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: actions/checkout@v7
+      - uses: emscripten-core/setup-emsdk@v16
         with:
           version: '6.0.12'  # the browser runtime's (N64Recomp-browser)
       - name: Build
         run: |
           emcmake cmake -S src/netplay -B build/netplay-web -DCMAKE_BUILD_TYPE=Release
           cmake --build build/netplay-web -j 4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Room codes and WebRTC between pages
