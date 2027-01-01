@@ -603,6 +603,13 @@ static s32 split_centre_x(s32 x, f32 times) {
     return from;
 }
 
+// The whole number at x or below it.
+static s32 whole_below(f32 x) {
+    s32 whole = (s32)x;
+
+    return ((f32)whole > x) ? (whole - 1) : whole;
+}
+
 // An inner edge of a split screen's piece, in a pass it is taken as fitted to 4:3, as gEXSetScissor takes it (origin and
 // x), placed where it lands as far across the window as the edge is across the screen, times how much wider than 4:3 the
 // pieces are drawn, whether RT64 fits the pass or not; FALSE where the HUD placement is not known, or draws every origin
@@ -614,27 +621,33 @@ static s32 split_centre_x(s32 x, f32 times) {
 // centre, ran up to 311 pixels past the black line beside it while it was 211 to 291 of the screen's 320 across, drawn
 // stretched to the window's in a pass RT64 did not fit. An x from an origin is drawn at x itself in a pass RT64 fits,
 // the origin as far across the window as RT64 places it under the HUD placement (as computeOrigin does, a whole pixel
-// of the screen), and stretched to the window's with the origin in one it does not: an origin as far toward the side as
-// the edge, over the HUD's share, keeps the edge where it is wanted with an x of a pixel or two either way, and kept as
-// far across the screen as the piece is, its pass is fitted as its shape is. Past the HUD's side the origin stops at the
-// window's side and the x is the fitted pass's.
+// of the screen), and stretched to the window's with the origin in one it does not: an origin RT64 places on the edge's
+// own pixel lands there in either with no x left over, and kept as far across the screen as the piece is, its pass is
+// fitted as its shape is. Past the HUD's side the origin stops at the window's side and the x is the fitted pass's.
+// RT64 then snaps the edge to the next of the console's pixels away from the centre (convertFixedRect), less than one
+// out, so an x that is not whole is cut toward the centre: an origin merely near the edge with the x rounded to the
+// nearest was up to half a pixel out already, and the snap put it a whole one or two from where it is wanted. As Aces
+// High's winner's quarter grew, two game frames in 15 had the next quarter's edge past the black line that covers it, a
+// strip of the clear colour a pixel wide at 1760x990 beside the line (n64hub/mario-party-trinity-recomp#1104).
 static s32 split_inner_edge(s32 x, f32 times, u16* origin, s32* from) {
     f32 share = split_hud_share;
     f32 widening = mp_aspect_ratio() / WIDEST_4X3;
-    f32 kept, placed, stored, across;
-    s32 at;
+    f32 kept, placed, stored;
+    s32 pixel, at;
 
     if (!(share > 0.0f) || !(widening > 1.0f)) {
         return FALSE;
     }
     kept = SCREEN_W / 2 + (right_edge(x) - SCREEN_W / 2) * times / widening;
-    across = 0.5f + (kept - SCREEN_W / 2) / (SCREEN_W * share);
-    at = (s32)(across * G_EX_ORIGIN_RIGHT + 0.5f);
-    at = (at < G_EX_ORIGIN_LEFT) ? G_EX_ORIGIN_LEFT : (at > G_EX_ORIGIN_RIGHT) ? G_EX_ORIGIN_RIGHT : at;
-    placed = (f32)((s32)(((SCREEN_W * at) / G_EX_ORIGIN_RIGHT) * share + (SCREEN_W / 2) * (1.0f - share) + 0.5f));
-    stored = kept * widening - placed * (widening - 1.0f) - (f32)((SCREEN_W * 4 * at) / G_EX_ORIGIN_RIGHT) / 4.0f;
+    // The pixel of the screen's whose origin RT64 places on the edge's, and the origin it takes as that pixel.
+    pixel = (s32)(SCREEN_W / 2 + ((s32)(kept + 0.5f) - SCREEN_W / 2) / share + 0.5f);
+    pixel = (pixel < 0) ? 0 : (pixel > SCREEN_W) ? SCREEN_W : pixel;
+    at = (pixel * G_EX_ORIGIN_RIGHT + SCREEN_W - 1) / SCREEN_W;
+    placed = (f32)((s32)(pixel * share + (SCREEN_W / 2) * (1.0f - share) + 0.5f));
+    // The origin's own x is counted in quarters of a pixel, and the edge's taken up to a whole one.
+    stored = kept * widening - placed * (widening - 1.0f) - (f32)(((SCREEN_W * 4 * at) / G_EX_ORIGIN_RIGHT + 3) / 4);
     *origin = (u16)at;
-    *from = (s32)(stored + ((stored < 0.0f) ? -0.5f : 0.5f));
+    *from = whole_below(stored + ((at > G_EX_ORIGIN_CENTER) ? 0.01f : 0.99f));
     return TRUE;
 }
 
