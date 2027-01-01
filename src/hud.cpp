@@ -660,6 +660,10 @@
 //   has tree trunks that end at 4:3's left and right edges, and leaves of its own trees are drawn over where they end
 //   (n64hub/mario-party-trinity-recomp#1037). Where that is on rows of the picture drawn after the piece's own, the
 //   piece is drawn once the whole picture is, its texture loaded again (draw_patches).
+//   Of a picture with SIDES_LEAST patches or more the two sides are composed from them once, in the last list's memory,
+//   and drawn as two pictures in strips (compose_sides, below): patch by patch, Mario Party 2's Grab Bag drew one frame
+//   a second in a 32:9 window once its camera closed in. A texture pack that replaces the picture's own textures doesn't
+//   replace those of its sides.
 // - recomp_hud_scene_shade, from a game's patch after recomp_hud_scene_patches, for a picture whose patches go on from
 //   what was painted for 4:3: black laid over the picture and its patches past 4:3's sides, none at the side itself and
 //   more with each pixel out to a darkest at a width, as dark from there to the window's side (draw_shade). What the
@@ -908,6 +912,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -5616,6 +5621,14 @@ namespace {
         return patches;
     }
 
+    // A picture of this many patches or more has its sides composed (compose_sides), in the last list's memory; one of
+    // fewer is drawn patch by patch, such as Hot Bob-omb's row of Bob-ombs, six patches of a picture that moves.
+    constexpr int32_t SIDES_LEAST = 64;
+    // How many of the lists are drawn in.
+    int32_t patch_lists_drawn() {
+        return (scene_patch_count >= SIDES_LEAST) ? PATCH_LISTS - 1 : PATCH_LISTS;
+    }
+
     // Draws pieces in a picture's list of the scene's patches (list, 0 for none yet, used commands of it so far),
     // called from out: not where they don't fit in what is left of it, which stderr says once a table, as the window's
     // sides are then black in places.
@@ -5625,7 +5638,7 @@ namespace {
             return;
         }
         if (list == 0) {
-            scene_patch_list = (scene_patch_list + 1) % PATCH_LISTS;
+            scene_patch_list = (scene_patch_list + 1) % patch_lists_drawn();
             list = scene_patch_lists + (gpr)(scene_patch_list * scene_patch_commands * 8);
             used = 0;
         }
@@ -5742,6 +5755,518 @@ namespace {
         }
         patch_pieces(rdram, out, pieces, list, used);
         return left_out;
+    }
+
+    // The sides of a picture with patches, each composed once as a picture of its own and drawn in strips as the game
+    // draws its own, in place of a rectangle for each patch (draw_patches). Mario Party 2's Grab Bag goes on past its
+    // sides by 487 small blocks, up to 1,900 rectangles a frame in a 32:9 window, and RT64, which compares a frame's
+    // rectangles with those of the frame before to draw the frames between, took a second a frame as its camera closed
+    // in and every one of them moved. Composed, they are about 80, as many in any window.
+    //
+    // Sides of a picture (compose_sides), in its own pixels, 0 to 320 across the 4:3 screen and its rows down from its
+    // first: what was read of it, and the two sides made from it, in the picture's own format (RGBA16, or colour indices
+    // as CI8, drawn by the picture's own palette), kept while its texels they are made from stay as they were.
+    struct Sides {
+        float rows = 0.0f;
+        // How many bytes a texel is.
+        int32_t bytes = 0;
+        // The picture's texels, whether each has been read, and whether the sides are made from it.
+        std::vector<uint16_t> texels;
+        std::vector<uint8_t> read, used;
+        // Each of the picture's rectangles' first row and the one past its last.
+        std::vector<std::array<int32_t, 2>> strips;
+        // Whether the sides were tried to be made of those texels, and whether they were; where in the game's memory they
+        // are, and how many bytes were kept for them there.
+        bool tried = false, made = false;
+        gpr at = 0;
+        int32_t kept = 0;
+        // Whether of two patches over one another the first shows (at_one_depth).
+        bool first_shows = false;
+        // The left and the right side: where each starts, in the picture's pixels, how wide and tall it is, where it is
+        // in the game's memory, and its bytes as they are there. Each has a column and a row over, for the filter.
+        struct Side {
+            int32_t x = 0, y = 0, width = 0, height = 0;
+            gpr at = 0;
+            std::vector<uint8_t> data;
+        };
+        std::array<Side, 2> side;
+    };
+    // A scene's pictures with sides, the table they were made from, and how many bytes they take at the end of the
+    // lists' memory.
+    std::vector<Sides> scene_sides;
+    int32_t scene_sides_bytes = 0;
+    gpr scene_sides_table = 0;
+    // How far past the 4:3 screen's sides they go, in the picture's pixels: a 32:9 window's side and some over.
+    constexpr int32_t SIDES_PAST = 272;
+    constexpr int32_t SIDES_WIDE = SCREEN_W + 2 * SIDES_PAST;
+
+    // Where the texels of each of a picture's rectangles are in the game's memory: of the tile it draws, its first
+    // texel, and the bytes from one of its rows to the next. CI4, two texels a byte, is read as the CI8 that draws the
+    // same by its tile's 16 colours (palette, the first of them). A texel is 0 bytes for one this can't read: of another
+    // format than those and RGBA16, or not loaded from an image in the commands before it.
+    struct StripTexels {
+        gpr at = 0;
+        int32_t bytes = 0, stride = 0, rows = 0, columns = 0, first_s = 0, first_t = 0;
+        bool half = false;
+        uint16_t palette = 0;
+
+        uint16_t texel(uint8_t* rdram, int32_t s, int32_t t) const {
+            gpr row = at + (gpr)(t * stride);
+            if (half) {
+                return (uint16_t)(palette | ((MEM_BU(0, row + (gpr)(s / 2)) >> (((s & 1) == 0) ? 4 : 0)) & 0xF));
+            }
+            return (bytes == 2) ? (uint16_t)MEM_HU(0, row + (gpr)(s * 2)) : (uint16_t)MEM_BU(0, row + (gpr)s);
+        }
+    };
+
+    std::vector<StripTexels> strip_texels(const std::vector<Command>& commands, const std::vector<TextureRect>& rects,
+                                          const std::vector<bool>& is_rect) {
+        int count = (int)commands.size();
+        std::vector<StripTexels> found(count);
+        Command image{}, load{}, load_tile{}, tiles[8]{}, sizes[8]{}, loaded_image{};
+        uint32_t segments[16]{};
+        for (int i = 0; i < count; i++) {
+            const Command& c = commands[i];
+            if (!is_rect[i]) {
+                switch (c.w0 >> 24) {
+                    case 0xFD: image = c; break;
+                    case 0xF5: tiles[(c.w1 >> 24) & 7] = c; break;
+                    case 0xF2: sizes[(c.w1 >> 24) & 7] = c; break;
+                    case 0xF3:
+                    case 0xF4:
+                        load = c;
+                        load_tile = tiles[(c.w1 >> 24) & 7];
+                        loaded_image = image;
+                        break;
+                    // A segment's address (G_MOVEWORD of G_MW_SEGMENT).
+                    case 0xDB:
+                        if (((c.w0 >> 16) & 0xFF) == 0x06) {
+                            segments[((c.w0 & 0xFFFF) / 4) & 0xF] = c.w1;
+                        }
+                        break;
+                }
+                continue;
+            }
+            const Command& tile = tiles[rects[i].tile];
+            const Command& size = sizes[rects[i].tile];
+            int at = i;
+            i += 2;
+            uint32_t format = (tile.w0 >> 19) & 0x1F, image_size = (loaded_image.w0 >> 19) & 3;
+            gpr address = image_address(loaded_image.w1, segments);
+            // Loaded at the start of the same TMEM the tile draws from, its texels not shifted.
+            if ((address == 0) || (load.w0 == 0) || (tile.w0 == 0) || (size.w0 == 0) || (image_size == 0) ||
+                ((tile.w0 & 0x1FF) != (load_tile.w0 & 0x1FF)) || ((tile.w1 & 0x3C0F) != 0) ||
+                ((format != 0x02) && (format != 0x08) && (format != 0x09))) {
+                continue;
+            }
+            StripTexels& strip = found[at];
+            int32_t texel = (format == 0x02) ? 2 : 1, image_texel = 1 << (image_size - 1);
+            int32_t image_row = (int32_t)((loaded_image.w0 & 0xFFF) + 1) * image_texel;
+            int32_t uls = (load.w0 >> 12) & 0xFFF, ult = load.w0 & 0xFFF, lrs = (load.w1 >> 12) & 0xFFF;
+            int32_t line = row_bytes(tile);
+            int32_t start;
+            if ((load.w0 >> 24) == 0xF4) {
+                start = (ult / 4) * image_row + (uls / 4) * image_texel;
+                strip.stride = image_row;
+                strip.rows = (int32_t)((load.w1 & 0xFFF) - ult) / 4 + 1;
+                strip.columns = ((lrs - uls) / 4 + 1) * image_texel / texel;
+            } else {
+                start = ult * image_row + uls * image_texel;
+                strip.stride = line;
+                strip.rows = (line > 0) ? (lrs - uls + 1) * image_texel / line : 0;
+                strip.columns = line / texel;
+            }
+            strip.half = (format == 0x08);
+            if (strip.half) {
+                strip.columns *= 2;
+                strip.palette = (uint16_t)(((tile.w1 >> 20) & 0xF) << 4);
+            }
+            strip.at = address + (gpr)start;
+            strip.first_s = ((size.w0 >> 12) & 0xFFF) / 4;
+            strip.first_t = (size.w0 & 0xFFF) / 4;
+            strip.bytes = texel;
+        }
+        return found;
+    }
+
+    // Whether a picture is drawn against the depth buffer, all of it at one depth (Mario Party 2's Balloon Burst), so of
+    // two pieces over one another the one drawn first shows: by the last render mode set before its first rectangle,
+    // in its own commands, before them in the game's list (start), or in a list either calls. Nothing where none of them
+    // says.
+    std::optional<bool> at_one_depth(uint8_t* rdram, gpr start, const std::vector<Command>& commands,
+                                     const std::vector<bool>& is_rect) {
+        constexpr int32_t BEFORE = 256, CALLED = 64;
+        constexpr uint32_t Z_CMP = 0x10;
+        // Whether c sets the render mode, and then whether that compares depths.
+        auto sets = [](const Command& c, bool& depth) {
+            if ((c.w0 == 0xE200001Cu) || ((c.w0 >> 24) == 0xEF)) {
+                depth = (c.w1 & Z_CMP) != 0;
+                return true;
+            }
+            return false;
+        };
+        int32_t i = 0;
+        while ((i < (int32_t)commands.size()) && !is_rect[i]) {
+            i++;
+        }
+        while (--i >= -BEFORE) {
+            Command c = (i >= 0) ? commands[i] : Command{(uint32_t)MEM_W(i * 8, start), (uint32_t)MEM_W(i * 8 + 4, start)};
+            bool depth = false;
+            if (sets(c, depth)) {
+                return depth;
+            }
+            // The end of a list before this one.
+            if ((c.w0 >> 24) == 0xDF) {
+                return std::nullopt;
+            }
+            if ((c.w0 == 0xDE000000u) && ((c.w1 >> 23) == (0x80000000u >> 23))) {
+                bool found = false;
+                for (int32_t k = 0; k < CALLED; k++) {
+                    gpr at = (gpr)(int32_t)c.w1 + (gpr)(k * 8);
+                    Command called{(uint32_t)MEM_W(0, at), (uint32_t)MEM_W(4, at)};
+                    if ((called.w0 >> 24) == 0xDF) {
+                        break;
+                    }
+                    found = sets(called, depth) || found;
+                }
+                if (found) {
+                    return depth;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    // The sides of the picture these rectangles draw, made from patches (picture_patches, of the table's own by rows)
+    // and written to the game's memory, or nullptr where they can't be and its patches are drawn one by one: a format
+    // strip_texels doesn't read, a picture drawn at another size than a texel for each of its pixels, no room for them,
+    // or a place no patch covers short of the window's sides, half pixels of the 4:3 screen from its middle. Of two
+    // patches over one another the last shows, or, of a picture drawn at one depth (at_one_depth; as last seen where it
+    // can't tell), the first, and one of draw_patches' late ones over any before them.
+    const Sides* compose_sides(uint8_t* rdram, const std::vector<ScenePatch>& patches, float rows,
+                               const std::vector<Command>& commands, const std::vector<TextureRect>& rects,
+                               const std::vector<bool>& is_rect, float half, std::optional<bool> one_depth) {
+        if (scene_sides_table != scene_patches) {
+            scene_sides.clear();
+            scene_sides_bytes = 0;
+            scene_sides_table = scene_patches;
+        }
+        auto known = std::find_if(scene_sides.begin(), scene_sides.end(), [&](const Sides& s) {
+            return std::fabs(s.rows - rows) <= 2.0f;
+        });
+        if (known == scene_sides.end()) {
+            scene_sides.push_back({});
+            known = scene_sides.end() - 1;
+            known->rows = rows;
+            known->texels.assign(SCREEN_W * SCREEN_H, 0);
+            known->read.assign(SCREEN_W * SCREEN_H, 0);
+            known->used.assign(SCREEN_W * SCREEN_H, 0);
+        }
+        Sides& sides = *known;
+        if (one_depth.has_value() && (*one_depth != sides.first_shows)) {
+            sides.first_shows = *one_depth;
+            sides.tried = false;
+        }
+        std::vector<StripTexels> sources = strip_texels(commands, rects, is_rect);
+        std::vector<std::array<int32_t, 2>> strips;
+        bool changed = false;
+        for (size_t i = 0; i < sources.size(); i++) {
+            if (!is_rect[i]) {
+                continue;
+            }
+            const TextureRect& r = rects[i];
+            const StripTexels& strip = sources[i];
+            i += 2;
+            int32_t step = (r.past != 0) ? STEP_ONE : r.dsdx, down = r.dtdy;
+            float per_s = step * patched_scale / STEP_ONE;
+            if ((strip.bytes == 0) || ((sides.bytes != 0) && (strip.bytes != sides.bytes)) ||
+                (std::fabs(per_s - 1.0f) > 0.02f)) {
+                return nullptr;
+            }
+            sides.bytes = strip.bytes;
+            // The picture's pixels whose middles the rectangle covers.
+            auto pixel = [&](float at, float origin) {
+                return (int32_t)std::ceil((at / 4.0f - origin) / patched_scale - 0.5f);
+            };
+            int32_t left = std::max(pixel(r.ulx, patched_x), 0), right = std::min(pixel(r.lrx + r.past, patched_x), SCREEN_W);
+            int32_t top = std::max(pixel(r.uly, patched_y), 0), bottom = std::min(pixel(r.lry + r.past, patched_y), SCREEN_H);
+            // A rectangle that stops a pixel short of the picture's edge, which its tile goes on to.
+            left = (left <= 2) ? 0 : left;
+            right = (right >= SCREEN_W - 2) ? SCREEN_W : right;
+            if ((left >= right) || (top >= bottom)) {
+                continue;
+            }
+            strips.push_back({top, bottom});
+            // Which texel of the strip a pixel is: a whole number off from it, by the texel at the rectangle's middle.
+            // Its edges are rounded to the screen's pixels, a grown picture's strips each a row taller or shorter than
+            // its texels are, and its step to a 1024th.
+            float middle_x = (r.ulx + r.lrx + r.past) / 8.0f, middle_y = (r.uly + r.lry + r.past) / 8.0f;
+            float at_s = (r.s + (middle_x * 4.0f - r.ulx) * step / 128.0f) / 32.0f - strip.first_s;
+            float at_t = (r.t + (middle_y * 4.0f - r.uly) * down / 128.0f) / 32.0f - strip.first_t;
+            float off_s = at_s - (middle_x - patched_x) / patched_scale, off_t = at_t - (middle_y - patched_y) / patched_scale;
+            int32_t to_s = (int32_t)std::lround(off_s), to_t = (int32_t)std::lround(off_t);
+            // Too near halfway between two to say: only for pixels not read yet, till the picture is at another size.
+            bool sure = (std::fabs(off_s - to_s) <= 0.3f) && (std::fabs(off_t - to_t) <= 0.3f);
+            for (int32_t y = top; y < bottom; y++) {
+                // A row halfway between two strips, by this one's texels in the other.
+                int32_t t = sure ? y + to_t : std::clamp(y + to_t, 0, std::max(strip.rows - 1, 0));
+                if ((t < 0) || (t >= strip.rows)) {
+                    continue;
+                }
+                for (int32_t x = left; x < right; x++) {
+                    int32_t s = x + to_s;
+                    if ((s < 0) || (s >= strip.columns)) {
+                        continue;
+                    }
+                    uint16_t value = strip.texel(rdram, s, t);
+                    size_t index = y * SCREEN_W + x;
+                    if (!sides.read[index] || (sure && (sides.texels[index] != value))) {
+                        changed = changed || !sides.made || (sides.used[index] != 0);
+                        sides.read[index] = 1;
+                        sides.texels[index] = value;
+                    }
+                }
+            }
+        }
+        if (changed) {
+            sides.tried = false;
+        }
+        // A picture grown past the screen's top and bottom has rectangles for fewer of its rows: those of when it had
+        // the most rows, and of those the most rectangles.
+        auto covers = [](const std::vector<std::array<int32_t, 2>>& of) {
+            int32_t first = SCREEN_H, last = 0;
+            for (const auto& [from, to] : of) {
+                first = std::min(first, from);
+                last = std::max(last, to);
+            }
+            return std::max(last - first, 0);
+        };
+        int32_t now = covers(strips), most = covers(sides.strips);
+        if ((now > most) || ((now == most) && (strips.size() > sides.strips.size()))) {
+            sides.strips = strips;
+            sides.tried = false;
+        }
+        if (!sides.tried) {
+            sides.tried = true;
+            sides.made = false;
+            std::fill(sides.used.begin(), sides.used.end(), (uint8_t)0);
+            // The picture with its sides, and where a patch was drawn, in the order draw_patches draws them.
+            std::vector<uint16_t> wide(SIDES_WIDE * SCREEN_H, 0);
+            std::vector<uint8_t> drawn(SIDES_WIDE * SCREEN_H, 0);
+            for (int32_t y = 0; y < SCREEN_H; y++) {
+                std::copy_n(&sides.texels[y * SCREEN_W], SCREEN_W, &wide[y * SIDES_WIDE + SIDES_PAST]);
+            }
+            for (bool late : {false, true}) {
+                for (const auto& [first, last] : sides.strips) {
+                    for (const ScenePatch& patch : patches) {
+                        // To the nearest whole pixel, and from halfway between two, the one above or left of it, so no
+                        // row or column past the patch's comes along.
+                        int32_t from_x = (int32_t)std::ceil(patch.x - 0.5f), from_y = (int32_t)std::ceil(patch.y - 0.5f);
+                        int32_t width = (int32_t)std::lround(patch.w), height = (int32_t)std::lround(patch.h);
+                        int32_t top = std::max({from_y, first, 0}), bottom = std::min({from_y + height, last, SCREEN_H});
+                        int32_t dy = (int32_t)std::lround(patch.to_y) - from_y;
+                        for (int32_t k = 0; (k < PATCH_MOST) && (top < bottom); k++) {
+                            int32_t to_x = (int32_t)std::lround(patch.to_x + k * patch.step);
+                            bool over = (bottom + dy > last) && (to_x + width > 0) && (to_x < SCREEN_W);
+                            for (int32_t y = top; (over == late) && (y < bottom); y++) {
+                                for (int32_t x = 0; x < width; x++) {
+                                    int32_t sx = from_x + x, dx = to_x + x + SIDES_PAST;
+                                    if ((sx < 0) || (sx >= SCREEN_W) || (dx < 0) || (dx >= SIDES_WIDE) || (y + dy < 0) ||
+                                        (y + dy >= SCREEN_H) || !sides.read[y * SCREEN_W + sx] ||
+                                        (sides.first_shows && (drawn[(y + dy) * SIDES_WIDE + dx] == (late ? 2 : 1)))) {
+                                        continue;
+                                    }
+                                    sides.used[y * SCREEN_W + sx] = 1;
+                                    wide[(y + dy) * SIDES_WIDE + dx] = sides.texels[y * SCREEN_W + sx];
+                                    drawn[(y + dy) * SIDES_WIDE + dx] = late ? 2 : 1;
+                                }
+                            }
+                            if (patch.step == 0.0f) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // A pixel between two patches that neither covers, as the one on its left.
+            auto shown = [&](int32_t x, int32_t y) {
+                int32_t own = x - SIDES_PAST;
+                return drawn[y * SIDES_WIDE + x] || ((own >= 0) && (own < SCREEN_W) && sides.read[y * SCREEN_W + own]);
+            };
+            for (int32_t y = 0; y < SCREEN_H; y++) {
+                for (int32_t x = 1; x < SIDES_WIDE - 1; x++) {
+                    if (!shown(x, y) && shown(x - 1, y) && shown(x + 1, y)) {
+                        wide[y * SIDES_WIDE + x] = wide[y * SIDES_WIDE + x - 1];
+                        drawn[y * SIDES_WIDE + x] = 1;
+                    }
+                }
+            }
+            sides.made = true;
+            int32_t bytes = 0;
+            for (int32_t n = 0; n < 2; n++) {
+                Sides::Side& side = sides.side[n];
+                // As far onto the picture as a patch reaches, and the rows any patch of this side is on.
+                int32_t left = (n == 0) ? 0 : SIDES_WIDE, right = (n == 0) ? 0 : SIDES_WIDE, top = SCREEN_H, bottom = 0;
+                for (int32_t y = 0; y < SCREEN_H; y++) {
+                    for (int32_t x = (n == 0) ? 0 : SIDES_WIDE / 2; x < ((n == 0) ? SIDES_WIDE / 2 : SIDES_WIDE); x++) {
+                        if (drawn[y * SIDES_WIDE + x]) {
+                            left = std::min(left, x);
+                            right = std::max(right, x + 1);
+                            top = std::min(top, y);
+                            bottom = std::max(bottom, y + 1);
+                        }
+                    }
+                }
+                side.width = side.height = 0;
+                side.data.clear();
+                if (top >= bottom) {
+                    continue;
+                }
+                // Out from the picture for as long as every pixel is drawn on, or on the picture and read: a patch that
+                // ends further out than those above and under it leaves a ragged edge.
+                auto full = [&](int32_t x) {
+                    for (int32_t y = top; y < bottom; y++) {
+                        if (!shown(x, y)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                int32_t edge = (n == 0) ? right : left;
+                if (n == 0) {
+                    while ((edge > left) && full(edge - 1)) {
+                        edge--;
+                    }
+                    left = edge;
+                } else {
+                    while ((edge < right) && full(edge)) {
+                        edge++;
+                    }
+                    right = edge;
+                }
+                if (left >= right) {
+                    sides.made = false;
+                    break;
+                }
+                // Its width a whole number of TMEM's words (8 bytes), a column over on its right, which for the left
+                // side is the picture's next one, and its last row once more.
+                int32_t words = 8 / sides.bytes;
+                side.x = left - SIDES_PAST;
+                side.y = top;
+                side.width = ((right - left + 1) + words - 1) / words * words;
+                side.height = bottom - top;
+                side.data.assign(side.width * sides.bytes * (side.height + 1), 0);
+                for (int32_t y = 0; y <= side.height; y++) {
+                    for (int32_t x = 0; x < side.width; x++) {
+                        int32_t from_x = std::min(left + x, SIDES_WIDE - 1), from_y = std::min(top + y, bottom - 1);
+                        uint16_t value = wide[from_y * SIDES_WIDE + from_x];
+                        if ((from_x >= SIDES_PAST) && (from_x < SIDES_PAST + SCREEN_W)) {
+                            sides.used[from_y * SCREEN_W + from_x - SIDES_PAST] = 1;
+                        }
+                        // As the game's memory holds them, a big-endian word's bytes turned about.
+                        int32_t at = (y * side.width + x) * sides.bytes;
+                        if (sides.bytes == 2) {
+                            side.data[at ^ 3] = (uint8_t)(value >> 8);
+                            side.data[(at + 1) ^ 3] = (uint8_t)value;
+                        } else {
+                            side.data[at ^ 3] = (uint8_t)value;
+                        }
+                    }
+                }
+                bytes += (int32_t)side.data.size();
+            }
+            // At the end of the last list, each picture's before those of the pictures before it: where they were, unless
+            // they grew.
+            if (sides.made && (bytes > sides.kept)) {
+                const gpr end = scene_patch_lists + (gpr)(PATCH_LISTS * scene_patch_commands * 8);
+                int32_t others = scene_sides_bytes;
+                if ((sides.kept > 0) && (sides.at == end - (gpr)scene_sides_bytes)) {
+                    others -= sides.kept;
+                }
+                if (others + bytes > scene_patch_commands * 8) {
+                    fprintf(stderr, "[hud] a scene's sides (the table at 0x%08X) need %d bytes, more than a list's %d\n",
+                            (uint32_t)scene_patches, others + bytes, scene_patch_commands * 8);
+                    sides.made = false;
+                } else {
+                    scene_sides_bytes = others + bytes;
+                    sides.kept = bytes;
+                    sides.at = end - (gpr)scene_sides_bytes;
+                }
+            }
+            gpr at = sides.at;
+            for (Sides::Side& side : sides.side) {
+                side.at = at;
+                at += (gpr)side.data.size();
+            }
+        }
+        if (!sides.made) {
+            return nullptr;
+        }
+        // The window's sides, in the picture's pixels.
+        float window_left = (HALF - half - patched_x) / patched_scale, window_right = (HALF + half - patched_x) / patched_scale;
+        const Sides::Side &on_left = sides.side[0], &on_right = sides.side[1];
+        if (((on_left.height > 0) && (on_left.x > window_left)) ||
+            ((on_right.height > 0) && (on_right.x + on_right.width - 1 < window_right))) {
+            return nullptr;
+        }
+        for (const Sides::Side& side : sides.side) {
+            uint8_t* to = rdram + (side.at - (gpr)(int32_t)0x80000000);
+            if (!side.data.empty() && (std::memcmp(to, side.data.data(), side.data.size()) != 0)) {
+                std::memcpy(to, side.data.data(), side.data.size());
+            }
+        }
+        return &sides;
+    }
+
+    // The two sides of a picture (compose_sides), each in strips of as many rows as TMEM holds and a row over, where
+    // the picture's pixels are: at its own place and scale (mp_hud_patches_picture), zoomed with it by zoom about
+    // centre_y. tile and copy are its rectangles' own, and the modes and palette it is drawn by still set.
+    void draw_sides(uint8_t* rdram, std::vector<Command>& out, const Sides& sides, float zoom, int32_t centre_y,
+                    int32_t tile, bool copy, gpr& list, int32_t& used) {
+        const float middle = HALF * 4;
+        const float scale = patched_scale * zoom;
+        const int32_t step = std::max(1, (int32_t)std::lround(STEP_ONE / scale));
+        auto across = [&](float x) { return (int32_t)std::lround(middle + ((patched_x + x * patched_scale) * 4.0f - middle) * zoom); };
+        auto down = [&](float y) { return (int32_t)std::lround(centre_y + ((patched_y + y * patched_scale) * 4.0f - centre_y) * zoom); };
+        // TMEM whole, or the half of it below the palette.
+        const int32_t room = (sides.bytes == 2) ? 4096 : 2048;
+        std::vector<Command> pieces;
+        for (const Sides::Side& side : sides.side) {
+            if (side.height == 0) {
+                continue;
+            }
+            const int32_t row = side.width * sides.bytes, most = std::max(room / row - 1, 1);
+            // All but the column over.
+            const int32_t left = across((float)side.x), right = across((float)(side.x + side.width - 1));
+            const uint32_t format = (sides.bytes == 2) ? 0x100000u : 0x480000u;
+            const uint32_t settings = 0xF5000000u | format | ((uint32_t)(row / 8) << 9);
+            for (int32_t y = 0; y < side.height; y += most) {
+                int32_t rows = std::min(most, side.height - y);
+                int32_t top = down((float)(side.y + y)), bottom = std::min(down((float)(side.y + y + rows)), SCREEN_H * 4);
+                if ((top >= bottom) || (bottom <= 0)) {
+                    continue;
+                }
+                uint32_t last = ((uint32_t)(side.width - 1) << 14) | ((uint32_t)rows << 2);
+                pieces.push_back({0xE7000000u, 0});
+                pieces.push_back({0xFD000000u | format | (uint32_t)(side.width - 1), (uint32_t)side.at + (uint32_t)(y * row)});
+                pieces.push_back({settings, 0x07080200u});
+                pieces.push_back({0xE6000000u, 0});
+                pieces.push_back({0xF4000000u, 0x07000000u | last});
+                pieces.push_back({0xE7000000u, 0});
+                pieces.push_back({settings, ((uint32_t)tile << 24) | 0x00080200u});
+                pieces.push_back({0xF2000000u, ((uint32_t)tile << 24) | last});
+                // The texel at its edges, which are rounded to the quarter pixel.
+                float from_x = ((middle + (left - middle) / zoom) / 4.0f - patched_x) / patched_scale - side.x;
+                float from_y = ((centre_y + (top - centre_y) / zoom) / 4.0f - patched_y) / patched_scale - (side.y + y);
+                int32_t past = copy ? 4 : 0;
+                GfxCommand rect[3];
+                gEXTextureRectangle(rect, G_EX_ORIGIN_NONE, G_EX_ORIGIN_NONE, left, top, right - past, bottom - past, tile,
+                                    (int32_t)std::lround(from_x * 32.0f), (int32_t)std::lround(from_y * 32.0f),
+                                    copy ? step * 4 : step, step);
+                add(pieces, rect, 3);
+            }
+        }
+        patch_pieces(rdram, out, pieces, list, used);
     }
 
     // The scene's shade (recomp_hud_scene_shade) past the 4:3 screen's sides, zoomed with its picture (by zoom), out to
@@ -5883,6 +6408,7 @@ namespace {
         // The scene's patches of this picture, and the list they are drawn in (0 till the first), with its commands so
         // far.
         std::vector<ScenePatch> patches;
+        const Sides* sides = nullptr;
         gpr patch_list = 0;
         int32_t patch_used = 0;
         // Whether the picture is as wide as the screen. A narrower one has patches only where its hook names it
@@ -5907,7 +6433,13 @@ namespace {
             }
             whole = (from <= 0) && (to >= (SCREEN_W - 1) * 4);
             if ((first < last) && (whole || (patched_rows > 0.0f))) {
-                patches = picture_patches(rdram, (patched_rows > 0.0f) ? patched_rows : (last - first) / 4.0f);
+                float rows = (patched_rows > 0.0f) ? patched_rows : (last - first) / 4.0f;
+                patches = picture_patches(rdram, rows);
+                if ((int32_t)patches.size() >= SIDES_LEAST) {
+                    sides = compose_sides(rdram, patches, rows, commands, rects, is_rect,
+                                          SCREEN_H * 0.5f * picture_aspect() / zoom,
+                                          at_one_depth(rdram, start, commands, is_rect));
+                }
             }
         }
         // The tallest piece under a scissor of the game's, for piece_shift.
@@ -5991,7 +6523,7 @@ namespace {
                                 new_t, new_dsdx, new_dtdy);
             add(out, zoomed_rect, 3);
             zoomed_any = true;
-            if (!patches.empty()) {
+            if (!patches.empty() && (sides == nullptr)) {
                 if (draw_patches(rdram, out, patches, r, zoom, centre_y, SCREEN_H * 2.0f * picture_aspect(),
                                  patch_list, patch_used)) {
                     late.push_back({load_from, i - 2});
@@ -6102,6 +6634,44 @@ namespace {
             }
             draw_patches(rdram, out, patches, rects[at], zoom, centre_y, SCREEN_H * 2.0f * picture_aspect(), patch_list,
                          patch_used, true);
+        }
+        if (sides != nullptr) {
+            // Then the last rectangle's texels loaded again, for what the game draws from them next.
+            int last = count - 1;
+            while (!is_rect[last]) {
+                last--;
+            }
+            draw_sides(rdram, out, *sides, zoom, centre_y, rects[last].tile, rects[last].past != 0, patch_list, patch_used);
+            for (int i = last - 1; (i >= 0) && ((i < 2) || !is_rect[i - 2]); i--) {
+                load_from = i;
+            }
+            // The image and the two tiles the sides were loaded by, where the game set them before that.
+            const uint32_t tile = (uint32_t)rects[last].tile;
+            std::array<int, 4> before = {-1, -1, -1, -1};
+            for (int i = 0; i < load_from; i++) {
+                uint32_t op = commands[i].w0 >> 24, of = (commands[i].w1 >> 24) & 7;
+                if (is_rect[i]) {
+                    i += 2;
+                } else if (op == 0xFD) {
+                    before[0] = i;
+                } else if ((op == 0xF5) && (of == 7)) {
+                    before[1] = i;
+                } else if ((op == 0xF5) && (of == tile)) {
+                    before[2] = i;
+                } else if ((op == 0xF2) && (of == tile)) {
+                    before[3] = i;
+                }
+            }
+            for (int i : before) {
+                if (i >= 0) {
+                    out.push_back(commands[i]);
+                }
+            }
+            for (int i = load_from; i < last; i++) {
+                if ((commands[i].w0 >> 24) != G_SETSCISSOR) {
+                    out.push_back(commands[i]);
+                }
+            }
         }
         if (!patches.empty() && whole) {
             draw_shade(rdram, out, zoom, SCREEN_H * 2.0f * picture_aspect(), patch_list, patch_used);
