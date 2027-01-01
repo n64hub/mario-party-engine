@@ -668,10 +668,10 @@
 //   recomp_hud_scene_patches (whose lists it uses), for a painting whose own pieces can't meet without a line between
 //   them: a second table of pieces of one of the scene's pictures (SoftPatch), painted over one another in its order,
 //   each fading in over a few pixels at its edges, or an ellipse. The two sides are composed from them as above, in
-//   16-bit colour (paint_soft). In Mario Party 2's Balloon Burst the hills beside the picture stepped in colour from block to block,
-//   in upright lines, and Hot Bob-omb's crowd was cut off along the edges of square blocks, with bare floor in places;
-//   now the hills pass into each other, and the crowd is whole Bob-ombs of the picture's own, one before the other
-//   (n64hub/mario-party-trinity-recomp#1122).
+//   16-bit colour (paint_soft). In Mario Party 2's Balloon Burst the hills beside the picture stepped in colour from
+//   block to block, in upright lines, and Hot Bob-omb's crowd was cut off along the edges of square blocks, with bare
+//   floor in places; now the hills pass into each other, and the crowd is whole Bob-ombs of the picture's own, one
+//   before the other (n64hub/mario-party-trinity-recomp#1122).
 // - recomp_hud_scene_shade, from a game's patch after recomp_hud_scene_patches, for a picture whose patches go on from
 //   what was painted for 4:3: black laid over the picture and its patches past 4:3's sides, none at the side itself and
 //   more with each pixel out to a darkest at a width, as dark from there to the window's side (draw_shade). What the
@@ -5985,25 +5985,40 @@ namespace {
         return std::nullopt;
     }
 
-    // The palette a picture's commands load before its first rectangle (a LoadTLUT of all 256 colours), or none.
-    std::vector<uint16_t> picture_palette(uint8_t* rdram, const std::vector<Command>& commands,
-                                          const std::vector<bool>& is_rect) {
-        Command image{};
-        uint32_t segments[16]{};
-        std::vector<uint16_t> palette;
-        for (size_t i = 0; (i < commands.size()) && !is_rect[i]; i++) {
+    // Where a picture's commands load its palette before its first rectangle: from the one that sets the image to the
+    // LoadTLUT of all 256 colours, or none.
+    std::optional<std::array<int, 2>> palette_load(const std::vector<Command>& commands, const std::vector<bool>& is_rect) {
+        std::optional<std::array<int, 2>> load;
+        int image = -1;
+        for (int i = 0; (i < (int)commands.size()) && !is_rect[i]; i++) {
             const Command& c = commands[i];
             if ((c.w0 >> 24) == 0xFD) {
-                image = c;
-            } else if (((c.w0 >> 24) == 0xDB) && (((c.w0 >> 16) & 0xFF) == 0x06)) {
-                segments[((c.w0 & 0xFFFF) / 4) & 0xF] = c.w1;
-            } else if (((c.w0 >> 24) == 0xF0) && (((c.w1 >> 14) & 0x3FF) == 255)) {
-                gpr from = image_address(image.w1, segments);
-                palette.clear();
-                for (int32_t k = 0; (from != 0) && (k < 256); k++) {
-                    palette.push_back((uint16_t)MEM_HU(k * 2, from));
-                }
+                image = i;
+            } else if ((image >= 0) && ((c.w0 >> 24) == 0xF0) && (((c.w1 >> 14) & 0x3FF) == 255)) {
+                load = {image, i};
             }
+        }
+        return load;
+    }
+
+    // That palette's colours, or none.
+    std::vector<uint16_t> picture_palette(uint8_t* rdram, const std::vector<Command>& commands,
+                                          const std::vector<bool>& is_rect) {
+        std::vector<uint16_t> palette;
+        const std::optional<std::array<int, 2>> load = palette_load(commands, is_rect);
+        if (!load) {
+            return palette;
+        }
+        uint32_t segments[16]{};
+        for (int i = 0; i < (*load)[0]; i++) {
+            const Command& c = commands[i];
+            if (((c.w0 >> 24) == 0xDB) && (((c.w0 >> 16) & 0xFF) == 0x06)) {
+                segments[((c.w0 & 0xFFFF) / 4) & 0xF] = c.w1;
+            }
+        }
+        const gpr from = image_address(commands[(*load)[0]].w1, segments);
+        for (int32_t k = 0; (from != 0) && (k < 256); k++) {
+            palette.push_back((uint16_t)MEM_HU(k * 2, from));
         }
         return palette;
     }
@@ -6410,18 +6425,19 @@ namespace {
 
     // The two sides of a picture (compose_sides), each in strips of as many rows as TMEM holds and a row over, where
     // the picture's pixels are: at its own place and scale (mp_hud_patches_picture), zoomed with it by zoom about
-    // centre_y. tile and copy are its rectangles' own, and the modes and palette it is drawn by still set. over is whether
-    // they are drawn over the picture where they lap over it even if it is drawn against the depth buffer, at their own
-    // depth (at_one_depth): those of soft patches, which fade in there.
+    // centre_y. tile and copy are its rectangles' own, and the modes and palette it is drawn by still set. whole is
+    // whether the sides may take all of TMEM, the palette loaded again by the caller. over is whether they are drawn over
+    // the picture where they lap over it even if it is drawn against the depth buffer, at their own depth
+    // (at_one_depth): those of soft patches, which fade in there.
     void draw_sides(uint8_t* rdram, std::vector<Command>& out, const Sides& sides, float zoom, int32_t centre_y,
-                    int32_t tile, bool copy, bool over, gpr& list, int32_t& used) {
+                    int32_t tile, bool copy, bool whole, bool over, gpr& list, int32_t& used) {
         const float middle = HALF * 4;
         const float scale = patched_scale * zoom;
         const int32_t step = std::max(1, (int32_t)std::lround(STEP_ONE / scale));
         auto across = [&](float x) { return (int32_t)std::lround(middle + ((patched_x + x * patched_scale) * 4.0f - middle) * zoom); };
         auto down = [&](float y) { return (int32_t)std::lround(centre_y + ((patched_y + y * patched_scale) * 4.0f - centre_y) * zoom); };
-        // TMEM whole, or the half of it below the picture's palette, which what the game draws next may be of too.
-        const int32_t room = (sides.bytes == 2) ? 4096 : 2048;
+        // TMEM whole, or the half of it below the palette.
+        const int32_t room = whole ? 4096 : 2048;
         std::vector<Command> pieces;
         if (over) {
             GfxCommand open[1];
@@ -6860,8 +6876,19 @@ namespace {
             while (!is_rect[last]) {
                 last--;
             }
-            draw_sides(rdram, out, *sides, zoom, centre_y, rects[last].tile, rects[last].past != 0,
+            // Sides in 16-bit colour of a picture of colour indices leave its palette's half of TMEM alone, or take that
+            // too where its commands say how to load it again.
+            const std::optional<std::array<int, 2>> palette = palette_load(commands, is_rect);
+            const bool indices = (sides->bytes == 1), again = indices && (sides->side_bytes == 2) && palette;
+            draw_sides(rdram, out, *sides, zoom, centre_y, rects[last].tile, rects[last].past != 0, !indices || again,
                        !soft_patches.empty(), patch_list, patch_used);
+            if (again) {
+                out.push_back({0xE7000000u, 0});
+                for (int i = (*palette)[0]; i <= (*palette)[1]; i++) {
+                    out.push_back(commands[i]);
+                }
+                out.push_back({0xE7000000u, 0});
+            }
             for (int i = last - 1; (i >= 0) && ((i < 2) || !is_rect[i - 2]); i--) {
                 load_from = i;
             }
