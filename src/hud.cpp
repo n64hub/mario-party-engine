@@ -664,6 +664,14 @@
 //   and drawn as two pictures in strips (compose_sides, below): patch by patch, Mario Party 2's Grab Bag drew one frame
 //   a second in a 32:9 window once its camera closed in. A texture pack that replaces the picture's own textures doesn't
 //   replace those of its sides.
+// - recomp_hud_scene_soft_patches, from a game's patch after recomp_hud_scene_zoom (which clears them) and
+//   recomp_hud_scene_patches (whose lists it uses), for a painting whose own pieces can't meet without a line between
+//   them: a second table of pieces of one of the scene's pictures (SoftPatch), painted over one another in its order,
+//   each fading in over a few pixels at its edges, or an ellipse. The two sides are composed from them as above
+//   (paint_soft). In Mario Party 2's Balloon Burst the hills beside the picture stepped in colour from block to block,
+//   in upright lines, and Hot Bob-omb's crowd was cut off along the edges of square blocks, with bare floor in places;
+//   now the hills pass into each other, and the crowd is whole Bob-ombs of the picture's own, one before the other
+//   (n64hub/mario-party-trinity-recomp#1122).
 // - recomp_hud_scene_shade, from a game's patch after recomp_hud_scene_patches, for a picture whose patches go on from
 //   what was painted for 4:3: black laid over the picture and its patches past 4:3's sides, none at the side itself and
 //   more with each pixel out to a darkest at a width, as dark from there to the window's side (draw_shade). What the
@@ -1235,6 +1243,11 @@ namespace {
     gpr scene_patch_lists = 0;
     int32_t scene_patch_commands = 0;
     int32_t scene_patch_list = 0;
+    // From recomp_hud_scene_soft_patches: the table of the scene's soft patches, how many it has (0 for none), and how
+    // many rows the picture they are pieces of has.
+    gpr scene_soft = 0;
+    int32_t scene_soft_count = 0;
+    float scene_soft_rows = 0.0f;
     // From recomp_hud_scene_shade: how many pixels of the 4:3 screen past its sides the shade is darkest, and how dark
     // that is (0 for no shade, 1 for black).
     float scene_shade_width = 0.0f, scene_shade_dark = 0.0f;
@@ -1410,8 +1423,8 @@ namespace {
         picture_widest, picture_4x3, picture_sides, front_pictures, panels_kept,
         scene_widest, scene_pattern, scene_centre, scene_pieces, piece_shift_now,
         scene_mirror, scene_floor_top, scene_floor_rows, scene_floor_lists,
-        scene_patches, scene_patch_count, scene_patch_lists, scene_patch_commands, scene_shade_width,
-        scene_shade_dark);
+        scene_patches, scene_patch_count, scene_patch_lists, scene_patch_commands, scene_soft,
+        scene_soft_count, scene_soft_rows, scene_shade_width, scene_shade_dark);
 
     float mem_f32(uint8_t* rdram, gpr address) {
         uint32_t bits = (uint32_t)MEM_W(0, address);
@@ -4206,6 +4219,7 @@ namespace {
 extern "C" void recomp_hud_scene_zoom(uint8_t* rdram, recomp_context* ctx) {
     scene_widest = ctx->f12.fl;
     scene_patch_count = 0;
+    scene_soft_count = 0;
     patched_rows = patched_x = patched_y = 0.0f;
     patched_scale = 1.0f;
     scene_shade_dark = 0.0f;
@@ -4240,12 +4254,21 @@ extern "C" void recomp_hud_scene_patches(uint8_t* rdram, recomp_context* ctx) {
     scene_patch_count = any ? std::max((int32_t)ctx->r5, 0) : 0;
 }
 
+// recomp_hud_scene_soft_patches(patches, count, rows), a native the patches call after recomp_hud_scene_patches, its
+// arguments in a0 to a2: a table of count pieces (SoftPatch) of the scene's picture of that many rows: see the header.
+extern "C" void recomp_hud_scene_soft_patches(uint8_t* rdram, recomp_context* ctx) {
+    scene_soft = ctx->r4;
+    scene_soft_rows = (float)(int32_t)ctx->r6;
+    bool any = (scene_soft != 0) && (scene_patch_lists != 0) && (scene_patch_commands > 1);
+    scene_soft_count = any ? std::max((int32_t)ctx->r5, 0) : 0;
+}
+
 // recomp_hud_scene_shade(width, dark), a native the patches call after recomp_hud_scene_patches, its floats in f12 and
 // f14: how far past the 4:3 screen's sides, in its pixels, the shade is darkest, and how dark it is there, 0 to 1: see
 // the header.
 extern "C" void recomp_hud_scene_shade(uint8_t* rdram, recomp_context* ctx) {
     scene_shade_width = std::clamp(ctx->f12.fl, 1.0f, SHADE_MOST);
-    scene_shade_dark = (scene_patch_count > 0) ? std::clamp(ctx->f14.fl, 0.0f, 1.0f) : 0.0f;
+    scene_shade_dark = ((scene_patch_count > 0) || (scene_soft_count > 0)) ? std::clamp(ctx->f14.fl, 0.0f, 1.0f) : 0.0f;
 }
 
 extern "C" void mp_hud_patches_picture(uint8_t* rdram, float rows, float x, float y, float scale) {
@@ -5621,12 +5644,34 @@ namespace {
         return patches;
     }
 
+    // A scene's soft patch (recomp_hud_scene_soft_patches), as the game's patch lays it out, eight 16-bit numbers: the
+    // piece's left, top, width and height in its picture's own pixels, where its upper left is drawn again and how far
+    // across the next copy of it is from there, as a ScenePatch's; and over how many pixels it fades in from its edges,
+    // 0 for none, below 0 for an ellipse in place of the whole rectangle.
+    struct SoftPatch {
+        int32_t x, y, w, h, to_x, to_y, step, soft;
+    };
+
+    // The scene's soft patches for a picture of this many rows.
+    std::vector<SoftPatch> picture_soft_patches(uint8_t* rdram, float rows) {
+        std::vector<SoftPatch> patches;
+        if (std::fabs(scene_soft_rows - rows) > 2.0f) {
+            return patches;
+        }
+        for (int32_t i = 0; i < scene_soft_count; i++) {
+            gpr at = scene_soft + (gpr)(i * 16);
+            patches.push_back({MEM_H(0, at), MEM_H(2, at), MEM_H(4, at), MEM_H(6, at), MEM_H(8, at), MEM_H(10, at),
+                               MEM_H(12, at), MEM_H(14, at)});
+        }
+        return patches;
+    }
+
     // A picture of this many patches or more has its sides composed (compose_sides), in the last list's memory; one of
     // fewer is drawn patch by patch, such as Hot Bob-omb's row of Bob-ombs, six patches of a picture that moves.
     constexpr int32_t SIDES_LEAST = 64;
     // How many of the lists are drawn in.
     int32_t patch_lists_drawn() {
-        return (scene_patch_count >= SIDES_LEAST) ? PATCH_LISTS - 1 : PATCH_LISTS;
+        return ((scene_patch_count >= SIDES_LEAST) || (scene_soft_count > 0)) ? PATCH_LISTS - 1 : PATCH_LISTS;
     }
 
     // Draws pieces in a picture's list of the scene's patches (list, 0 for none yet, used commands of it so far),
@@ -5773,6 +5818,8 @@ namespace {
         // The picture's texels, whether each has been read, and whether the sides are made from it.
         std::vector<uint16_t> texels;
         std::vector<uint8_t> read, used;
+        // The 256 colours (RGBA16) its indices are of, for soft patches (paint_soft), which mix them.
+        std::vector<uint16_t> palette;
         // Each of the picture's rectangles' first row and the one past its last.
         std::vector<std::array<int32_t, 2>> strips;
         // Whether the sides were tried to be made of those texels, and whether they were; where in the game's memory they
@@ -5791,11 +5838,11 @@ namespace {
         };
         std::array<Side, 2> side;
     };
-    // A scene's pictures with sides, the table they were made from, and how many bytes they take at the end of the
-    // lists' memory.
+    // A scene's pictures with sides, the tables they were made from (the patches' and the soft ones'), and how many
+    // bytes they take at the end of the lists' memory.
     std::vector<Sides> scene_sides;
     int32_t scene_sides_bytes = 0;
-    gpr scene_sides_table = 0;
+    std::pair<gpr, gpr> scene_sides_tables = {0, 0};
     // How far past the 4:3 screen's sides they go, in the picture's pixels: a 32:9 window's side and some over.
     constexpr int32_t SIDES_PAST = 272;
     constexpr int32_t SIDES_WIDE = SCREEN_W + 2 * SIDES_PAST;
@@ -5937,19 +5984,136 @@ namespace {
         return std::nullopt;
     }
 
+    // The palette a picture's commands load before its first rectangle (a LoadTLUT of all 256 colours), or none.
+    std::vector<uint16_t> picture_palette(uint8_t* rdram, const std::vector<Command>& commands,
+                                          const std::vector<bool>& is_rect) {
+        Command image{};
+        uint32_t segments[16]{};
+        std::vector<uint16_t> palette;
+        for (size_t i = 0; (i < commands.size()) && !is_rect[i]; i++) {
+            const Command& c = commands[i];
+            if ((c.w0 >> 24) == 0xFD) {
+                image = c;
+            } else if (((c.w0 >> 24) == 0xDB) && (((c.w0 >> 16) & 0xFF) == 0x06)) {
+                segments[((c.w0 & 0xFFFF) / 4) & 0xF] = c.w1;
+            } else if (((c.w0 >> 24) == 0xF0) && (((c.w1 >> 14) & 0x3FF) == 255)) {
+                gpr from = image_address(image.w1, segments);
+                palette.clear();
+                for (int32_t k = 0; (from != 0) && (k < 256); k++) {
+                    palette.push_back((uint16_t)MEM_HU(k * 2, from));
+                }
+            }
+        }
+        return palette;
+    }
+
+    // Paints soft patches on a picture with its sides (wide, SIDES_WIDE by SCREEN_H texels, and drawn, where there are
+    // any), each over those before it: as much of it as it has faded in by there, from nothing at its edge to all of it
+    // soft pixels in, and all of it where there is nothing yet under it. An edge of the picture's top or bottom doesn't
+    // fade. Where two mix, the mixed colour, or for a picture of colour indices the nearest of its palette's.
+    void paint_soft(Sides& sides, const std::vector<SoftPatch>& patches, std::vector<uint16_t>& wide,
+                    std::vector<uint8_t>& drawn) {
+        using Color = std::array<float, 3>;
+        const bool indices = (sides.bytes == 1);
+        auto color = [&](uint16_t texel) {
+            uint16_t c = indices ? sides.palette[texel & 0xFF] : texel;
+            return Color{(float)(c >> 11), (float)((c >> 6) & 31), (float)((c >> 1) & 31)};
+        };
+        std::vector<Color> mixed(wide.size());
+        std::vector<uint8_t> mixes(wide.size(), 0);
+        for (const SoftPatch& patch : patches) {
+            const float soft = (float)std::abs(patch.soft), half_w = patch.w / 2.0f, half_h = patch.h / 2.0f;
+            for (int32_t y = std::max({0, -patch.y, -patch.to_y}); y < patch.h; y++) {
+                const int32_t from_y = patch.y + y, to_y = patch.to_y + y;
+                if ((from_y >= SCREEN_H) || (to_y >= SCREEN_H)) {
+                    break;
+                }
+                for (int32_t x = std::max(0, -patch.x); (x < patch.w) && (patch.x + x < SCREEN_W); x++) {
+                    const size_t from = from_y * SCREEN_W + patch.x + x;
+                    // How many pixels in from its edge.
+                    float in;
+                    if (patch.soft < 0) {
+                        in = (1.0f - std::hypot((x + 0.5f - half_w) / half_w, (y + 0.5f - half_h) / half_h)) *
+                             std::min(half_w, half_h);
+                    } else {
+                        in = half_w - std::fabs(x + 0.5f - half_w);
+                        in = (patch.to_y > 0) ? std::min(in, y + 0.5f) : in;
+                        in = (patch.to_y + patch.h < SCREEN_H) ? std::min(in, patch.h - y - 0.5f) : in;
+                    }
+                    if (in <= 0.0f) {
+                        continue;
+                    }
+                    float part = (soft > 0.0f) ? std::min(in / soft, 1.0f) : 1.0f;
+                    part = part * part * (3.0f - 2.0f * part);
+                    sides.used[from] = 1;
+                    for (int32_t k = 0; sides.read[from] && (k < PATCH_MOST); k++) {
+                        const int32_t to_x = patch.to_x + k * patch.step + x + SIDES_PAST;
+                        if ((to_x >= 0) && (to_x < SIDES_WIDE)) {
+                            const size_t to = to_y * SIDES_WIDE + to_x;
+                            const int32_t own = to_x - SIDES_PAST;
+                            const bool under = drawn[to] || ((own >= 0) && (own < SCREEN_W) &&
+                                                             sides.read[to_y * SCREEN_W + own]);
+                            if (!under || (part >= 1.0f)) {
+                                wide[to] = sides.texels[from];
+                                mixes[to] = 0;
+                            } else {
+                                Color below = mixes[to] ? mixed[to] : color(wide[to]), above = color(sides.texels[from]);
+                                for (int32_t c = 0; c < 3; c++) {
+                                    mixed[to][c] = below[c] + (above[c] - below[c]) * part;
+                                }
+                                mixes[to] = 1;
+                            }
+                            drawn[to] = 1;
+                        }
+                        if (patch.step == 0) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // The palette's nearest to each colour of RGBA16's, found once.
+        std::vector<int32_t> nearest(indices ? 0x8000 : 0, -1);
+        for (size_t i = 0; i < wide.size(); i++) {
+            if (!mixes[i]) {
+                continue;
+            }
+            const int32_t r = (int32_t)std::lround(mixed[i][0]), g = (int32_t)std::lround(mixed[i][1]),
+                          b = (int32_t)std::lround(mixed[i][2]);
+            if (!indices) {
+                wide[i] = (uint16_t)((r << 11) | (g << 6) | (b << 1) | 1);
+                continue;
+            }
+            int32_t& found = nearest[(r << 10) | (g << 5) | b];
+            float least = 0.0f;
+            for (int32_t k = 0; (found < 0 || least > 0.0f) && (k < 256); k++) {
+                Color c = color((uint16_t)k);
+                float far = (c[0] - r) * (c[0] - r) + (c[1] - g) * (c[1] - g) + (c[2] - b) * (c[2] - b);
+                if (((sides.palette[k] & 1) != 0) && ((found < 0) || (far < least))) {
+                    found = k;
+                    least = far;
+                }
+            }
+            wide[i] = (uint16_t)std::max(found, 0);
+        }
+    }
+
     // The sides of the picture these rectangles draw, made from patches (picture_patches, of the table's own by rows)
     // and written to the game's memory, or nullptr where they can't be and its patches are drawn one by one: a format
     // strip_texels doesn't read, a picture drawn at another size than a texel for each of its pixels, no room for them,
     // or a place no patch covers short of the window's sides, half pixels of the 4:3 screen from its middle. Of two
     // patches over one another the last shows, or, of a picture drawn at one depth (at_one_depth; as last seen where it
     // can't tell), the first, and one of draw_patches' late ones over any before them.
+    // Made from soft (picture_soft_patches) in their place where there are any (paint_soft), and then as far out as they
+    // go.
     const Sides* compose_sides(uint8_t* rdram, const std::vector<ScenePatch>& patches, float rows,
                                const std::vector<Command>& commands, const std::vector<TextureRect>& rects,
-                               const std::vector<bool>& is_rect, float half, std::optional<bool> one_depth) {
-        if (scene_sides_table != scene_patches) {
+                               const std::vector<bool>& is_rect, float half, std::optional<bool> one_depth,
+                               const std::vector<SoftPatch>& soft) {
+        if (scene_sides_tables != std::pair{scene_patches, scene_soft}) {
             scene_sides.clear();
             scene_sides_bytes = 0;
-            scene_sides_table = scene_patches;
+            scene_sides_tables = {scene_patches, scene_soft};
         }
         auto known = std::find_if(scene_sides.begin(), scene_sides.end(), [&](const Sides& s) {
             return std::fabs(s.rows - rows) <= 2.0f;
@@ -6031,6 +6195,16 @@ namespace {
         if (changed) {
             sides.tried = false;
         }
+        if (!soft.empty() && (sides.bytes == 1)) {
+            std::vector<uint16_t> palette = picture_palette(rdram, commands, is_rect);
+            if (palette.empty() && sides.palette.empty()) {
+                return nullptr;
+            }
+            if (!palette.empty() && (palette != sides.palette)) {
+                sides.palette = std::move(palette);
+                sides.tried = false;
+            }
+        }
         // A picture grown past the screen's top and bottom has rectangles for fewer of its rows: those of when it had
         // the most rows, and of those the most rectangles.
         auto covers = [](const std::vector<std::array<int32_t, 2>>& of) {
@@ -6055,6 +6229,9 @@ namespace {
             std::vector<uint8_t> drawn(SIDES_WIDE * SCREEN_H, 0);
             for (int32_t y = 0; y < SCREEN_H; y++) {
                 std::copy_n(&sides.texels[y * SCREEN_W], SCREEN_W, &wide[y * SIDES_WIDE + SIDES_PAST]);
+            }
+            if (!soft.empty()) {
+                paint_soft(sides, soft, wide, drawn);
             }
             for (bool late : {false, true}) {
                 for (const auto& [first, last] : sides.strips) {
@@ -6205,8 +6382,8 @@ namespace {
         // The window's sides, in the picture's pixels.
         float window_left = (HALF - half - patched_x) / patched_scale, window_right = (HALF + half - patched_x) / patched_scale;
         const Sides::Side &on_left = sides.side[0], &on_right = sides.side[1];
-        if (((on_left.height > 0) && (on_left.x > window_left)) ||
-            ((on_right.height > 0) && (on_right.x + on_right.width - 1 < window_right))) {
+        if (soft.empty() && (((on_left.height > 0) && (on_left.x > window_left)) ||
+                             ((on_right.height > 0) && (on_right.x + on_right.width - 1 < window_right)))) {
             return nullptr;
         }
         for (const Sides::Side& side : sides.side) {
@@ -6220,9 +6397,11 @@ namespace {
 
     // The two sides of a picture (compose_sides), each in strips of as many rows as TMEM holds and a row over, where
     // the picture's pixels are: at its own place and scale (mp_hud_patches_picture), zoomed with it by zoom about
-    // centre_y. tile and copy are its rectangles' own, and the modes and palette it is drawn by still set.
+    // centre_y. tile and copy are its rectangles' own, and the modes and palette it is drawn by still set. over is whether
+    // they are drawn over the picture where they lap over it even if it is drawn against the depth buffer, at their own
+    // depth (at_one_depth): those of soft patches, which fade in there.
     void draw_sides(uint8_t* rdram, std::vector<Command>& out, const Sides& sides, float zoom, int32_t centre_y,
-                    int32_t tile, bool copy, gpr& list, int32_t& used) {
+                    int32_t tile, bool copy, bool over, gpr& list, int32_t& used) {
         const float middle = HALF * 4;
         const float scale = patched_scale * zoom;
         const int32_t step = std::max(1, (int32_t)std::lround(STEP_ONE / scale));
@@ -6231,6 +6410,14 @@ namespace {
         // TMEM whole, or the half of it below the palette.
         const int32_t room = (sides.bytes == 2) ? 4096 : 2048;
         std::vector<Command> pieces;
+        if (over) {
+            GfxCommand open[1];
+            gEXPushOtherMode(&open[0]);
+            pieces.push_back({0xE7000000u, 0});
+            add(pieces, open, 1);
+            // The render mode's Z_CMP off.
+            pieces.push_back({0xE2001B00u, 0});
+        }
         for (const Sides::Side& side : sides.side) {
             if (side.height == 0) {
                 continue;
@@ -6265,6 +6452,12 @@ namespace {
                                     copy ? step * 4 : step, step);
                 add(pieces, rect, 3);
             }
+        }
+        if (over) {
+            GfxCommand close[1];
+            gEXPopOtherMode(&close[0]);
+            pieces.push_back({0xE7000000u, 0});
+            add(pieces, close, 1);
         }
         patch_pieces(rdram, out, pieces, list, used);
     }
@@ -6408,6 +6601,7 @@ namespace {
         // The scene's patches of this picture, and the list they are drawn in (0 till the first), with its commands so
         // far.
         std::vector<ScenePatch> patches;
+        std::vector<SoftPatch> soft_patches;
         const Sides* sides = nullptr;
         gpr patch_list = 0;
         int32_t patch_used = 0;
@@ -6421,7 +6615,8 @@ namespace {
         int load_from = 0;
         // None in a window that isn't wider than 4:3: a patch that laps over the picture's edge, for the two to meet
         // softly, would only change the picture there.
-        if (scene_picture && (scene_patch_count > 0) && (picture_aspect() > 4.0f / 3.0f + 0.001f)) {
+        if (scene_picture && ((scene_patch_count > 0) || (scene_soft_count > 0)) &&
+            (picture_aspect() > 4.0f / 3.0f + 0.001f)) {
             int32_t first = INT32_MAX, last = INT32_MIN, from = INT32_MAX, to = INT32_MIN;
             for (int i = 0; i < count; i++) {
                 if (is_rect[i]) {
@@ -6434,11 +6629,21 @@ namespace {
             whole = (from <= 0) && (to >= (SCREEN_W - 1) * 4);
             if ((first < last) && (whole || (patched_rows > 0.0f))) {
                 float rows = (patched_rows > 0.0f) ? patched_rows : (last - first) / 4.0f;
-                patches = picture_patches(rdram, rows);
-                if ((int32_t)patches.size() >= SIDES_LEAST) {
+                soft_patches = picture_soft_patches(rdram, rows);
+                if (soft_patches.empty()) {
+                    patches = picture_patches(rdram, rows);
+                }
+                if (!soft_patches.empty() || ((int32_t)patches.size() >= SIDES_LEAST)) {
                     sides = compose_sides(rdram, patches, rows, commands, rects, is_rect,
                                           SCREEN_H * 0.5f * picture_aspect() / zoom,
-                                          at_one_depth(rdram, start, commands, is_rect));
+                                          at_one_depth(rdram, start, commands, is_rect), soft_patches);
+                }
+                if (sides == nullptr) {
+                    // Soft ones, where the sides can't be composed from them, drawn as they are.
+                    for (const SoftPatch& p : soft_patches) {
+                        patches.push_back({rows, (float)p.x, (float)p.y, (float)p.w, (float)p.h, (float)p.to_x,
+                                           (float)p.to_y, (float)p.step});
+                    }
                 }
             }
         }
@@ -6641,7 +6846,8 @@ namespace {
             while (!is_rect[last]) {
                 last--;
             }
-            draw_sides(rdram, out, *sides, zoom, centre_y, rects[last].tile, rects[last].past != 0, patch_list, patch_used);
+            draw_sides(rdram, out, *sides, zoom, centre_y, rects[last].tile, rects[last].past != 0,
+                       !soft_patches.empty(), patch_list, patch_used);
             for (int i = last - 1; (i >= 0) && ((i < 2) || !is_rect[i - 2]); i--) {
                 load_from = i;
             }
@@ -6673,7 +6879,7 @@ namespace {
                 }
             }
         }
-        if (!patches.empty() && whole) {
+        if ((!patches.empty() || !soft_patches.empty()) && whole) {
             draw_shade(rdram, out, zoom, SCREEN_H * 2.0f * picture_aspect(), patch_list, patch_used);
         }
         if (pieces && (tallest_bottom > tallest_top)) {
