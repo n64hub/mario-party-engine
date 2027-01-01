@@ -5650,10 +5650,16 @@ namespace {
         auto down = [&](float y) { return (int32_t)std::lround(centre_y + (y - centre_y) * zoom); };
         std::vector<Command> pieces;
         for (const ScenePatch& patch : patches) {
-            // The patch's part in the rectangle, in quarter pixels of the 4:3 screen.
+            // The patch's part in the rectangle, in quarter pixels of the 4:3 screen. Of a picture at a place of its own,
+            // whose rectangles' edges the game cut to the quarter pixel, an edge of the patch's as near one is kept as it
+            // is: two patches side by side from rows or columns cut differently have to meet, not stand a quarter apart.
             float patch_x = patched_x * 4.0f + patch.x * scale, patch_y = patched_y * 4.0f + patch.y * scale;
-            float from_x = std::max(patch_x, (float)r.ulx), to_x = std::min(patch_x + patch.w * scale, (float)(r.lrx + r.past));
-            float from_y = std::max(patch_y, (float)r.uly), to_y = std::min(patch_y + patch.h * scale, (float)(r.lry + r.past));
+            const float near = (patched_rows > 0.0f) ? 2.0f : 0.0f;
+            auto edge = [&](float mine, float rect, bool least) {
+                return (std::fabs(mine - rect) < near) ? mine : (least ? std::min(mine, rect) : std::max(mine, rect));
+            };
+            float from_x = edge(patch_x, (float)r.ulx, false), to_x = edge(patch_x + patch.w * scale, (float)(r.lrx + r.past), true);
+            float from_y = edge(patch_y, (float)r.uly, false), to_y = edge(patch_y + patch.h * scale, (float)(r.lry + r.past), true);
             if ((from_x >= to_x) || (from_y >= to_y)) {
                 continue;
             }
