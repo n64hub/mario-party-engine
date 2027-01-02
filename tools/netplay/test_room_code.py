@@ -169,15 +169,24 @@ def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
           if code else f"the host made a room code: {out[0][1]}")
     if code is None:
         return None
+    pings = []
     for i, (rc, res) in enumerate(out):
         who = "host" if i == 0 else f"guest {i}"
         check(rc == 0 and res.get("played") == frames,
               f"{who} played {res.get('played')}/{frames} frames (exit {rc}){'' if rc == 0 else ': ' + str(res)}")
         check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
-        if local:  # one machine: a ping of 100 ms or more is the room's start holding up the match's first pings
-            check(res.get("ping_ms", 999) < 100, f"{who}: ping {res.get('ping_ms')} ms, delay {res.get('delay')}")
+        pings.append(res.get("ping_ms", 999))
     seats = sorted(res.get("seat", -1) for _, res in out)
     check(seats == list(range(guests + 1)), f"seats {seats}")
+    # One machine: a ping of 100 ms or more is the room's start holding up the match's first pings (448 ms once). It is
+    # measured only as the match starts, so a busy machine's own hitch reads the same (103 ms on a CI runner): one more
+    # match tells them apart.
+    if local and max(pings) >= 100:
+        print(f"  pings {pings} ms: one more match, for the ping alone", flush=True)
+        _, out = play(emu, env, guests, frames, log_dir, seconds, tag="ping-")
+        pings = [res.get("ping_ms", 999) for _, res in out]
+    if local:
+        check(max(pings) < 100, f"pings {pings} ms")
     return code
 
 
