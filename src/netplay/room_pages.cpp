@@ -272,7 +272,7 @@ void RoomPages::build_home(RoomPage& p) const {
     p.title = "Online Play";
     p.trouble = !why.empty();
     p.lines = {"Everyone must run the same version and mods. The host's settings apply to all.",
-               why.empty() ? "Players connect straight to each other, so play with people you trust." : why};
+               why.empty() ? "Players can see each other's IP address, so play with people you trust." : why};
     const bool by_address = bool(with.by_address.host);
     p.choices.push_back({.id = NAME, .text = "Your Name", .value = name.empty() ? std::string("Player") : name,
                          .help = "What the others see you as.", .field = true});
@@ -280,10 +280,11 @@ void RoomPages::build_home(RoomPage& p) const {
         p.choices.push_back({.id = PORT_NUMBER, .text = "UDP Port", .value = port,
                              .help = "The port Host Room opens. A room code needs none.", .field = true});
         p.choices.push_back({.id = HOST_PORT, .text = "Host Room",
-                             .help = "Friends join by your address. The game asks your router to let the port in."});
+                             .help = "Friends join by your address. Not encrypted. "
+                                     "The game asks your router to let the port in."});
     }
     p.choices.push_back({.id = HOST, .text = "Host with Room Code",
-                         .help = "You get a code to send your friends. Nothing to set up."});
+                         .help = "You get a code to send your friends. Nothing to set up. Encrypted."});
     if (by_address) {
         // the last host's address is theirs, not for whoever sees this screen
         p.choices.push_back({.id = ADDRESS, .text = "Host's Address", .value = address.empty() ? "" : "Saved",
@@ -291,7 +292,7 @@ void RoomPages::build_home(RoomPage& p) const {
                                                      : "The last one is kept, out of sight. Choosing this shows it.",
                              .field = true});
         p.choices.push_back({.id = JOIN_ADDRESS, .text = "Join by Address",
-                             .help = "Joins the room at that address."});
+                             .help = "Joins the room at that address. Not encrypted."});
     }
     p.choices.push_back({.id = CODE, .text = "Room Code", .value = dashed(tried),
                          .help = "The code the host gives you.", .field = true});

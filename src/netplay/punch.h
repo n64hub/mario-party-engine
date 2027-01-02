@@ -46,15 +46,17 @@ const char* to_string(NatKind k);
 
 // What one side gives the other through the mailbox.
 struct Candidates {
-    int version = 2;         // of the line: 1 is a game from before IPv6 (0.2.31 and older), told to update
+    int version = 3;         // of the line: 1 is a game from before IPv6, 2 one before the seal; both told to update
     uint64_t nonce = 0;
     NatKind nat = NatKind::Unknown;
+    SealKey seal = no_seal;  // the host's: the key its room's packets and its match's are sealed under (udp.h)
     std::vector<Addr> addrs; // at most kMaxCandidates
 };
 constexpr size_t kMaxCandidates = 8;
 
-// One line, "mpp2 <nonce, 16 hex> <nat> <address:port>...", an IPv6 address in brackets, and back. A version 1 line
-// ("mpp1") is the same with IPv4 addresses alone. decode() refuses anything else.
+// One line, "mpp3 <nonce, 16 hex> <nat> <the seal's key, 64 hex, or -> <address:port>...", an IPv6 address in brackets,
+// and back. A version 2 line ("mpp2") has no key, a version 1 line IPv4 addresses alone too. decode() refuses anything
+// else. The line holds the room's key, so it is for the mailbox's sealed notes alone.
 std::string encode(const Candidates& c);
 bool decode(std::string_view line, Candidates& out);
 // The version a line says it is, readable or not (0: no line at all).

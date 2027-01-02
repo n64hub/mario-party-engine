@@ -4,6 +4,10 @@
 //   code     codes read back to their secret, in any case and with or without dashes; 0/O/1/I and the wrong length
 //            are not codes; one letter changed is a typo nearly always; each secret its own room key
 //   ntfy     the note out of ntfy's JSON lines: messages only
+//   seal     a room's packets (seal.h): each size there and back; one changed anywhere, under another key, cut short,
+//            sent twice, its sender's own, or too far behind is refused, and one a little behind is not; the key as text
+//   socket   a sealed socket (udp.h): what it sends is unreadable on the network; of what is sent to it, only sealed
+//            packets and those let by in the clear come out, and the rest doesn't end the wait; a move takes the key
 //
 // Run with no arguments for all of them, or name some. Exit code 0 when all pass.
 #include <cstdio>
@@ -12,10 +16,13 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../mailbox.h"
 #include "../room_code.h"
+#include "../seal.h"
+#include "../udp.h"
 
 using namespace netplay;
 
@@ -180,13 +187,138 @@ void ntfy() {
     CHECK(!mailbox_parse_line("not json", id, msg), "not JSON");
 }
 
+SealKey a_key(uint8_t first) {
+    SealKey k;
+    for (size_t i = 0; i < k.size(); i++) k[i] = uint8_t(first + i);
+    return k;
+}
+
+void seal() {
+    PacketSeal a(a_key(1), nullptr), b(a_key(1), nullptr), stranger(a_key(2), nullptr);
+    std::vector<uint8_t> in(1400), sealed(PacketSeal::MAX_SEALED), out(PacketSeal::MAX_SEALED);
+    std::mt19937 rng(5);
+    for (auto& x : in) x = uint8_t(rng());
+    for (size_t n : {1, 15, 16, 17, 33, 300, 1368, 1400}) {
+        const size_t m = a.seal(in.data(), n, sealed.data());
+        CHECK(m == n + PacketSeal::OVERHEAD, "%zu bytes sealed in %zu", n, m);
+        for (size_t at = 0; at < m; at += m < 100 ? 1 : 37) {
+            sealed[at] ^= 4;
+            CHECK(b.open(sealed.data(), m, out.data()) == 0, "%zu bytes, byte %zu changed", n, at);
+            sealed[at] ^= 4;
+        }
+        CHECK(b.open(sealed.data(), m - 1, out.data()) == 0, "%zu bytes cut short", n);
+        CHECK(stranger.open(sealed.data(), m, out.data()) == 0, "%zu bytes opened with another key", n);
+        CHECK(a.open(sealed.data(), m, out.data()) == 0, "%zu bytes taken by their own sender", n);
+        CHECK(b.open(sealed.data(), m, out.data()) == n && std::memcmp(out.data(), in.data(), n) == 0, "%zu bytes", n);
+        CHECK(b.open(sealed.data(), m, out.data()) == 0, "%zu bytes taken twice", n);
+    }
+    CHECK(a.seal(in.data(), 0, sealed.data()) == 0, "nothing sealed");
+    std::vector<uint8_t> big(PacketSeal::MAX_SEALED);
+    CHECK(a.seal(big.data(), big.size() - PacketSeal::OVERHEAD + 1, sealed.data()) == 0, "too much sealed");
+
+    // in any order: every packet once, back to WINDOW behind the newest
+    std::vector<std::vector<uint8_t>> sent;
+    for (uint32_t i = 0; i < 5000; i++) {
+        std::vector<uint8_t> p(4 + PacketSeal::OVERHEAD);
+        a.seal((const uint8_t*)&i, 4, p.data());
+        sent.push_back(p);
+    }
+    auto takes = [&](size_t i) { return b.open(sent[i].data(), sent[i].size(), out.data()) == 4; };
+    const size_t W = size_t(PacketSeal::WINDOW);
+    CHECK(takes(2000) && takes(2000 - W + 1) && !takes(2000 - W), "the window's end");
+    for (size_t at = 1500; at < 3000; at += 50) {  // fifties, each backwards, and all of them twice
+        for (size_t i = 50; i-- > 0;) {
+            if (at + i != 2000) CHECK(takes(at + i), "packet %zu, out of order", at + i);
+        }
+        for (size_t i = 0; i < 50; i++) CHECK(!takes(at + i), "packet %zu again", at + i);
+    }
+    CHECK(takes(4999) && !takes(4999) && !takes(2999) && takes(4999 - W + 1) && takes(4998), "a jump past the window");
+    // other senders come, one at a time: this one, heard all along, is still known
+    for (int i = 0; i < 100; i++) {
+        PacketSeal other(a_key(1), nullptr);
+        const size_t m = other.seal(in.data(), 20, sealed.data());
+        CHECK(b.open(sealed.data(), m, out.data()) == 20 && b.open(sealed.data(), m, out.data()) == 0, "sender %d", i);
+        CHECK(takes(size_t(4100 + i)) && !takes(4999), "the first sender, after %d others", i);
+    }
+
+    SealKey k{};
+    const std::string text = seal_key_text(a_key(0xF0));
+    CHECK(text.size() == 64 && text.rfind("f0f1f2", 0) == 0, "%s", text.c_str());
+    CHECK(parse_seal_key(text, k) && k == a_key(0xF0), "a key's text read back");
+    std::string upper = text;
+    upper[0] = 'F';
+    for (const std::string& bad : {std::string(), text.substr(1), text + "0", upper, std::string(64, '0')}) {
+        CHECK(!parse_seal_key(bad, k), "\"%s\" read as a key", bad.c_str());
+    }
+
+    // what it costs: shown, not checked
+    for (size_t n : {150, 1368}) {
+        const int64_t t = now_us();
+        for (int i = 0; i < 2000; i++) b.open(sealed.data(), a.seal(in.data(), n, sealed.data()), out.data());
+        std::printf("  %zu bytes sealed and opened in %.1f us\n", n, double(now_us() - t) / 2000);
+    }
+}
+
+void socket_sealed() {
+    auto in_clear = [](const uint8_t* p, size_t n) { return n == 3 && p[0] == 'o'; };
+    UdpSocket a, b, plain;
+    CHECK(a.open(0) && b.open(0) && plain.open(0), "three sockets");
+    auto at = [](const UdpSocket& s) { return Addr{0x7F000001u, s.local_addr().port}; };
+    a.seal(a_key(1), in_clear);
+    b.seal(a_key(1), in_clear);
+    CHECK(a.seal_key() == a_key(1) && plain.seal_key() == no_seal, "the sockets' keys");
+    const std::string word = "MPLB the host's address is 203.0.113.9";
+    uint8_t buf[2048];
+    Addr from;
+    auto got = [&](UdpSocket& s, int ms) {
+        const int n = s.recv_from(buf, sizeof buf, from, ms);
+        return n < 0 ? std::string("error") : std::string((const char*)buf, size_t(n));
+    };
+    CHECK(a.send_to(at(b), word.data(), word.size()), "sent");
+    CHECK(got(b, 1000) == word && from == at(a), "sealed to sealed");
+    a.send_to(at(plain), word.data(), word.size());
+    std::string wire = got(plain, 1000);
+    CHECK(wire.size() == word.size() + PacketSeal::OVERHEAD && wire.rfind("MPSL", 0) == 0, "%zu bytes", wire.size());
+    for (size_t i = 0; i + 4 <= word.size(); i++) {
+        CHECK(wire.find(word.substr(i, 4)) == std::string::npos, "\"%s\" in the clear", word.substr(i, 4).c_str());
+    }
+    a.send_to(at(plain), "old", 3);
+    CHECK(got(plain, 1000) == "old", "let by on the way out");
+    plain.send_to(at(a), "old", 3);
+    CHECK(got(a, 1000) == "old" && from == at(plain), "let by on the way in");
+
+    // packets in the clear, and one of the network's own sent on, don't end the wait for a sealed one
+    std::thread late([&] {
+        for (int i = 0; i < 5; i++) plain.send_to(at(b), word.data(), word.size());
+        plain.send_to(at(b), wire.data(), wire.size());
+        plain.send_to(at(b), wire.data(), wire.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        a.send_to(at(b), "last", 4);
+    });
+    CHECK(got(b, 2000) == word, "a sealed packet is taken, whoever brings it");
+    CHECK(got(b, 2000) == "last", "once");
+    late.join();
+    int64_t t = now_ms();
+    plain.send_to(at(b), word.data(), word.size());
+    CHECK(got(b, 100).empty() && now_ms() - t >= 90, "nothing came, after %lld ms", (long long)(now_ms() - t));
+
+    UdpSocket moved = std::move(a);
+    CHECK(moved.seal_key() == a_key(1) && a.seal_key() == no_seal, "moved, key and all");
+    UdpSocket again;
+    again = std::move(moved);
+    again.send_to(at(b), "moved", 5);
+    CHECK(got(b, 1000) == "moved", "sealed after the moves");
+    again.close();
+    CHECK(again.seal_key() == no_seal, "closed");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     struct Test {
         const char* name;
         std::function<void()> run;
-    } tests[] = {{"gcm", gcm}, {"code", code}, {"ntfy", ntfy}};
+    } tests[] = {{"gcm", gcm}, {"code", code}, {"ntfy", ntfy}, {"seal", seal}, {"socket", socket_sealed}};
     for (const Test& t : tests) {
         bool wanted = argc < 2;
         for (int i = 1; i < argc; i++) wanted |= std::strcmp(argv[i], t.name) == 0;

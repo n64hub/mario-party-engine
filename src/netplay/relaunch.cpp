@@ -172,6 +172,7 @@ std::string match_text(const HandedMatch& m) {
     std::string t = "mpm1 role=" + std::string(role_word(c.role)) + " port=" + std::to_string(m.port) +
                     " seats=" + std::to_string(c.seats) + " delay=" + std::to_string(c.delay) + " key=" + key +
                     " save=" + (m.new_save ? "new" : "host") + " upnp=" + (m.forwarded ? "1" : "0");
+    if (c.seal != no_seal) t += " seal=" + seal_key_text(c.seal);
     if (m.ip6.port) t += " ip6=" + to_string(m.ip6);
     if (c.role == Role::Join) t += " host=" + to_string(c.host) + " seat=" + std::to_string(c.want_seat);
     if (!c.port_map.empty()) t += " ports=" + c.port_map;
@@ -234,6 +235,8 @@ bool parse_match_text(const std::string& text, HandedMatch& out, std::string& wh
             if (v.size() != 16 || !number(v, n, 16)) return bad(word);
             c.key = n;
             has_key = true;
+        } else if (k == "seal") {
+            if (!parse_seal_key(v, c.seal)) return bad(word);
         } else if (k == "save") {
             if (v != "new" && v != "host") return bad(word);
             out.new_save = v == "new";
@@ -383,6 +386,7 @@ bool open_match(const HandedMatch& h, Lobby::Match& out, std::string& why, int w
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }
+    sock.seal(h.config.seal, punch_is_probe);
     out = Lobby::Match{};
     out.config = h.config;
     test_settings_from_env(out.config);

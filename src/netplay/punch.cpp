@@ -109,6 +109,7 @@ std::string encode(const Candidates& c) {
     char head[48];
     snprintf(head, sizeof head, "mpp%d %016llx %s", c.version, (unsigned long long)c.nonce, to_string(c.nat));
     std::string s = head;
+    if (c.version > 2) s += " " + (c.seal == no_seal ? std::string("-") : seal_key_text(c.seal));
     for (size_t i = 0; i < c.addrs.size() && i < kMaxCandidates; i++)
         if (c.version > 1 || !c.addrs[i].is6()) s += " " + to_string(c.addrs[i]);
     return s;
@@ -131,11 +132,13 @@ bool decode(std::string_view line, Candidates& out) {
         while (i < line.size() && line[i] != ' ') i++;
         if (i > start) words.push_back(line.substr(start, i - start));
     }
-    if (words.size() < 3 || words.size() > 3 + kMaxCandidates || (words[0] != "mpp1" && words[0] != "mpp2") ||
-        words[1].size() != 16)
+    if (words.size() < 3 || (words[0] != "mpp1" && words[0] != "mpp2" && words[0] != "mpp3") || words[1].size() != 16)
         return false;
     Candidates c;
     c.version = words[0][3] - '0';
+    const size_t first = c.version > 2 ? 4 : 3;  // the addresses
+    if (words.size() < first || words.size() > first + kMaxCandidates) return false;
+    if (c.version > 2 && words[3] != "-" && !parse_seal_key(words[3], c.seal)) return false;
     for (char ch : words[1]) {
         int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
         if (d < 0) return false;
@@ -145,7 +148,7 @@ bool decode(std::string_view line, Candidates& out) {
     while (k < 5 && words[2] != kNatNames[k]) k++;
     if (k == 5) return false;
     c.nat = (NatKind)k;
-    for (size_t w = 3; w < words.size(); w++) {
+    for (size_t w = first; w < words.size(); w++) {
         Addr a;
         if (!parse_addr(words[w], a) || (a.is6() && c.version == 1)) return false;
         add_unique(c.addrs, a);

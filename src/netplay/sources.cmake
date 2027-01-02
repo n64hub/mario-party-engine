@@ -19,6 +19,7 @@ set(MP_NETPLAY_CORE_SOURCES
     room_code.cpp
     room_open.cpp
     room_pages.cpp
+    seal.cpp
     session.cpp
     sha256.cpp
     stun.cpp

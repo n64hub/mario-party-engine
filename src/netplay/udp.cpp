@@ -2,11 +2,15 @@
 
 #include "udp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #ifdef _MSC_VER
@@ -184,7 +188,8 @@ bool resolve(const char* host, uint16_t port, Addr& out) {
 
 UdpSocket::~UdpSocket() { close(); }
 
-UdpSocket::UdpSocket(UdpSocket&& o) noexcept : fd_(o.fd_), fd6_(o.fd6_), deaf6_(o.deaf6_) {
+UdpSocket::UdpSocket(UdpSocket&& o) noexcept
+    : fd_(o.fd_), fd6_(o.fd6_), seal_(std::move(o.seal_)), deaf6_(o.deaf6_) {
     o.fd_ = o.fd6_ = kNoSocket;
 }
 
@@ -193,10 +198,45 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& o) noexcept {
         close();
         fd_ = o.fd_;
         fd6_ = o.fd6_;
+        seal_ = std::move(o.seal_);
         deaf6_ = o.deaf6_;
         o.fd_ = o.fd6_ = kNoSocket;
     }
     return *this;
+}
+
+void UdpSocket::seal(const SealKey& key, bool (*in_clear)(const uint8_t* p, size_t n)) {
+    seal_ = key == no_seal ? nullptr : std::make_shared<PacketSeal>(key, in_clear);
+}
+
+SealKey UdpSocket::seal_key() const { return seal_ ? seal_->key() : no_seal; }
+
+bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    if (!seal_ || seal_->in_clear(p, size)) return put(to, data, size);
+    uint8_t out[PacketSeal::MAX_SEALED];
+    const size_t n = seal_->seal(p, size, out);
+    return n && put(to, out, n);
+}
+
+int UdpSocket::recv_from(void* buf, size_t cap, Addr& from, int timeout_ms) {
+    if (!seal_) return get(buf, cap, from, timeout_ms);
+    uint8_t in[PacketSeal::MAX_SEALED], plain[PacketSeal::MAX_SEALED];
+    const int64_t until = now_ms() + timeout_ms;
+    // What fails the check doesn't end the wait; only so many a call, so that a flood can't hold the caller here.
+    for (int k = 0; k < 64; k++) {
+        Addr at;
+        const int n = get(in, sizeof in, at, k == 0 ? timeout_ms : int(std::max<int64_t>(0, until - now_ms())));
+        if (n <= 0) return n;
+        const bool clear = seal_->in_clear(in, size_t(n));
+        const size_t size = clear ? size_t(n) : seal_->open(in, size_t(n), plain);
+        if (!size) continue;
+        from = at;
+        const size_t fits = std::min(size, cap);
+        memcpy(buf, clear ? in : plain, fits);
+        return int(fits);
+    }
+    return 0;
 }
 
 #ifndef __EMSCRIPTEN__  // a page's room socket is WebRTC data channels (webrtc.cpp)
@@ -261,10 +301,11 @@ void UdpSocket::close() {
     if (fd_ != kNoSocket) close_native(fd_);
     if (fd6_ != kNoSocket) close_native(fd6_);
     fd_ = fd6_ = kNoSocket;
+    seal_.reset();
     deaf6_ = false;
 }
 
-bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
+bool UdpSocket::put(Addr to, const void* data, size_t size) {
     if (to.is6()) {
         if (fd6_ == kNoSocket) return false;
         sockaddr_in6 sa6 = to_sockaddr6(to);
@@ -276,7 +317,7 @@ bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
                   sizeof sa) == (int)size;
 }
 
-int UdpSocket::recv_from(void* buf, size_t cap, Addr& from, int timeout_ms) {
+int UdpSocket::get(void* buf, size_t cap, Addr& from, int timeout_ms) {
     if (fd_ == kNoSocket) return -1;
     const bool both = fd6_ != kNoSocket && !deaf6_;
 #ifdef _WIN32

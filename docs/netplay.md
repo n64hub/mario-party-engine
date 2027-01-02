@@ -17,10 +17,11 @@ connectivity checks for the punch itself. No other project's punch code was read
    - the PC's IPv6 address, where it has one. The IPv6 half is a second system socket behind the same `UdpSocket`,
      bound to that one address, since a PC has several and changes the temporary one about daily. No router changes an
      IPv6 address, so no server is asked for it.
-2. **Swap.** The two exchange one line each, `mpp2 <nonce> <nat> <address:port>...` (an IPv6 address in brackets, at
-   most 8 in all), through the room's mailbox (room codes, below). The nonce is random per attempt; a probe carrying
-   both sides' nonces is the only thing the punch takes as the peer's. `mpp1`, with IPv4 addresses alone, is what a game
-   from before IPv6 sends.
+2. **Swap.** The two exchange one line each, `mpp3 <nonce> <nat> <key> <address:port>...` (an IPv6 address in
+   brackets, at most 8 in all), through the room's mailbox (room codes, below). The nonce is random per attempt; a probe
+   carrying both sides' nonces is the only thing the punch takes as the peer's. The key is the one the room's packets are
+   sealed under (Sealed packets, below), in the host's line; a guest's has `-` there. Older games' lines have no key:
+   `mpp2`, and `mpp1`, which has IPv4 addresses alone.
 3. **Punch.** Both send 22-byte probes (starting `MPHP`) to every address of the other's every 50 ms, IPv4 and IPv6 at
    once. A probe out through a router (or, over IPv6, its firewall) opens it for answers from that address, so once
    both have sent, probes get through both ways. Each probe is an ASK, answered to where it came from; an ANSWER from
@@ -58,10 +59,28 @@ Reading is one stream (`GET <server>/<topic>/json?since=all`) on a thread of its
   line and punches to it (`punch()`, step 3); the punched socket joins the room and plays the match.
 - **When it fails**, the page says why: a typo in the code; the mailbox can't be reached; no room has that code (no
   host's line came); or the punch's sentence (step 4). Each points to the host's address.
-- **Another version.** Both need the same one. A guest whose host's line is `mpp1` is told at once that the host's game
-  is older and must be updated, and one whose host's line is newer than `mpp2` that theirs must be. An older guest
-  can't read an `mpp2` line and would wait for nothing, so when its `mpp1` line comes the host posts an `mpp1` line too
-  (its IPv4 addresses), punches the old way, and the room refuses it: "Your game is older than the host's: update it."
+- **Another version.** Both need the same one. A guest whose host's line is `mpp1` or `mpp2` is told at once that the
+  host's game is older and must be updated, and one whose host's line is newer than `mpp3` that theirs must be. An
+  `mpp2` guest says the same of an `mpp3` line. An `mpp1` guest can't read one and would wait for nothing, so when its
+  line comes the host posts an `mpp1` line too (its IPv4 addresses, and no key), punches the old way, and the room
+  refuses it in the clear: "Your game is older than the host's: update it."
+
+### Sealed packets
+
+In a room with a room code, every packet of the room and of its match is encrypted and signed (`src/netplay/seal.h`;
+`UdpSocket::seal`, `udp.h`). The host makes a random 256-bit key for the room and sends it in its line, inside the sealed
+note, so only holders of the code get it. From then on the socket seals all it sends and drops all that isn't sealed
+under the key, before the room or the match sees it. The key goes with the socket into the match (`Config::seal`), into a
+new copy of the program and into the file a player's return uses (below).
+
+A sealed packet is `MPSL`, the sender's random 6-byte number, a 6-byte count, the packet under AES-256-GCM (the number
+and the count are its nonce) and the 16-byte tag: 32 bytes more than the packet. Each packet is taken once: the receiver
+remembers the last 1024 counts of each sender, and drops anything older. Sealing and opening one takes about 15 µs for
+a match's usual packet and 75 µs for the largest, so it adds no lag.
+
+Two kinds of packet go in clear: the punch's probes (two nonces and no more), and, at the host of a room, an older
+game's request to join with the host's answer that it must update. A room joined by address has no secret way to hand out
+a key, so it is not encrypted, and the screen says so. A page's data channels are encrypted by the browser (DTLS).
 
 `MPNET_MAILBOX` names another ntfy server (`http://` too, for a test's stand-in), or `off` for no room codes.
 `MPNET_STUN` replaces the STUN servers (`host:port,host:port`). `MPNET_IPV6=0` leaves IPv6 out, and an address of this
@@ -73,7 +92,7 @@ PC's there is used in place of the one it reaches the internet from (a test's `:
 | --- | --- | --- |
 | `stun.l.google.com:19302`, `stun1.l.google.com:19302` (Google) | the public address (gather, step 1), over IPv4 only | the player's public IPv4 address and port; a 20-byte request with no other data |
 | `stun.cloudflare.com:3478` (Cloudflare) | the same, when a Google server does not answer | the same |
-| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address (IPv4 or IPv6), as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 400 characters; the host's a second one when an older game joins), which holds the player's punch line (public, LAN and IPv6 addresses and ports, the router's address inside its internet provider's network, NAT kind, a random nonce) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
+| `ntfy.sh` | the room's mailbox (the swap, step 2), only for a room with a room code | each player's public IP address (IPv4 or IPv6), as any website does; a topic named by a hash of the room's secret (`mpnet-` and 24 hex digits); one POST per player of a sealed note (AES-256-GCM, base64url, 100 to 500 characters; the host's a second one when an older game joins), which holds the player's punch line (public, LAN and IPv6 addresses and ports, the router's address inside its internet provider's network, NAT kind, a random nonce, and in the host's the key the room's packets are sealed under) and which only someone with the code can open; the User-Agent `mario-party-engine-netplay`; and the header `X-Firebase: no`, so ntfy does not pass it on to Firebase. ntfy keeps a note 12 hours at most |
 | the home router's UPnP service (on the LAN only) | opening the host's port (UPnP, Online play's screen), only when hosting by address:port; and asking the router its internet address, when hosting or joining by room code | an SSDP search sent to 239.255.255.250:1900, which every UPnP device on the home network hears; then HTTP to the router: its internet address asked, and by address:port one UDP forward of the room's port to this PC's LAN address added, renewed every 20 minutes and removed at the end. Nothing goes past the router |
 
 Only the first two STUN servers that answer are asked. Nothing else leaves the PC before the players are connected, and
@@ -118,17 +137,24 @@ the gathering and the punch itself (ICE, through the same STUN servers as the de
 ### What the network can and can't do
 
 Every packet path was reviewed before online play shipped (A1's core, A3's room and menu, A5's punch, room codes and
-mailbox). In short: the packets are not encrypted, so anyone who can see them can read them and send their own, but
-anyone who can't see them can't take a seat, move one, end a match or change a frame.
+mailbox). In short: with a room code the packets are encrypted, and someone who sees them can't read them or send their
+own. In a room joined by address they are not, so anyone who can see them can do both; anyone who can't see them can't
+take a seat, move one, end a match or change a frame.
 
-- **What goes in clear.** The core's packets (`MPNP`) and the room's (`MPLB`) are plain UDP: the pads, names, pings,
-  the game check's lines, the save and the room's 64-bit key. Someone on the way (the same Wi-Fi, a router, the
-  internet company) can read all of it and send packets as any player: end the match, or play someone's pads. Only
-  the mailbox's notes are sealed (AES-256-GCM, above). Sealing every packet would close this in room-code rooms only
-  (an address room has no secret to seal with), and it is not done.
+- **What is sealed** (Sealed packets, above). In a room with a room code: the core's packets (`MPNP`) and the room's
+  (`MPLB`), so the pads, names, pings, the game check's lines and the save. Someone on the way (the same Wi-Fi, a router,
+  the internet company) sees who sends to whom, how much and when, and can drop or delay packets, but not read, change,
+  forge or repeat them. A packet kept from before a match moved to a new copy of the program can be sent once to that
+  copy, which remembers no counts yet; the match drops it, as it is of an earlier start.
+- **What the seal doesn't do.** All of a room share one key, so it keeps strangers out and not the room's own players
+  from each other: for that there are the seats' secrets, below. And it hides no address: the players of a room send
+  straight to each other, so each can see the others' IP addresses. Online Play's first page says so.
+- **What goes in clear.** Everything, in a room joined by address, which has no secret to seal with. Someone on the way
+  can read all of it, the room's 64-bit key too, and send packets as any player: end the match, or play someone's pads.
+  The rest of this list is what holds there, and among the players of a room with a code.
 - **The keys.** An address room's key is `room_key(game_id)`, which anyone can work out: it keeps other programs' and
-  other games' packets out, nothing more. A room code's key comes from the code's secret, so nobody can guess it, but
-  it goes in clear, so anyone on the way has it.
+  other games' packets out, nothing more. A room code's key comes from the code's secret, so nobody can guess it, and
+  it goes only in sealed packets.
 - **A seat is its address and its secret.** HELLO (only ever to the host) and PONG (only ever to a guest) carry the
   room's key. In its PONG, sent to that address alone, the host gives each seat a random 64-bit secret; every other
   packet's key is the room's key XOR the seat's secret, either way. So a packet with only the room's key (from any
@@ -141,9 +167,9 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **A seat is given back only to who had it** (A player's return, below). The new copy's HELLO carries the room's key
   XOR the seat's secret, which only the host and that seat's copy were ever sent; with the room's key alone it is
   dropped, and in a match that starts again even the first HELLO and PONG must have the secret. So a stranger, or
-  another player of the room, can't take the seat of a player who dropped, or make the match start again. Someone on
-  the way, who can read the secret, can: they could play that seat's pads before too. The returning copy passes the
-  same game check as at the first start. The secret is kept outside the program in one place, the match's file beside
+  another player of the room, can't take the seat of a player who dropped, or make the match start again. In a room
+  joined by address, someone on the way, who can read the secret, can: they could play that seat's pads before too. The
+  returning copy passes the same game check as at the first start. The secret is kept outside the program in one place, the match's file beside
   the game's settings (`src/netplay/return_match.h`): for this user alone (its permissions on Linux and macOS, the
   user's own folder on Windows), good for that one match, and removed as the match ends. Whoever can read it can read
   the player's saves and settings as well. A match goes back to the same turn at most 3 times, so nobody can hold a
@@ -192,9 +218,10 @@ anyone who can't see them can't take a seat, move one, end a match or change a f
 - **The mailbox** (room codes). ntfy.sh sees each player's public IP, when they post and read, the topic, the sealed
   notes' sizes and the User-Agent `mario-party-engine-netplay`: so which IPs met in one room, but not the notes'
   addresses, names or anything of the game. The code's 56 random bits can't be guessed through the mailbox, but the
-  topic and the room's key are each a SHA-256 of the secret, so whoever has one (ntfy, or anyone on the way who reads
-  a packet) can find the code offline in about 2^55 SHA-256s: weeks on one graphics card, hours on many. By then the
-  room is long closed, and the code gives no more than they already see.
+  topic is a SHA-256 of the secret, so whoever has it (ntfy; on the way it goes inside HTTPS) can find the code offline
+  in about 2^55 SHA-256s: weeks on one graphics card, hours on many. By then the room is long closed. But the host's
+  note holds the key the packets were sealed under, so someone who kept both the note and the match's packets could then
+  read that match: its pads, names and save.
 - **Punching.** Every holder of the code reads every line. A guest takes the host's probes only from the host's own
   addresses (its line's, whatever the port), so another holder can't answer as the host. One kind of address is taken
   that no line names: 100.64.0.0/10, because between two homes behind one provider's NAT a probe comes from the other
@@ -241,14 +268,16 @@ sudo tools/netplay/test_punch.sh      # from the engine's root
 `punch_cli selftest` (the ctest `netplay_punch`) checks the STUN parsing against RFC 5769's sample response, the
 candidate line and its versions, malformed input, which addresses a probe is taken from, and two sides on one machine
 ending on the same way, over IPv4 and `::1`; `netplay_room_code` (a ctest) checks the AES-GCM against NIST's vectors,
-the codes and their typos, and reading ntfy's lines. `netplay_upnp` (a ctest) runs UPnP against a stand-in router on
+the codes and their typos, reading ntfy's lines, and the seal: packets changed, repeated, late, under another key or in
+clear, on their own and through sockets (`netplay_lobby sealed` and `netplay_relaunch` check that the room's key goes on
+into the match and the new copy). `netplay_upnp` (a ctest) runs UPnP against a stand-in router on
 127.0.0.1 (the SSDP answer, the description file, the SOAP calls with a real router's error codes): the forward added
 as it should be and removed when it goes, a port another PC has, a router that keeps only permanent forwards, a router
 behind another one, a forward of ours left by a crash, no router, a router without forwarding, chunked answers.
 
 `tools/netplay/test_room_code.py` runs room codes between processes on one machine, as engine CI does: a host and two
-guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch;
-that the server got only sealed notes on a topic that isn't the code; the typo and no-room refusals; a host's line of an
+guests by code over the stand-in mailbox and two STUN servers (`stun_server.py`), playing a match with no mismatch
+on sealed sockets; that the server got only sealed notes on a topic that isn't the code; the typo and no-room refusals; a host's line of an
 older and a newer version refused with which of the two must update, and an older guest answered with a line it can
 read (`netplay_emu --note`); and a host and a
 guest by code that each hand the match to a new copy of `netplay_emu` (`--relaunch`, Starting the game again into a
@@ -837,7 +866,7 @@ with different counts, and it stayed black (its `mp1_facts_boot`).
 - starts the program again with `--game <this game>` (the runtime's own switch: the game starts straight away, with no
   start menu; the game's `main` must give the runtime its arguments, `cfg.argc` and `cfg.argv`, or the new copy stops at
   the start menu), with the match in its environment as `MPNET_MATCH` (a line of text: the role, the port, the seats, the
-  delay, the room's key, the save, the host's address for a guest, every player's addresses for the host, and this PC's
+  delay, the room's key and the one its packets are sealed under, the save, the host's address for a guest, every player's addresses for the host, and this PC's
   IPv6 address and port when the room's socket had one); on
   Windows it is handed the console's handles and no other;
 - and quits this copy (`ultramodern::quit`).

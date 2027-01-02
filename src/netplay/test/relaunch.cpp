@@ -45,7 +45,7 @@ void set_env(const char* name, const std::string& value) {
 bool same(const HandedMatch& a, const HandedMatch& b) {
     const Config &x = a.config, &y = b.config;
     bool ok = x.role == y.role && x.port == y.port && x.host == y.host && x.want_seat == y.want_seat &&
-              x.seats == y.seats && x.delay == y.delay && x.key == y.key && x.port_map == y.port_map &&
+              x.seats == y.seats && x.delay == y.delay && x.key == y.key && x.seal == y.seal && x.port_map == y.port_map &&
               a.port == b.port && a.ip6 == b.ip6 && a.new_save == b.new_save && a.forwarded == b.forwarded;
     for (int s = 0; s < MAX_SEATS; s++) ok = ok && x.seat_addr[s] == y.seat_addr[s] && x.peer_via[s] == y.peer_via[s];
     ok = ok && x.again == y.again && x.gen == y.gen && x.returns == y.returns && x.go_on == y.go_on;
@@ -64,6 +64,7 @@ void text() {
     parse_addr("198.51.100.2:40000", host.config.seat_addr[2]);
     host.port = host.config.port = 50000;
     host.forwarded = true;
+    for (size_t i = 0; i < host.config.seal.size(); i++) host.config.seal[i] = uint8_t(200 + i);
     HandedMatch back;
     std::string why;
     CHECK(parse_match_text(match_text(host), back, why));
@@ -102,7 +103,8 @@ void text() {
     std::string good = match_text(guest);
     for (const std::string& t : {std::string(""), std::string("mpm2 ") + good.substr(5), good + " colour=red",
                                  good + " seats=9", good + " delay=x", good + " addr9=1.2.3.4:5", good + " ip6=1.2.3.4:5",
-                                 good + " again=0", good + " secret4=0000000000000001", good + " secret1=1",
+                                 good + " again=0", good + " seal=12", good + " seal=" + std::string(64, '0'),
+                                 good + " secret4=0000000000000001", good + " secret1=1",
                                  std::string("mpm1 role=host port=5000"), std::string("mpm1 role=join port=5000 key=0000000000000001")}) {
         why.clear();
         CHECK(!parse_match_text(t, back, why));
@@ -124,6 +126,7 @@ void take() {
     HandedMatch h;
     h.config.role = Role::Host;
     h.config.key = 42;
+    h.config.seal.fill(9);
     h.port = port;
     // the test settings, with no MPNET_HOST, MPNET_JOIN or MPNET_REPLAY beside them
     set_env("MPNET_LOG", "a-folder");
@@ -133,6 +136,7 @@ void take() {
     CHECK(why.empty());
     CHECK(m.socket.is_open() && m.socket.local_addr().port == port);
     CHECK(m.config.role == Role::Host && m.config.key == 42);
+    CHECK(m.config.seal == h.config.seal && m.socket.seal_key() == h.config.seal);  // sealed as the room was
     CHECK(m.config.log_dir == "a-folder" && m.config.give_up_ms == 7000);
     set_env("MPNET_LOG", "");
     set_env("MPNET_GIVE_UP", "");
