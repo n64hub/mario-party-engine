@@ -50,7 +50,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-$CXX -std=c++17 -O1 -Wall -Wextra -Werror -Isrc/netplay src/netplay/udp.cpp src/netplay/stun.cpp \
+$CXX -std=c++17 -O1 -Wall -Wextra -Werror -Isrc/netplay src/netplay/udp.cpp src/netplay/seal.cpp src/netplay/stun.cpp \
     src/netplay/punch.cpp tools/netplay/punch_cli.cpp -o "$work/punch_cli" -pthread
 "$work/punch_cli" selftest
 # The netplay core as CMake builds it (src/netplay/sources.cmake, its core list) and the emulated player, for the room code cases.
@@ -163,8 +163,8 @@ expect vpn selftest.log "selftest: ok"
 
 # Nothing gets in unasked: b1 only listens (--no-probe on x), a1 probes b1's public address.
 pair unasked b1 a1 1 1 --no-probe
-expect unasked x.log "gather: mpp2 [0-9a-f]* cone 203.0.113.20:"
-expect unasked y.log "gather: mpp2 [0-9a-f]* cone 203.0.113.10:"
+expect unasked x.log "gather: mpp3 [0-9a-f]* cone - 203.0.113.20:"
+expect unasked y.log "gather: mpp3 [0-9a-f]* cone - 203.0.113.10:"
 expect unasked x.log "punch: failed No reply got through"
 
 pair cone a1 b1 0 0
@@ -237,7 +237,7 @@ ip netns exec ra iptables -t nat -F POSTROUTING
 ip netns exec ra iptables -t nat -A POSTROUTING -o ra-w -j MASQUERADE --random-fully
 ip netns exec ra conntrack -F 2>/dev/null || true
 pair symmetric a1 b1 1 1
-expect symmetric x.log "gather: mpp2 [0-9a-f]* symmetric "
+expect symmetric x.log "gather: mpp3 [0-9a-f]* symmetric - "
 expect symmetric x.log "punch: failed Your router gives each connection its own port"
 expect symmetric y.log "punch: failed The other player's router gives each connection its own port"
 
@@ -331,7 +331,7 @@ six rb b1 b
 six rc c1 c
 
 pair ipv6-unasked b1 a1 1 1 --no-probe
-expect ipv6-unasked x.log "gather: mpp2 [0-9a-f]* cone 203.0.113.20:.* \[2001:db8:b::2\]:"
+expect ipv6-unasked x.log "gather: mpp3 [0-9a-f]* cone - 203.0.113.20:.* \[2001:db8:b::2\]:"
 expect ipv6-unasked y.log "punch: failed .*Tried: the internet (IPv4), the home network and IPv6."
 
 pair ipv6 a1 b1 0 0

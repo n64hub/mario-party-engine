@@ -3,7 +3,8 @@ room code alone, through the room's mailbox (a stand-in for ntfy, mailbox_server
 servers, stun_server.py), then play a match in step. Checks:
 
     match      a host and two guests by code: each guest's punch line reaches the host through the mailbox and back,
-               both punch the host's room socket, and all three play the match with no mismatch
+               both punch the host's room socket, and all three play the match with no mismatch, on sockets sealed
+               under the room's key (udp.h), which drop every packet in the clear
     sealed     what the mailbox server was sent: notes on one topic that is not the code, no punch line or address in
                the clear, X-Firebase: no
     typo       a code with a typo is refused at once, saying so
@@ -176,6 +177,7 @@ def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
         check(rc == 0 and res.get("played") == frames,
               f"{who} played {res.get('played')}/{frames} frames (exit {rc}){'' if rc == 0 else ': ' + str(res)}")
         check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
+        check(res.get("sealed") is True, f"{who}: the match's packets are sealed")
         pings.append(res.get("ping_ms", 999))
     seats = sorted(res.get("seat", -1) for _, res in out)
     check(seats == list(range(guests + 1)), f"seats {seats}")
@@ -201,6 +203,7 @@ def test_relaunch(emu, env, frames, log_dir):
     for i, (rc, res) in enumerate(out):
         who = "host" if i == 0 else "guest"
         check(res.get("relaunched") is True, f"{who}: the match was played by a new copy ({res})")
+        check(res.get("sealed") is True, f"{who}: the new copy's packets are sealed")
         check(rc == 0 and res.get("played") == frames, f"{who} played {res.get('played')}/{frames} frames (exit {rc})")
         check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
 
@@ -238,7 +241,7 @@ def note(emu, env, code, text, log_dir, name, answer=None):
 
 
 def test_versions(emu, env, log_dir):
-    for version, says in ((1, "older version than yours"), (3, "newer version than yours")):
+    for version, says in ((1, "older version than yours"), (2, "older version than yours"), (4, "newer version than yours")):
         code = code_of(os.urandom(7))
         line = f"h mpp{version} 0123456789abcdef cone 127.0.0.1:9"
         check(note(emu, env, code, line, log_dir, f"note{version}") is not None, f"a host's version {version} line")

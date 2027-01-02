@@ -14,6 +14,8 @@
 //   ipv6      a guest over IPv6 and one that has none, in one room: they link straight over the first's other address
 //             (LobbyOptions::also_at), and the three play a match on the room's sockets
 //   older     a guest whose game is older is told to update, in its own version's packet, and gets no seat
+//   sealed    a room by code's sockets (udp.h, seal): a guest with the key joins and the match has the key; one without
+//             gets no answer, but an older game's guest is still told to update
 //   online    online play's switch (netplay::online_menu_on, which menu.cpp's add_option asks before it adds
 //             "Online"): on, unless MPNET_ONLINE is 0 (a web page: off, unless it is 1)
 //
@@ -540,6 +542,40 @@ void test_older() {
     CHECK(host->view().players.size() == 1, "no seat");
 }
 
+void test_sealed() {
+    SealKey key;
+    key.fill(7);
+    UdpSocket hs, gs, s;
+    CHECK(hs.open(0) && gs.open(0) && s.open(0), "sockets");
+    const Addr at = local(hs.local_addr().port);
+    hs.seal(key, older_lobby_packet);
+    gs.seal(key, nullptr);
+    auto host = Lobby::host(std::move(hs), options("Host"));
+    auto hi = [&](uint8_t version) {
+        Packet p(1, 0x1234, version);
+        p.u64(1).u32(0).u32(0).u8(3).u8('O').u8('l').u8('d').u8(0).u32(0).u64(0).u8(0);
+        s.send_to(at, p.b.data(), p.b.size());
+        uint8_t buf[1500];
+        Addr from;
+        int n = s.recv_from(buf, sizeof buf, from, 300);
+        return n < 25 ? std::string() : std::string((const char*)buf + 25, buf[24]);
+    };
+    CHECK(hi(4).empty(), "an answer to a guest without the key");
+    CHECK(hi(3) == "Your game is older than the host's: update it.", "an older guest isn't told");
+    auto guest = Lobby::join(std::move(gs), at, options("Ann"));
+    CHECK(wait_for([&] { return host->view().players.size() == 2; }), "Ann in");
+    guest->set_ready(true);
+    CHECK(wait_for([&] { return host->view().can_start; }), "can start");
+    host->start();
+    CHECK(wait_for([&] {
+              return host->view().stage == LobbyStage::Started && guest->view().stage == LobbyStage::Started;
+          }), "started");
+    for (Lobby* l : {host.get(), guest.get()}) {
+        Lobby::Match m = l->take_match();
+        CHECK(m.config.seal == key && m.socket.seal_key() == key, "the match has the room's key");
+    }
+}
+
 // value null: unset.
 void set_env(const char* name, const char* value) {
 #ifdef _WIN32
@@ -575,7 +611,8 @@ int main(int argc, char** argv) {
         void (*run)();
     } tests[] = {{"room", test_room}, {"differs", test_differs}, {"norom", test_no_rom_yet}, {"match", test_match},
                  {"leave", test_leave}, {"full", test_full}, {"cookie", test_cookie}, {"links", test_links},
-                 {"ipv6", test_ipv6}, {"older", test_older}, {"online", test_online}};
+                 {"ipv6", test_ipv6}, {"older", test_older},
+                 {"sealed", test_sealed}, {"online", test_online}};
     for (auto& t : tests) {
         bool want = argc < 2;
         for (int i = 1; i < argc; i++) want = want || std::strcmp(argv[i], t.name) == 0;

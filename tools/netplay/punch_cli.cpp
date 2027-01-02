@@ -179,20 +179,34 @@ static int selftest() {
     c.nonce = 0x0123456789abcdefULL;
     c.nat = NatKind::Cone;
     c.addrs = {Addr{0xcb00710a, 40000}, Addr{0x0a000002, 5000}};
-    std::string line = encode(c);
-    CHECK(line == "mpp2 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000");
+    std::string line = encode(c);  // a guest's: no key
+    CHECK(line == "mpp3 0123456789abcdef cone - 203.0.113.10:40000 10.0.0.2:5000");
     Candidates back;
     c.addrs.push_back(addr("[2001:db8::7]:5000"));
     line = encode(c);
-    CHECK(line == "mpp2 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000 [2001:db8::7]:5000");
+    CHECK(line == "mpp3 0123456789abcdef cone - 203.0.113.10:40000 10.0.0.2:5000 [2001:db8::7]:5000");
     CHECK(decode(line, back) && back.nonce == c.nonce && back.nat == c.nat && back.addrs == c.addrs);
-    CHECK(back.version == 2);
+    CHECK(back.version == 3 && back.seal == no_seal);
+    // the host's, with the room's key
+    c.seal.fill(0xa5);
+    std::string a5;
+    for (int i = 0; i < 32; i++) a5 += "a5";
+    line = encode(c);
+    CHECK(line == "mpp3 0123456789abcdef cone " + a5 + " 203.0.113.10:40000 10.0.0.2:5000 [2001:db8::7]:5000");
+    CHECK(decode(line, back) && back.seal == c.seal && back.addrs == c.addrs);
+    CHECK(!decode("mpp3 0123456789abcdef cone " + a5.substr(2) + " 1.2.3.4:5", back));  // not a whole key
+    CHECK(!decode("mpp3 0123456789abcdef cone 1.2.3.4:5", back) && !decode("mpp3 0123456789abcdef cone", back));
+    CHECK(!decode("mpp3 0123456789abcdef cone " + a5, back));  // no address
+    // version 2, a game from before the seal
+    CHECK(decode("mpp2 0123456789abcdef cone 1.2.3.4:5 [2001:db8::7]:5", back) && back.version == 2 &&
+          back.seal == no_seal && back.addrs.size() == 2);
     // version 1, a game from before IPv6: read, and written without the IPv6 address
     CHECK(decode("mpp1 0123456789abcdef cone 1.2.3.4:5", back) && back.version == 1);
     c.version = 1;
+    CHECK(encode(c).find(a5) == std::string::npos);  // and never with the key
     CHECK(encode(c) == "mpp1 0123456789abcdef cone 203.0.113.10:40000 10.0.0.2:5000");
     CHECK(!decode("mpp1 0123456789abcdef cone [2001:db8::7]:5", back));
-    CHECK(!decode("mpp3 0123456789abcdef cone 1.2.3.4:5", back));           // a newer version
+    CHECK(!decode("mpp4 0123456789abcdef cone - 1.2.3.4:5", back));         // a newer version
     CHECK(line_version("mpp1 x") == 1 && line_version("mpp3 x") == 3 && line_version("mpp12 ") == 12);
     CHECK(line_version("") == 0 && line_version("mpp") == 0 && line_version("mpp2") == 0 && line_version("mpq2 x") == 0);
     CHECK(!decode("mpp1 0123456789abcdef cone", back));                     // no address
