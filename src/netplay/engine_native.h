@@ -28,6 +28,9 @@
 //   it travels with the host's save and is in nobody's save file, so a party its players chose not to save stays
 //   unsaved. turn_saved is called on every copy, and does nothing outside a match; with size 0 once the game is back in
 //   its menus, with no party to go on with: the match would start again from its beginning, on the save as it is.
+//   What the turn is to keep of a try that is played anew (the minigame its roulette landed on, so that it isn't drawn
+//   again) goes in with mp_netplay_turn_add(at, bytes, size), over the same bytes of the party turn_saved had: still
+//   the same turn, so it doesn't count as a new one (MAX_RETURNS). Nothing without a party, or past its end.
 //   go_on fills party in and gives 1, the same on every copy from the match's start to its end, so the patch acts on it
 //   once, at its boot; it is 0, and party as it was, when the match starts again from its beginning.
 //

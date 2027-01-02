@@ -3577,4 +3577,16 @@ void split_party(const std::vector<uint8_t>& joined, std::vector<uint8_t>& save,
     split_marked(joined, save, party, PARTY_MARK);
 }
 
+bool add_to_party(std::vector<uint8_t>& joined, size_t at, const std::vector<uint8_t>& bytes) {
+    std::vector<uint8_t> save, party;
+    split_party(joined, save, party);
+    if (at > party.size() || bytes.size() > party.size() - at ||
+        std::equal(bytes.begin(), bytes.end(), party.begin() + std::ptrdiff_t(at))) {
+        return false;
+    }
+    std::copy(bytes.begin(), bytes.end(), party.begin() + std::ptrdiff_t(at));
+    joined = join_party(save, party);
+    return true;
+}
+
 }  // namespace netplay

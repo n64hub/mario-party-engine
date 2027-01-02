@@ -748,6 +748,18 @@ extern "C" void mp_netplay_turn_saved(uint8_t* rdram, recomp_context* ctx) {
     keep_way_back();
 }
 
+// void mp_netplay_turn_add(u32 at, const void* bytes, u32 size): engine_native.h.
+extern "C" void mp_netplay_turn_add(uint8_t* rdram, recomp_context* ctx) {
+    using namespace mp_netplay;
+    uint32_t at = uint32_t(ctx->r4), size = uint32_t(ctx->r6);
+    gpr from = ctx->r5;
+    if (phase != Phase::On || !playing() || !hosting || size > PARTY_MOST) return;
+    std::vector<uint8_t> now;
+    for (uint32_t i = 0; i < size; i++) now.push_back(MEM_BU(i, from));
+    // Not Session::turn_saved: the turn is the same one, and the times the match may start again in it count on.
+    if (netplay::add_to_party(match_save, at, now)) keep_way_back();
+}
+
 // u32 mp_netplay_go_on(u32* party, u32 size): engine_native.h.
 extern "C" void mp_netplay_go_on(uint8_t* rdram, recomp_context* ctx) {
     using namespace mp_netplay;
