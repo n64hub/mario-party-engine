@@ -31,18 +31,21 @@ void set_room_sound(std::function<void(netplay::RoomSound)> sound);
 // is a plain night blue. For a program whose launcher has a scene of its own; set it before the first show_room.
 void set_room_backdrop(std::function<void(recompui::Element* parent)> build);
 
-// The tabs of a program whose launcher has pages of its own: shown over the first page before the game runs, with the
-// settings' two icons (quit, close). The one with no `open` is this screen's; `open` shows another page, on the UI's
-// thread, with this screen still up: it hides every context first, as the settings' own openers do. Set it before the
-// first show_room.
+// The tabs of a program whose launcher has pages of its own: shown over the first page before the game runs, and in a
+// game where the settings opened it, with the settings' two icons (quit, close). The one with no `open` is this
+// screen's; `open` shows another page, on the UI's thread, with this screen still up: it hides every context first, as
+// the settings' own openers do. Set it before the first show_room.
 struct RoomTab {
     std::string text;
     std::function<void()> open;
 };
 void set_room_tabs(std::vector<RoomTab> tabs);
 
-// Shows the screen (any thread), over the launcher or the settings, which it hides. False, and nothing shown, where there is no online play (menu.h's game_pages_on, or
-// add_option's rules before the game runs), in a match, or while it is up already.
+// Shows the screen (any thread), over the launcher or the settings, which it hides. Over a running game's settings it is
+// in their place: Escape is Back there too, and Back closes both, to the game. A program with a tab for it there takes
+// its settings off that tab once they are hidden, from a tick in its backdrop (set_room_backdrop), which runs then too.
+// False, and nothing shown, where there is no online play (menu.h's game_pages_on, or add_option's rules before the game
+// runs), in a match, or while it is up already.
 bool show_room();
 
 // From show_room until the screen is gone and the controllers are the game's again (any thread). It stays true while

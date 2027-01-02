@@ -59,6 +59,11 @@ struct Room {
     Element* no_game = nullptr;
     OnlineScreen* screen = nullptr;
     bool in_game = false;         // the game runs behind it
+    // Opened from the settings over a running game: it is in their place, with the program's tabs, and they close with it.
+    // Until then their context stays shown with nothing drawn, as Escape would else open them again (recompui does that
+    // over a game whenever they aren't shown).
+    bool over_settings = false;
+    int after_settings = 0;       // frames left since they closed, for what the program does then from its backdrop
     std::string why;              // written before Failed
     int64_t left_at = 0;          // written before Leaving
 };
@@ -161,9 +166,10 @@ void tick() {
             look::show(r.no_game, !r.in_game);
             look::show(r.all, true);
             r.screen->clear();  // what was there last
-            r.screen->escape_is_back = !r.in_game;
+            r.screen->escape_is_back = !r.in_game || r.over_settings;
+            if (r.over_settings) config::get_config_modal()->set_display(Display::None);  // opening them draws them again
             r.screen->tabs.clear();
-            for (size_t i = 0; !r.in_game && i < r.tabs.size(); i++) {
+            for (size_t i = 0; (!r.in_game || r.over_settings) && i < r.tabs.size(); i++) {
                 r.screen->tabs.push_back(r.tabs[i].text);
                 if (!r.tabs[i].open) r.screen->tab_here = int(i);
             }
@@ -178,6 +184,21 @@ void tick() {
         case Step::Leaving:
             // With no game behind it, the page stands until the launcher does: with it gone first, a black frame shows.
             if (r.in_game) look::show(r.all, false);
+            if (r.over_settings) {
+                r.over_settings = false;
+                r.after_settings = 2;
+                r.step = Step::Hiding;
+                later([] {
+                    const ContextId settings = config::get_config_context_id();
+                    if (is_context_shown(settings)) hide_context(settings);
+                    room().step = Step::Leaving;
+                });
+                return;
+            }
+            if (r.after_settings > 0) {
+                r.after_settings--;
+                return;
+            }
             // The game would else see the press that closed the screen.
             if (!r.in_game || !held_buttons() || now - r.left_at > LET_GO_MS) leave(r);
             return;
@@ -247,7 +268,13 @@ void build(Room& r) {
         if (room().sound) room().sound(s);
     };
     r.screen->go_tab = open_tab;
-    r.screen->quit = ultramodern::quit;
+    r.screen->quit = [] {
+        if (room().in_game) {
+            open_quit_game_prompt();  // as the settings' own icon does
+        } else {
+            ultramodern::quit();
+        }
+    };
     r.ctx.close();
     if (prev != ContextId::null()) prev.open();
 }
@@ -278,6 +305,8 @@ bool show_room() {
     Step hidden = Step::Hidden;
     if (!r.step.compare_exchange_strong(hidden, Step::Opening)) return false;
     r.in_game = in_game;
+    r.over_settings = in_game && is_context_shown(config::get_config_context_id());
+    r.after_settings = 0;
     later([] {
         Room& q = room();
         if (q.ctx == ContextId::null()) build(q);

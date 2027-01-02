@@ -791,7 +791,8 @@ if (mp_online_show()) {             // the player chose it
 - Start calls `restart_into_match` itself (below); if the new copy can't start, the room says why.
 - C++ opens it with `mp_netplay_menu::show_room` (`src/netplay/room_overlay.h`), which also takes what to draw behind it
   where no game runs (`set_room_backdrop`), and the launcher's tabs to show above it there (`set_room_tabs`: each
-  leaves the screen and opens its own page; the one that opens nothing is this screen).
+  leaves the screen and opens its own page; the one that opens nothing is this screen). Called over a running game's
+  settings, it takes their place with the same tabs: Back, Escape and the X close it and them, to the game.
 
 What the pages say and do is `src/netplay/room_pages.h`, with no drawing: a page is a title, lines of text, a list of
 choices and where the cursor starts, and takes the player's presses. `RoomPage::version` goes up when anything on the
