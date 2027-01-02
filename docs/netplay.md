@@ -167,9 +167,9 @@ take a seat, move one, end a match or change a frame.
 - **A seat is given back only to who had it** (A player's return, below). The new copy's HELLO carries the room's key
   XOR the seat's secret, which only the host and that seat's copy were ever sent; with the room's key alone it is
   dropped, and in a match that starts again even the first HELLO and PONG must have the secret. So a stranger, or
-  another player of the room, can't take the seat of a player who dropped, or make the match start again. In a room joined by
-  address, someone on the way, who can read the secret, can: they could play that seat's pads before too. The returning copy passes the
-  same game check as at the first start. The secret is kept outside the program in one place, the match's file beside
+  another player of the room, can't take the seat of a player who dropped, or make the match start again. In a room
+  joined by address, someone on the way, who can read the secret, can: they could play that seat's pads before too. The
+  returning copy passes the same game check as at the first start. The secret is kept outside the program in one place, the match's file beside
   the game's settings (`src/netplay/return_match.h`): for this user alone (its permissions on Linux and macOS, the
   user's own folder on Windows), good for that one match, and removed as the match ends. Whoever can read it can read
   the player's saves and settings as well. A match goes back to the same turn at most 3 times, so nobody can hold a

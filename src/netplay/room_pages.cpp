@@ -280,7 +280,8 @@ void RoomPages::build_home(RoomPage& p) const {
         p.choices.push_back({.id = PORT_NUMBER, .text = "UDP Port", .value = port,
                              .help = "The port Host Room opens. A room code needs none.", .field = true});
         p.choices.push_back({.id = HOST_PORT, .text = "Host Room",
-                             .help = "Friends join by your address. Not encrypted. The game asks your router to let the port in."});
+                             .help = "Friends join by your address. Not encrypted. "
+                                     "The game asks your router to let the port in."});
     }
     p.choices.push_back({.id = HOST, .text = "Host with Room Code",
                          .help = "You get a code to send your friends. Nothing to set up. Encrypted."});
