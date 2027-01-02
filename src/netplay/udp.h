@@ -4,9 +4,12 @@
 
 #pragma once
 
+#include "seal.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -77,9 +80,15 @@ public:
     // -1 on an error. A datagram larger than `cap` is cut. ICMP "port unreachable" (an error on Windows) reads as
     // nothing came: a probe sent where nobody listens must not end the punch.
     int recv_from(void* buf, size_t cap, Addr& from, int timeout_ms);
+    // From here on every datagram goes out sealed under `key` (seal.h), and only ones sealed under it, each once, come
+    // in: recv_from drops the rest, as if nothing came. Those in_clear picks, by what they hold, go and come as they
+    // are. Until close(); a socket moved from takes its key along. (A room by code: room_code.h.)
+    void seal(const SealKey& key, bool (*in_clear)(const uint8_t* p, size_t n));
+    SealKey seal_key() const;  // no_seal without one
+
     // From here on the socket sends only to `to` and takes datagrams only from it (send/recv on the native handle).
     bool connect(Addr to);
-    bool send(const void* data, size_t size); // to the address connect()ed to
+    bool send(const void* data, size_t size); // to the address connect()ed to, never sealed
     Addr local_addr() const;
 
     // The native handle (a SOCKET on Windows, an fd elsewhere), given up: the caller closes it.
@@ -87,8 +96,13 @@ public:
     intptr_t native() const { return fd_; }
 
 private:
+    // The datagrams as they are on the network.
+    bool put(Addr to, const void* data, size_t size);
+    int get(void* buf, size_t cap, Addr& from, int timeout_ms);
+
     intptr_t fd_ = -1;
     intptr_t fd6_ = -1;
+    std::shared_ptr<PacketSeal> seal_;
     bool six_first_ = false;  // recv_from takes turns when both halves have something
     bool deaf6_ = false;      // the IPv6 half failed (its address is gone): no longer read
 };

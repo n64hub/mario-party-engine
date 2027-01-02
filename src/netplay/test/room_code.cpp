@@ -16,6 +16,7 @@
 
 #include "../mailbox.h"
 #include "../room_code.h"
+#include "../seal.h"
 
 using namespace netplay;
 

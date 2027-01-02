@@ -29,6 +29,10 @@ std::array<uint8_t, 32> derive(const RoomSecret& s, const char* label) {
 
 // What the two sides put in the mailbox: "h <line>" from the host, "g <line>" from each guest.
 [[maybe_unused]] std::string note(char who, const Candidates& c) { return std::string(1, who) + " " + encode(c); }
+// What a room by code sends in the clear: the punch's probes, which carry only the two lines' nonces.
+// The host's socket also lets by an older game's packets and the answer that tells it to update (Lobby): such a game
+// has no key.
+[[maybe_unused]] bool host_in_clear(const uint8_t* p, size_t n) { return punch_is_probe(p, n) || older_lobby_packet(p, n); }
 [[maybe_unused]] bool read_note(const std::string& text, char who, Candidates& c) {
     return text.size() > 2 && text[0] == who && text[1] == ' ' && decode(std::string_view(text).substr(2), c);
 }
@@ -266,6 +270,7 @@ std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std
         return nullptr;
     }
     Candidates mine = gather(sock, opt.gather);
+    random_bytes(mine.seal.data(), mine.seal.size());
     RoomSecret secret = new_room_secret();
     auto side = std::make_shared<HostSide>(secret, opt.mailbox, mine, opt.punch);
     std::string detail;
@@ -286,6 +291,7 @@ std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std
                 side->told_older = true;
                 Candidates old = mine;
                 old.version = 1;
+                old.seal = no_seal;
                 std::thread([side, old] {
                     std::string detail;
                     side->mailbox.post(note('h', old), detail);
@@ -297,6 +303,7 @@ std::unique_ptr<Lobby> host_by_code(LobbyOptions options, std::string& code, std
     };
     options.other = [side](UdpSocket& s, const uint8_t* p, size_t n, Addr from) { side->punches.take(s, p, n, from); };
     options.also_at = [side](Addr guest) { return side->punches.also_at(guest); };
+    sock.seal(mine.seal, host_in_clear);
     return Lobby::host(std::move(sock), std::move(options));
 }
 
@@ -346,6 +353,11 @@ std::unique_ptr<Lobby> join_by_code(const std::string& code, LobbyOptions option
                                      " is open: the host may have closed it, or the code is another one.";
         return nullptr;
     }
+    if (host.seal == no_seal) {  // never a room in the clear
+        why = "The host's game sent no key for the room. Ask the host to open a new room.";
+        return nullptr;
+    }
+    sock.seal(host.seal, punch_is_probe);
     PunchResult res = punch(sock, mine, host, opt.punch);
     if (!res.ok) {
         why = res.why;

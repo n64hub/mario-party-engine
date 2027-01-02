@@ -116,6 +116,8 @@ bool lobby_packet(const uint8_t* p, size_t n) {
     return n >= 4 && (p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24) == MAGIC;
 }
 
+bool older_lobby_packet(const uint8_t* p, size_t n) { return n > 4 && lobby_packet(p, n) && p[4] < VERSION; }
+
 struct Lobby::State {
     mutable std::mutex m;
     std::thread thread;
@@ -657,6 +659,7 @@ struct Lobby::State {
     }
 
     void make_match(Config c, bool new_save) {
+        c.seal = sock.seal_key();   // the match goes on under the room's seal, in a new copy of the program too
         test_settings_from_env(c);  // MPNET_LOG, MPNET_RECORD, ... still come from the environment
         match.config = c;
         match.new_save = new_save;

@@ -285,9 +285,10 @@ void UdpSocket::close() {
     }
     for (int p : peers) on_main_later([p] { mpnet_js_close(p); });
     fd_ = -1;
+    seal_.reset();
 }
 
-bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
+bool UdpSocket::put(Addr to, const void* data, size_t size) {
     if (!is_peer_addr(to) || size > size_t(kDatagramMax)) return false;
     const int peer = int(to.ip);
     {
@@ -300,7 +301,7 @@ bool UdpSocket::send_to(Addr to, const void* data, size_t size) {
     return true;
 }
 
-int UdpSocket::recv_from(void* buf, size_t cap, Addr& from, int timeout_ms) {
+int UdpSocket::get(void* buf, size_t cap, Addr& from, int timeout_ms) {
     std::shared_ptr<Hub> hub = hub_of(fd_);
     if (!hub) return -1;
     std::unique_lock<std::mutex> lock(hub->m);

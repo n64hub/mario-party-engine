@@ -14,7 +14,7 @@
 //
 // After drwienerful's mailbox.c (mario-party-netplay-handover, Copyright (C) 2026 drwienerful, GPL-3.0-or-later): the
 // same scheme (topic and key from the secret, sealed notes, one stream to read), written for the engine. The AES-GCM is
-// written here from NIST SP 800-38D and FIPS 197, so no crypto library is needed.
+// seal.h's.
 #pragma once
 
 #include <array>
@@ -25,13 +25,6 @@
 #include <string_view>
 
 namespace netplay {
-
-// AES-256-GCM with a 12-byte nonce and a 16-byte tag, no associated data. open() is false when the tag does not match
-// (another key, or damaged), and writes nothing then.
-void aes256gcm_seal(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* in, size_t n, uint8_t* out,
-                    uint8_t tag[16]);
-bool aes256gcm_open(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* in, size_t n, const uint8_t tag[16],
-                    uint8_t* out);
 
 // The server: MPNET_MAILBOX, or https://ntfy.sh. http:// is allowed (a local stand-in, for tests). "off": none, and
 // room codes are not offered. A page has none unless MPNET_MAILBOX names one: ntfy.sh refuses notes from pages.

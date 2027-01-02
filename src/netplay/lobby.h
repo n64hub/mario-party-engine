@@ -156,5 +156,7 @@ uint64_t room_key(const std::string& game_id);
 
 // Whether a datagram is the room's (a lobby packet).
 bool lobby_packet(const uint8_t* p, size_t n);
+// Whether it is an older game's, or an answer in an older game's version (a room's BYE that tells it to update).
+bool older_lobby_packet(const uint8_t* p, size_t n);
 
 }  // namespace netplay

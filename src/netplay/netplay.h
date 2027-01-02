@@ -142,6 +142,7 @@ struct Config {
     int seats = 2;           // host: copies in the match, the host's included
     int delay = 0;           // this player's least input delay in frames (0, Auto: the least that doesn't stall)
     uint64_t key = 0;        // packets with another key are dropped
+    SealKey seal = no_seal;  // a room code's: its packets are sealed under this (udp.h); none: they go in the clear
     std::string port_map;    // host: "seat.controller" per game port, "-" for none ("0.0,1.0,-,-")
     // host: the address each seat's HELLO must come from (a room's: its guests', each checked by a cookie); a seat with
     // none set is the first free one asked for, whoever asks with the key

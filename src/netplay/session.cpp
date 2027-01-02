@@ -36,6 +36,7 @@
 // pair's secret, which the host makes for every two guests and sends in each one's START: only those two have it.
 #include "netplay.h"
 #include "places.h"
+#include "punch.h"  // punch_is_probe
 #include "stun.h"  // random_bytes
 
 #include <algorithm>
@@ -96,7 +97,7 @@ constexpr uint32_t FAR_TOO_LONG = 4;
 constexpr int64_t SLACK_MARGIN_US = 2000;
 constexpr int32_t NO_SLACK = INT32_MAX;
 constexpr int32_t NO_LEAD = INT32_MIN;
-constexpr size_t MAX_PACKET = 1400;
+constexpr size_t MAX_PACKET = 1400 - PacketSeal::OVERHEAD;  // 1400 bytes on the network, sealed or not
 constexpr int HS_SAMPLES = 25;           // ping samples before joining
 constexpr uint32_t CHUNK = 1024;         // a blob's piece
 constexpr uint32_t BLOB_WINDOW = 8;      // pieces sent ahead of the acknowledged ones
@@ -803,6 +804,7 @@ struct Session::State {
             error = "can't open UDP port " + std::to_string(cfg.port);
             return false;
         }
+        sock.seal(cfg.seal, punch_is_probe);
         return true;
     }
 
