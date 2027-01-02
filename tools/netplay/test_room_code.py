@@ -163,13 +163,14 @@ def play(emu, env, guests, frames, log_dir, seconds, extra=(), tag=""):
 
 
 def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
+    """The match, and the room codes it took: one a match, none when the host made none."""
     print(f"match: a host and {guests} guest(s) by room code, {frames} frames", flush=True)
     code, out = play(emu, env, guests, frames, log_dir, seconds)
     check(code is not None, f"the host made a room code ({code}) and posted its line"
           if code else f"the host made a room code: {out[0][1]}")
     if code is None:
-        return None
-    pings = []
+        return []
+    codes, pings = [code], []
     for i, (rc, res) in enumerate(out):
         who = "host" if i == 0 else f"guest {i}"
         check(rc == 0 and res.get("played") == frames,
@@ -183,11 +184,12 @@ def test_match(emu, env, frames, log_dir, guests, seconds, local=True):
     # match tells them apart.
     if local and max(pings) >= 100:
         print(f"  pings {pings} ms: one more match, for the ping alone", flush=True)
-        _, out = play(emu, env, guests, frames, log_dir, seconds, tag="ping-")
+        again, out = play(emu, env, guests, frames, log_dir, seconds, tag="ping-")
+        codes.append(again or "")
         pings = [res.get("ping_ms", 999) for _, res in out]
     if local:
         check(max(pings) < 100, f"pings {pings} ms")
-    return code
+    return codes
 
 
 def test_relaunch(emu, env, frames, log_dir):
@@ -203,14 +205,14 @@ def test_relaunch(emu, env, frames, log_dir):
         check(res.get("mismatches") == 0, f"{who}: {res.get('mismatches')} mismatches")
 
 
-def test_sealed(log_path, code):
+def test_sealed(log_path, codes):
     print("sealed: what the mailbox server was sent", flush=True)
     posts = [json.loads(line) for line in open(log_path, encoding="utf-8")] if os.path.exists(log_path) else []
     topics = {p["topic"] for p in posts}
     check(len(posts) >= 3, f"{len(posts)} notes posted (the host's line, and each guest's)")
-    check(len(topics) == 1, f"all on one topic: {sorted(topics)}")
-    plain = code.replace("-", "").lower()
-    check(all(plain not in t.lower() and t.startswith("mpnet-") for t in topics), "the topic is not the code")
+    check(len(topics) == len(codes), f"all on one topic a room: {sorted(topics)}")
+    plain = [c.replace("-", "").lower() for c in codes]
+    check(all(c not in t.lower() and t.startswith("mpnet-") for t in topics for c in plain), "no topic is a code")
     leaked = [p["body"] for p in posts if "mpp" in p["body"] or "127.0.0.1" in p["body"] or " " in p["body"]]
     check(not leaked, f"no note in the clear ({len(leaked)} were)")
     check(all(p["headers"].get("X-Firebase", "").lower() == "no" for p in posts), "every note says X-Firebase: no")
@@ -289,9 +291,10 @@ def main():
             env["MPNET_MAILBOX"] = line.split()[-1]
             env["MPNET_STUN"] = ",".join(stun)
             env["MPNET_UPNP"] = "0"  # no asking this network's router
-            code = test_match(emu, env, frames, log_dir, 2, 60)
-            if code:
-                test_sealed(post_log, code)
+            codes = test_match(emu, env, frames, log_dir, 2, 60)
+            if codes:
+                code = codes[0]
+                test_sealed(post_log, codes)
                 check(read_code(code) is not None and code_of(read_code(code)) == code,
                       "the host's code is read back here as room_code.cpp writes it")
                 # The host's code with one letter changed: the check catches it, and nothing is sent.
