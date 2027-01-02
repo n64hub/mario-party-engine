@@ -42,7 +42,8 @@ constexpr Rect HOST_BOX{160, 402, 530, 306}, JOIN_BOX{710, 402, 530, 306};
 constexpr float BOX_HEAD = 54;
 
 // Where the arrows go on the first page, whose two boxes are side by side with different rows in them. A choice that
-// isn't there (a web page has none by address) is passed over, the same way on. 0: nowhere; TABS: up to the tabs.
+// isn't there (a web page has none by address) is passed over, the same way on. 0: nowhere; TABS: the lit tab,
+// from the top row up and round from the bottom row down.
 struct HomeWay {
     int from, up, down, left, right;
 };
@@ -55,7 +56,7 @@ constexpr HomeWay HOME_WAYS[] = {
     {Pages::JOIN_ADDRESS, Pages::NAME, Pages::JOIN, Pages::ADDRESS, 0},
     {Pages::CODE, Pages::ADDRESS, Pages::CLOSE, Pages::HOST, Pages::JOIN},
     {Pages::JOIN, Pages::JOIN_ADDRESS, Pages::CLOSE, Pages::CODE, 0},
-    {Pages::CLOSE, Pages::HOST, 0, 0, 0},
+    {Pages::CLOSE, Pages::HOST, TABS, 0, 0},
 };
 
 float centred(float w) { return MIDDLE - w / 2; }
