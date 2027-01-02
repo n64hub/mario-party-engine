@@ -739,6 +739,15 @@ void test_extra_save() {
           p.size());
     split_party(join_save(game, extra), rest, p);
     CHECK(rest == join_save(game, extra) && p.empty(), "a save without a party had %zu bytes of one", p.size());
+    // what the turn adds to its party goes over the same bytes, and nothing else; not past its end, nor without one
+    std::vector<uint8_t> turn = join_party(game, party), plain = game;
+    CHECK(add_to_party(turn, 3, {'k', 's'}), "two bytes were not added to the party");
+    split_party(turn, rest, p);
+    CHECK(rest == game && p == std::vector<uint8_t>({'p', 'a', 'r', 'k', 's'}), "added to the party: wrong bytes");
+    CHECK(!add_to_party(turn, 3, {'k', 's'}), "the same bytes counted as a change");
+    CHECK(!add_to_party(turn, 4, {'x', 'y'}) && !add_to_party(turn, 9, {'x'}) && turn == join_party(game, p),
+          "bytes past the party's end were added");
+    CHECK(!add_to_party(plain, 0, {'x'}) && plain == game, "bytes were added to a save without a party");
 }
 
 }  // namespace

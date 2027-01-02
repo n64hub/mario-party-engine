@@ -195,6 +195,9 @@ void split_save(const std::vector<uint8_t>& joined, std::vector<uint8_t>& game, 
 // The same with a match's party after all of it (mp_netplay_turn_saved, engine_native.h), marked 'MPXP'.
 std::vector<uint8_t> join_party(const std::vector<uint8_t>& save, const std::vector<uint8_t>& party);
 void split_party(const std::vector<uint8_t>& joined, std::vector<uint8_t>& save, std::vector<uint8_t>& party);
+// Writes bytes over the party's own from at on (mp_netplay_turn_add). False, and nothing written: the save has no party,
+// they don't fit in it, or it has them already.
+bool add_to_party(std::vector<uint8_t>& joined, size_t at, const std::vector<uint8_t>& bytes);
 
 // Again: a player is back, and the match starts again (Session::again gives the Config that takes this copy into it).
 enum class Result { Playing, Restarted, Ended, Again };

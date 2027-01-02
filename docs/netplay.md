@@ -665,6 +665,10 @@ if (mp_netplay_go_on(&party, sizeof party)) {  // once, after the boot's first f
 }
 ```
 
+A game whose turn should keep something of the try that broke (MP3's list of the minigames played last, so that the
+roulette doesn't land on the same one again) writes it over the same bytes of that party with
+`mp_netplay_turn_add(at, bytes, size)`, in its `syms.ld` too. It is no new turn: the 3 returns count on.
+
 They do nothing outside a match. Each game's is its `patches/match_party.c`: the structs its own save holds of a party, the
 place in its turn loop where it saves, and the scene its menus would open a saved party with. A game without them still
 gets its player back, but the match starts again from its beginning.
